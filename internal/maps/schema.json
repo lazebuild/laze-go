@@ -1,0 +1,19 @@
+{
+  "$schema": "laze:schema",
+  "$package": "example:maps",
+  "keys": {
+    "$type": "record",
+    "b": { "$type": "map", "key": "bool", "value": "u8" },
+    "s8": { "$type": "map", "key": "s8", "value": "u8" },
+    "u8": { "$type": "map", "key": "u8", "value": "u8" },
+    "s16": { "$type": "map", "key": "s16", "value": "u8" },
+    "u16": { "$type": "map", "key": "u16", "value": "u8" },
+    "s32": { "$type": "map", "key": "s32", "value": "u8" },
+    "u32": { "$type": "map", "key": "u32", "value": "u8" },
+    "s64": { "$type": "map", "key": "s64", "value": "u8" },
+    "u64": { "$type": "map", "key": "u64", "value": "u8" },
+    "c": { "$type": "map", "key": "char", "value": "u8" },
+    "s": { "$type": "map", "key": "string", "value": "u8" },
+    "r": { "$type": "map", "key": "string", "value": { "$type": "record", "n": "u8" } }
+  }
+}

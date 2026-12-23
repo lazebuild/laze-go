@@ -1,0 +1,30 @@
+{
+  "$schema": "laze:schema",
+  "$package": "example:library",
+  "$use": { "api": "example:api" },
+  "shelf": {
+    "$type": "record",
+    "name": "api.title",
+    "books": { "$type": "list", "of": "api.book" },
+    "featured": { "$type": "option", "of": "api.book" },
+    "byIsbn": { "$type": "map", "key": "api.isbn", "value": "api.book" },
+    "short": { "$type": "api.title", "$rules": ["maxLength(8)"] }
+  },
+  "item": {
+    "$type": "variant", "$json": { "tag": "kind" },
+    "book": "api.book",
+    "note": { "$type": "record", "text": "string" }
+  },
+  "book": "api.book",
+  "tagged": { "$type": "api.book", "$rules": [{ "id": "tagged", "expression": "size(this.tags) > 0" }] },
+  "holder": { "$type": "record", "head": { "$type": "option", "of": "api.boxed" } },
+  "parcel": { "$type": "record", "dims": "api.dims", "labels": "api.labels" },
+  "packer": {
+    "$type": "interface",
+    "pack": {
+      "$type": "func",
+      "params": { "dims": "api.dims", "labels": "api.labels" },
+      "result": "api.labels"
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "$schema": "laze:schema",
+  "$package": "example:books",
+  "author": {
+    "$type": "record",
+    "givenName": "string",
+    "familyName": "string"
+  },
+  "book": {
+    "$type": "record",
+    "title": "string",
+    "authors": { "$type": "list", "of": "author" },
+    "tags": { "$type": "list", "of": "string" }
+  }
+}

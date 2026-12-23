@@ -1,0 +1,17 @@
+{
+  "$schema": "laze:schema",
+  "$package": "example:hello",
+  "user": {
+    "$type": "record",
+    "name": { "$type": "string", "$rules": ["required", "maxLength(32)"] }
+  },
+  "reply": {
+    "$type": "record",
+    "greeting": "string"
+  },
+  "greeter": {
+    "$type": "interface",
+    "greet": { "$type": "func", "params": { "who": "user" }, "result": "reply" }
+  },
+  "guest": { "$type": "world", "exports": ["greeter"] }
+}

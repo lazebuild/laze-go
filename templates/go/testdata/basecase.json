@@ -1,0 +1,70 @@
+{
+  "$schema": "laze:schema",
+  "$package": "example:case",
+  "status": {
+    "$type": "variant",
+    "active": null,
+    "suspended": { "$type": "string", "$doc": "Why the profile is suspended." }
+  },
+  "profile": {
+    "$type": "record",
+    "$doc": "A person's public profile.",
+    "id": "u64",
+    "name": {
+      "$type": "string",
+      "$doc": "The name other people see.\n\nTwo profiles may have the same name: `id` tells them apart.",
+      "$rules": [
+        { "id": "name.not_empty", "message": "a name is required", "expression": "size(this) > 0" },
+        { "id": "name.max_len", "message": "a name is at most 100 characters", "expression": "size(this) <= 100" }
+      ]
+    },
+    "age": { "$type": "u8", "$doc": "The person's age in whole years." },
+    "tags": {
+      "$type": "list",
+      "$doc": "Labels to search by: `team/*/lead` finds the lead of any team.",
+      "of": "string",
+      "$rules": [
+        { "id": "tags.unique", "message": "tags must be unique", "expression": "this.all(t, this.filter(u, u == t).size() == 1)" }
+      ]
+    },
+    "status": { "$type": "status", "$doc": "Whether the profile is in use." },
+    "$rules": [
+      {
+        "id": "suspension.reason",
+        "message": "a suspension needs a reason",
+        "expression": "!has(this.status.suspended) || this.status.suspended != ''"
+      }
+    ]
+  },
+  "card": {
+    "$type": "record",
+    "line1": "string",
+    "line2": "string",
+    "line3": "string",
+    "line4": "string",
+    "line5": "string",
+    "line6": "string",
+    "line7": "string",
+    "line8": "string",
+    "line9": "string"
+  },
+  "employee": {
+    "$type": "record",
+    "profile": "profile",
+    "manager": { "$type": "option", "of": { "$type": "box", "of": "employee" } },
+    "$rules": [
+      {
+        "id": "manager.not_self",
+        "message": "an employee can't be their own manager",
+        "expression": "!this.manager.hasValue() || this.manager.value().profile.id != this.profile.id"
+      }
+    ]
+  },
+  "lookup": {
+    "$type": "result",
+    "ok": { "$type": "profile", "$doc": "The profile asked for." },
+    "error": { "$type": "string", "$doc": "Why there is none." }
+  },
+  "role": { "$type": "enum", "$doc": "What an employee does.", "cases": ["engineer", "manager"] },
+  "title": { "$type": "role", "$doc": "The role printed on a card." }
+}

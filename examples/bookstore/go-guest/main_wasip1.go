@@ -1,0 +1,55 @@
+// go-guest is a guest of the world guest: it serves bookstore from the books of the host's shelf,
+// and denies the books of a restricted publisher.
+package main
+
+import (
+	"context"
+	"strings"
+
+	"laze.build/laze"
+	"laze.build/laze/examples/bookstore/gen/go/bookstore"
+)
+
+func init() { exportGuest(store{}) }
+
+func main() {}
+
+// shelf is the client of the host's shelf, bound once.
+var shelf = func() *bookstore.ShelfClient {
+	c, err := bookstore.NewShelfClient(importShelf)
+	if err != nil {
+		panic(err)
+	}
+	return c
+}()
+
+type store struct{}
+
+func (store) GetBook(ctx context.Context, request bookstore.GetBookRequest, out bookstore.GetBookResult) error {
+	path := request.Path()
+	if strings.HasPrefix(path.String(), "publishers/restricted/") {
+		return fail(out, bookstore.CodePermissionDenied, "no access to "+path.String())
+	}
+	var a laze.Arena
+	book, err := shelf.Find(ctx, path.Bytes(), &laze.Call{Out: &a})
+	if err != nil {
+		return err
+	}
+	b, ok := book.Get()
+	if !ok {
+		return fail(out, bookstore.CodeNotFound, path.String()+" not found")
+	}
+	return laze.CopyAt(out.SetOk().VIEW, b.VALUE())
+}
+
+// fail makes out the error of code and message.
+func fail(out bookstore.GetBookResult, code bookstore.Code, message string) error {
+	m, err := out.VIEW.Arena.NewString(message)
+	if err != nil {
+		return err
+	}
+	e := out.SetError()
+	e.SetCode(code)
+	e.SetMessage(m)
+	return nil
+}

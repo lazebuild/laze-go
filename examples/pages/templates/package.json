@@ -1,0 +1,17 @@
+{
+  "$schema": "laze:schema",
+  "$package": "example:pages",
+  "$use": { "hello": "example:hello", "html": "laze:html" },
+  "pages": {
+    "$type": "interface",
+    "home": {
+      "$type": "func",
+      "params": {
+        "reply": "hello.reply",
+        "out": { "$type": "sink", "of": "html.html" },
+        "reports": { "$type": "sink", "of": "html.report" }
+      }
+    }
+  },
+  "site": { "$type": "world", "exports": ["pages"] }
+}

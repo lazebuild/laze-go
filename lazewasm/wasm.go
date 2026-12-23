@@ -1,0 +1,281 @@
+// Package lazewasm is the call ABI of wasm guests (laze spec/abi.md): how a host and a guest call the
+// members of an interface across a module's linear memory.
+//
+// A scalar passes as one core value. A string, a trusted type and a list of u8 pass as a pointer
+// and a length over their bytes. Any other value passes as a pointer and a length over a contained
+// value (laze spec/layout.md Contained values): a whole arena that holds it at laze.Reserved. So a
+// copy into the other side's memory is one copy of bytes, and no pointer changes. A sink or a
+// source passes as an fd, which the guest writes or reads with WASI.
+//
+// The package holds what both sides share, without I/O: the names and core signatures of funcs,
+// and the conversions of arguments and results to and from bytes. A host reads and writes a
+// guest's memory through its wasm runtime. The package lazeguest is the runtime of a guest
+// written in Go.
+package lazewasm
+
+import (
+	"encoding/binary"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"laze.build/laze"
+	"laze.build/laze/internal/arena"
+	"laze.build/laze/internal/valid"
+)
+
+// MaxLen bounds the bytes that cross a call, which are fewer.
+const MaxLen = 1 << 28
+
+// ValType is a core wasm value type.
+type ValType uint8
+
+const (
+	I32 ValType = iota
+	I64
+	F32
+	F64
+)
+
+// String returns the type's name in the text format, such as "i32".
+func (t ValType) String() string { return [...]string{"i32", "i64", "f32", "f64"}[t] }
+
+var (
+	i32    = []ValType{I32}
+	i64    = []ValType{I64}
+	f32    = []ValType{F32}
+	f64    = []ValType{F64}
+	region = []ValType{I32, I32}
+)
+
+// Params returns the core params of a param of type t: one for a scalar, an fd for a sink or a
+// source, and a pointer and a length for any other type. The caller must not change the slice.
+func Params(t laze.Type) []ValType {
+	switch t.ArgKind() {
+	case laze.ArgScalar:
+	case laze.ArgSink, laze.ArgValues, laze.ArgSource:
+		return i32
+	default:
+		return region
+	}
+	switch t.Kind() {
+	case "s64", "u64":
+		return i64
+	case "f32":
+		return f32
+	case "f64":
+		return f64
+	}
+	return i32
+}
+
+// Result returns the core result of a result of type t: a scalar, or the address of a pair, a
+// pointer and a length, for a result in memory.
+func Result(t laze.Type) ValType { return Params(t)[0] }
+
+// ModuleName returns the wasm module name of the imports of x: its package name, "/", its name in
+// kebab-case, and "@" and the version of a versioned package, such as example:shop/catalog@1.4.0.
+func ModuleName(x laze.Interface) string {
+	pkg, version, versioned := strings.Cut(x.Package(), "@")
+	var b strings.Builder
+	b.WriteString(pkg)
+	b.WriteByte('/')
+	kebab(&b, x.Name())
+	if versioned {
+		b.WriteByte('@')
+		b.WriteString(version)
+	}
+	return b.String()
+}
+
+// FieldName returns the field name of a member named name: the name in kebab-case, such as
+// get-order.
+func FieldName(name string) string {
+	var b strings.Builder
+	kebab(&b, name)
+	return b.String()
+}
+
+// ExportName returns the export name of member i of x: its module name, "#" and its field name,
+// such as example:shop/catalog@1.4.0#get-order.
+func ExportName(x laze.Interface, i uint32) string {
+	return ModuleName(x) + "#" + FieldName(x.MemberName(i))
+}
+
+// kebab writes name, a camelCase name, in kebab-case: a "-" before each uppercase letter, which
+// becomes lowercase.
+func kebab(b *strings.Builder, name string) {
+	for i := range len(name) {
+		c := name[i]
+		if c >= 'A' && c <= 'Z' {
+			b.WriteByte('-')
+			c += 'a' - 'A'
+		}
+		b.WriteByte(c)
+	}
+}
+
+func failed(message string) error { return &laze.CallError{Code: "call_failed", Message: message} }
+
+var errTooLarge = &laze.CallError{Code: "too_large"}
+
+// Region returns the n bytes at ptr of a memory mem. It fails call_failed if they are not all in
+// it, or are MaxLen or more. Their end may pass 2^32.
+func Region(mem []byte, ptr, n uint32) ([]byte, error) {
+	if n >= MaxLen {
+		return nil, failed("a region of " + strconv.FormatUint(uint64(n), 10) + " bytes, 2^28 or more")
+	}
+	if uint64(ptr)+uint64(n) > uint64(len(mem)) {
+		return nil, failed("a region at " + strconv.FormatUint(uint64(ptr), 10) + " past the end of memory")
+	}
+	return mem[ptr : ptr+n], nil
+}
+
+// Pair returns the bytes of a result in memory, whose pair, a pointer and a length, is at addr of a
+// memory mem. It fails as Region does, for the pair and for the bytes.
+func Pair(mem []byte, addr uint32) ([]byte, error) {
+	_, b, err := pair(mem, addr)
+	return b, err
+}
+
+// pair returns the region that the pair at addr of mem points to, and its bytes.
+func pair(mem []byte, addr uint32) (held, []byte, error) {
+	if uint64(addr)+8 > uint64(len(mem)) {
+		return held{}, nil, failed("a pair at " + strconv.FormatUint(uint64(addr), 10) + " past the end of memory")
+	}
+	p := mem[addr : addr+8]
+	r := held{binary.LittleEndian.Uint32(p), binary.LittleEndian.Uint32(p[4:])}
+	b, err := Region(mem, r.ptr, r.n)
+	return r, b, err
+}
+
+// Arg returns the argument of type t, which is in memory, from b, the bytes that a call passed for
+// it. Text must be UTF-8. A value is at laze.Reserved of b, and a is made the arena of b that holds
+// it. A value is not validated here: the implementation validates what it reads.
+//
+// Text of a trusted type carries the trust of the side that sent it (laze spec/interface.md
+// Trusted types).
+func Arg(t laze.Type, b []byte, a *laze.Arena) (laze.Arg, error) {
+	k := t.ArgKind()
+	switch k {
+	case laze.ArgText:
+		if !utf8.Valid(b) {
+			return laze.Arg{}, errText
+		}
+		return laze.Arg{Kind: k, Bytes: b}, nil
+	case laze.ArgBytes:
+		return laze.Arg{Kind: k, Bytes: b}, nil
+	}
+	least := laze.Reserved
+	switch k {
+	case laze.ArgList:
+		least += 8
+	case laze.ArgBox:
+		least += 4
+	}
+	if len(b) < least {
+		return laze.Arg{}, failed("a value of " + strconv.Itoa(len(b)) + " bytes, shorter than its type")
+	}
+	*a = laze.MakeArena(b, uint32(len(b)))
+	return value(t, a), nil
+}
+
+// value returns the value of type t at laze.Reserved of a, which is neither text nor bytes, as an
+// argument.
+func value(t laze.Type, a *laze.Arena) laze.Arg {
+	v := laze.View{Arena: a, Offset: laze.Reserved}
+	switch k := t.ArgKind(); k {
+	case laze.ArgList:
+		return laze.Arg{Kind: k, List: v.List(0)}
+	case laze.ArgBox:
+		return laze.Arg{Kind: k, Value: v.Deref()}
+	}
+	return laze.Arg{Kind: laze.ArgValue, Value: v}
+}
+
+var (
+	mismatch = failed("the arguments are not those of the member")
+	errText  = failed("text that is not UTF-8")
+)
+
+// Lower returns the bytes that arg, of type t in memory, passes as: the text, the bytes of a list
+// of u8, or a contained value's arena. It validates a value with work as its work arena, and copies
+// one that is not contained into cp, which it empties first. So is a value that shares memory, whose
+// copy holds a copy of each shared place.
+//
+// It fails too_large if the bytes are MaxLen or more, or work or cp has no room, and call_failed if
+// arg is not valid. Text must be UTF-8.
+func Lower(t laze.Type, arg laze.Arg, work, cp *laze.Arena) ([]byte, error) {
+	if arg.Kind != t.ArgKind() {
+		return nil, mismatch
+	}
+	b := arg.Bytes
+	switch arg.Kind {
+	case laze.ArgText:
+		if !utf8.Valid(b) {
+			return nil, errText
+		}
+	case laze.ArgBytes:
+	default:
+		v := arg.Value
+		if arg.Kind == laze.ArgList {
+			v = arg.List.View()
+		}
+		a, err := valid.Contained(t.Linked, t.Index, uint8(arg.Kind), (*arena.Arena)(v.Arena), v.Offset, arg.List.Len(),
+			(*arena.Arena)(work), (*arena.Arena)(cp))
+		if err != nil {
+			return nil, err
+		}
+		b = a.Bytes()
+	}
+	if len(b) >= MaxLen {
+		return nil, errTooLarge
+	}
+	return b, nil
+}
+
+// readResult returns the result in memory of type t that an implementation wrote at laze.Reserved
+// of out, as an argument, so that Lower gives its bytes.
+func readResult(t laze.Type, out *laze.Arena) laze.Arg {
+	switch k := t.ArgKind(); k {
+	case laze.ArgText, laze.ArgBytes:
+		return laze.Arg{Kind: k, Bytes: laze.View{Arena: out, Offset: laze.Reserved}.List(0).Bytes()}
+	}
+	return value(t, out)
+}
+
+// Lift puts the result in memory of type t, the bytes b that a call returned, into out at
+// laze.Reserved: a value's arena as it is, or text or the bytes of a list of u8 as a value. It
+// empties out first. Text must be UTF-8. A value is not validated here, so a caller that does not
+// trust the other side validates it in out.
+//
+// It fails too_large if out has no room.
+func Lift(t laze.Type, b []byte, out *laze.Arena) error {
+	out.Reset()
+	switch t.ArgKind() {
+	case laze.ArgText, laze.ArgBytes:
+		if t.ArgKind() == laze.ArgText && !utf8.Valid(b) {
+			return errText
+		}
+		v, err := out.New(8, 4)
+		if err != nil {
+			return errTooLarge
+		}
+		l, err := out.NewList(uint32(len(b)), 1, 1)
+		if err != nil {
+			return errTooLarge
+		}
+		copy(l.Bytes(), b)
+		v.PutList(0, l)
+	default:
+		if len(b) < laze.Reserved {
+			return failed("a value shorter than its reserved bytes")
+		}
+		v, err := out.New(uint32(len(b))-laze.Reserved, 1)
+		if err != nil {
+			return errTooLarge
+		}
+		copy(out.Bytes()[v.Offset:], b[laze.Reserved:])
+	}
+	return nil
+}

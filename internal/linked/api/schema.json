@@ -1,0 +1,16 @@
+{
+  "$schema": "laze:schema",
+  "$package": "example:api",
+  "book": {
+    "$type": "record",
+    "title": "title",
+    "tags": { "$type": "list", "of": "string" },
+    "format": "format"
+  },
+  "format": { "$type": "enum", "cases": ["paper", "ebook"] },
+  "title": { "$type": "string", "$rules": ["maxLength(64)"] },
+  "isbn": "u64",
+  "boxed": { "$type": "box", "of": "book" },
+  "dims": { "$type": "list", "of": "u8", "len": 3 },
+  "labels": { "$type": "list", "of": "string", "len": 1 }
+}

@@ -1,0 +1,13 @@
+{# The Go names of packages, which templates/go's defs.tmpl has too. #}
+{% define gpkg(p: string) %}{% let n = p.split(":")[1].split("@")[0].replace("-", "") %}{{ iskeyword(n) != "" ? n + "_" : n }}{% end %}
+{% define ginput() %}{% let l = gen.input.location.split("/") %}{{ gen.input.location != ""
+    ? l[size(l) - 1]
+    : gpkg(gen.input.schema.package) }}{% end %}
+{% define glink(m: gen.link) %}{{ m.link != ""
+    ? m.link
+    : params.importPath + "/" + gpkg(m.package) }}{% end %}
+{# An import's alias as a Go name: "_" after a keyword, a predeclared name, or a name the file uses otherwise. #}
+{% define galias(a: string) %}{{ iskeyword(a) != ""
+    || a in ["laze", "lazeguest", "math", "pair", "r", "raw"]
+    ? a + "_"
+    : a }}{% end %}

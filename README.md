@@ -1,1 +1,266 @@
-# laze-go
+<div align="center">
+
+<img src="https://laze.build/laze.svg" alt="Laze" width="96">
+
+# Laze for Go
+
+**Bounded, typed values, read and written in place.**
+
+[Website](https://laze.build) · [Get started](#get-started) · [Reference](https://pkg.go.dev/laze.build/laze) · [Guide](templates/go/README.md) · [Examples](examples)
+
+</div>
+
+Laze keeps the values of a request in an arena, a buffer with a byte limit. A schema gives their types
+and their rules, and generated code reads and writes each field where it is. A value decoded from JSON is
+checked, rendered as HTML and passed to a Wasm guest as the bytes that it is, without a conversion.
+
+laze-go needs no cgo, no Wasm runtime and no other module.
+
+## Get started
+
+Add the library and the `laze` tool to your module, here `example.com/hello`:
+
+```sh
+go get laze.build/laze
+go get -tool laze.build/laze/cmd/laze
+```
+
+Describe your types in `schema.json`:
+
+```json
+{
+  "$schema": "laze:schema",
+  "$package": "example:hello",
+  "user": {
+    "$type": "record",
+    "name": { "$type": "string", "$rules": ["required", "maxLength(32)"] }
+  },
+  "reply": {
+    "$type": "record",
+    "greeting": "string"
+  },
+  "greeter": {
+    "$type": "interface",
+    "greet": { "$type": "func", "params": { "who": "user" }, "result": "reply" }
+  },
+  "guest": { "$type": "world", "exports": ["greeter"] }
+}
+```
+
+Generate their Go code, the package `example.com/hello/gen/hello`:
+
+```sh
+templates=$(go list -m -f '{{.Dir}}' laze.build/laze)/templates
+go tool laze gen -t "$templates/go" -D importPath=example.com/hello/gen -o gen schema.json
+```
+
+Then decode a user, check it, and encode a reply:
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+
+	"example.com/hello/gen/hello"
+	"laze.build/laze"
+	"laze.build/laze/lazejson"
+	"laze.build/laze/lazeprogram"
+)
+
+func main() {
+	rules, err := lazeprogram.NewRules(hello.TypeUser)
+	if err != nil {
+		log.Fatal(err)
+	}
+	reply, err := greet(rules, []byte(`{"name": "Ada"}`))
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(string(reply)) // {"greeting":"Hello, Ada"}
+}
+
+func greet(rules *lazeprogram.Rules, request []byte) ([]byte, error) {
+	var in, out, work laze.Arena // a server keeps these for each goroutine
+	var codec lazejson.Codec
+
+	// Decode the JSON into an arena.
+	value, err := codec.Unmarshal(hello.TypeUser, request, &in)
+	if err != nil {
+		return nil, err
+	}
+	user := hello.User{VIEW: value.View}
+
+	// Check the rules of the schema.
+	for violation, err := range rules.Check(&work, value) {
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%s: %s", violation.Path(), violation.Message)
+	}
+
+	// Build the reply. Allocate what a field points to, then set the field.
+	reply, err := hello.NewReply(&out)
+	if err != nil {
+		return nil, err
+	}
+	greeting, err := out.NewString("Hello, " + user.Name().String())
+	if err != nil {
+		return nil, err
+	}
+	reply.SetGreeting(greeting)
+
+	return codec.MarshalAppend(nil, &work, reply.VALUE())
+}
+```
+
+A user without a name fails with `/name: value is required`. While you build a value, only an allocation can
+fail, with `laze.ErrTooLarge`, when its arena is full. `laze.MakeArena(nil, 1<<20)` holds at most 1 MiB, which
+bounds what a request can take.
+
+## Lists
+
+A list is allocated and then set, as a string is. A builder makes one of a length that is not known yet, as
+`books.BuildStringList(&a)`:
+
+```go
+authors, err := books.NewAuthorList(&a, 2)
+if err != nil {
+	return err
+}
+book.SetAuthors(authors)
+
+for i, author := range book.Authors().All() {
+	fmt.Println(i, author.FamilyName())
+}
+```
+
+[The guide](templates/go/README.md) has every type of a schema, and how to read and write it.
+
+## Interfaces
+
+A schema declares funcs too, in interfaces. For `greeter`, the generated code has the Go interface
+`Greeter`, which your code implements, and `GreeterClient`, which calls any implementation of it:
+
+```go
+type greeter struct{}
+
+func (greeter) Greet(ctx context.Context, who hello.User, out hello.Reply) error {
+	greeting, err := out.VIEW.Arena.NewString("Hello, " + who.Name().String())
+	if err != nil {
+		return err
+	}
+	out.SetGreeting(greeting)
+	return nil
+}
+```
+
+```go
+client, err := hello.NewGreeterClient(hello.ImplementGreeter(greeter{}))
+call := &laze.Call{Out: &out} // one for each goroutine, reused
+reply, err := client.Greet(ctx, user, call)
+```
+
+The caller does not know what runs the func. It is host code here, and it may be a template or a Wasm
+guest.
+
+## Templates
+
+A template is a func of an interface whose code is text with expressions:
+
+```html
+{% define home %}
+<h1>{{ reply.greeting }}</h1>
+{% end %}
+```
+
+`laze compile` checks a set of templates against the schema that declares their funcs, and writes them to one
+file, which a program loads:
+
+```sh
+go tool laze compile --html -t templates -use schema.json -o pages.laze
+```
+
+```go
+set, err := lazeprogram.LoadSet(file, &pages.Compiled)
+instance, err := lazeprogram.Instantiate(ctx, set)
+export, _ := instance.Export("pages")
+client, err := pages.NewPagesClient(export)
+
+err = client.Home(ctx, reply, w, reports, call) // <h1>Hello, Ada</h1>
+```
+
+A set of HTML templates escapes each value for its place in the page. A render that takes too many steps
+or too much memory stops at a limit. [`examples/pages`](examples/pages) is the whole program.
+
+## Wasm guests
+
+`templates/go-wasm` writes the exports of a guest in Go, which any Laze host can call:
+
+```sh
+go tool laze gen -t "$templates/go-wasm" -D importPath=example.com/hello/gen -D world=guest -o guest schema.json
+```
+
+```go
+func init() { exportGuest(greeter{}) }
+
+func main() {}
+```
+
+```sh
+GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o guest.wasm ./guest
+```
+
+To host guests, give [`lazewasm.Host`](https://pkg.go.dev/laze.build/laze/lazewasm#Host) the Wasm runtime
+of your choice. [`examples/bookstore`](examples/bookstore) runs guests in Go and in Rust on wazero.
+
+## Schemas at run time
+
+Nothing needs generated code. `lazeschema.Build` compiles a schema while the program runs, and every
+package takes its types as it takes generated ones:
+
+```go
+doc, err := lazeschema.Parse(schemaJSON)
+shop, err := lazeschema.Build(doc)
+item, _ := shop.Lookup("item")
+value, err := codec.Unmarshal(item, text, &in)
+```
+
+`Uses` of a parsed document names the packages that it needs. Loading them is up to the program.
+
+## Documentation
+
+- [`laze`](https://pkg.go.dev/laze.build/laze): arenas, views, validation, copies and interfaces
+- [`lazejson`](https://pkg.go.dev/laze.build/laze/lazejson): the JSON codec
+- [`lazeprogram`](https://pkg.go.dev/laze.build/laze/lazeprogram): rules, templates and their limits
+- [`lazeschema`](https://pkg.go.dev/laze.build/laze/lazeschema): the schema and template compilers
+- [`lazehtml`](https://pkg.go.dev/laze.build/laze/lazehtml): text that is safe in a web page
+- [`lazewasm`](https://pkg.go.dev/laze.build/laze/lazewasm) and
+  [`lazeguest`](https://pkg.go.dev/laze.build/laze/lazeguest): the two sides of a Wasm call
+- [The guide](templates/go/README.md) to generated code: how each type of a schema is read and written
+- [The specification](https://github.com/lazebuild/laze/tree/main/spec) of schemas, layouts, JSON, rules
+  and templates
+
+## Development
+
+`tools/laze.sh` downloads the release of [laze](https://github.com/lazebuild/laze) that `laze.version` names
+into `.laze`. The tests read its conformance suites, and `go generate` runs its tool. Go's test cache does not
+see those files, so use `-count=1`.
+
+```sh
+tools/laze.sh
+go test -count=1 ./...
+(cd examples/bookstore && go test -count=1 ./...)
+go generate ./...
+go test -run '^$' -bench . ./lazeprogram ./lazejson
+```
+
+`lazeschema` and `cmd/laze` run Laze's own compiler, `liblazec.wasm`, which
+[wasm2go](https://github.com/ncruces/wasm2go) translates to Go. `go generate ./internal/wasmlib` takes the
+module from `.laze`.
+
+## License
+
+[MIT](LICENSE). [`LICENSE-THIRD-PARTY`](LICENSE-THIRD-PARTY) has the licenses of the parts that come from
+other projects.

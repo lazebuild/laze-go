@@ -1,0 +1,37 @@
+# Go wasm guests
+
+```sh
+laze gen -t templates/go-wasm -D importPath=example.com/app/gen -D world=guest -o cmd/guest schema.json
+```
+
+writes `cmd/guest/guest_wasip1.go`, the side of the call ABI (laze `spec/abi.md`) of the world
+`guest` of the input package, for a guest written in Go. It is a file of the guest's package
+`main`, over the views and interfaces that `templates/go` writes to `importPath` and over laze-go's
+package `lazeguest`. Its name keeps it out of every build but `wasip1`, as `//go:wasmimport` needs.
+
+For a world that exports `bookstore` and imports `shelf`, it writes:
+
+| Go | Is |
+| --- | --- |
+| `exportGuest(bookstoreHost bookstore.Bookstore)` | sets the host code of each interface the world exports. Call it from an `init` func. |
+| `importShelf` | a `*lazeguest.Import`, the `laze.Implementation` of an import, which a client such as `bookstore.NewShelfClient` calls |
+| `//go:wasmexport` funcs | each func of each export, and `laze:guest/info#funcs`, the guest's link info |
+| `//go:wasmimport` funcs | each func of each import |
+
+```go
+func init() { exportGuest(store{}) }
+
+func main() {}
+
+var shelf, _ = bookstore.NewShelfClient(importShelf)
+```
+
+```sh
+GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o guest.wasm ./cmd/guest
+```
+
+The guest exports `cabi_realloc` from the package `lazeguest`. A call traps on what breaks the ABI, on
+an error of host code and on a result that does not fit in its arena, and a host drops a guest that
+traps. `names.tmpl` is `templates/go`'s, and `defs.tmpl` defines `gpkg`, `ginput` and `glink` as
+`templates/go` does, which `internal/gencheck` checks. `testdata` is the golden output for laze's
+bookstore example, which `internal/lazegen`'s tests check.

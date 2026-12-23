@@ -1,0 +1,7 @@
+// Package laze reads and writes typed values in an arena, in place.
+//
+// An Arena holds values in the Canonical ABI layout, with pointers as offsets from its start. A
+// View is a position in an arena. Generated views wrap one and read and write its bytes with
+// constant offsets, sizes and strides. Every access is bounds-checked by Go, so corrupt or
+// concurrently changed bytes panic rather than read outside the arena's values.
+package laze

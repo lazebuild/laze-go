@@ -1,0 +1,11 @@
+{
+  "$schema": "laze:schema",
+  "$package": "laze:go",
+  "$use": { "gen": "laze:generator", "layout": "laze:layout", "meta": "laze:schema" },
+  "params": {
+    "$type": "interface",
+    "$doc": "What `laze gen -D` gives.",
+    "importPath": { "$type": "string", "$doc": "The Go import path of the output directory, which holds the package of each schema the run writes." }
+  },
+  "go": { "$type": "world", "imports": ["gen.input", "params"], "exports": ["gen.generator"] }
+}

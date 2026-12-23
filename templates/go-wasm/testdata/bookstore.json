@@ -1,0 +1,79 @@
+{
+  "$schema": "laze:schema",
+  "$package": "example:bookstore",
+  "author": {
+    "$type": "record",
+    "givenName": "string",
+    "familyName": "string"
+  },
+  "book": {
+    "$type": "record",
+    "$doc": "A book the store sells.",
+    "path": { "$type": "string", "$doc": "The resource name: `publishers/{publisher_id}/books/{book_id}`." },
+    "isbn": {
+      "$type": "list",
+      "$doc": "The ISBN of each format, at least one.",
+      "of": "string",
+      "$rules": [
+        { "id": "isbn.required", "message": "a book needs an ISBN", "expression": "size(this) > 0" }
+      ]
+    },
+    "price": {
+      "$type": "s32",
+      "$doc": "The price in cents.",
+      "$rules": [
+        { "id": "price.non_negative", "message": "price must not be negative", "expression": "this >= 0" }
+      ]
+    },
+    "published": "bool",
+    "edition": "s32",
+    "author": { "$type": "list", "of": "author" }
+  },
+  "getBookRequest": {
+    "$type": "record",
+    "$doc": "Asks for one book.",
+    "path": {
+      "$type": "string",
+      "$doc": "The `path` of the book to get.",
+      "$rules": [
+        {
+          "id": "path.pattern",
+          "message": "path must be publishers/{publisher_id}/books/{book_id}",
+          "expression": "this.startsWith('publishers/') && this.contains('/books/')"
+        }
+      ]
+    }
+  },
+  "getBookResult": { "$type": "result", "ok": "book", "error": "error" },
+  "code": {
+    "$type": "enum",
+    "$doc": "Why a call failed.",
+    "cases": ["notFound", "permissionDenied", "internal"]
+  },
+  "error": {
+    "$type": "record",
+    "code": "code",
+    "message": { "$type": "string", "$doc": "What went wrong, for a person to read." }
+  },
+  "bookstore": {
+    "$type": "interface",
+    "$doc": "AEP-131 Get of a book.",
+    "getBook": { "$type": "func", "params": { "request": "getBookRequest" }, "result": "getBookResult" }
+  },
+  "shelf": {
+    "$type": "interface",
+    "$doc": "The books that the host holds.",
+    "find": {
+      "$type": "func",
+      "$doc": "The book with the path `path`, if there is one.",
+      "params": { "path": "string" },
+      "result": { "$type": "option", "of": "book" }
+    }
+  },
+  "guest": {
+    "$type": "world",
+    "$doc": "A guest that serves `bookstore` from the books of the host's `shelf`.",
+    "imports": ["shelf"],
+    "exports": ["bookstore"]
+  }
+}

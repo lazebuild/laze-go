@@ -1,0 +1,98 @@
+package laze_test
+
+import (
+	"encoding/hex"
+	"fmt"
+	"testing"
+
+	"laze.build/laze"
+	"laze.build/laze/internal/lazetest"
+)
+
+// valueCase is a case of laze/conformance/values, which its README.md describes.
+type valueCase struct {
+	Schema  int
+	Type    string
+	Arena   string
+	Root    uint32
+	Invalid *struct {
+		Code string
+		Off  uint32
+	}
+	Copy struct {
+		ArenaBefore string
+		Arena       string
+		Root        uint32
+	}
+}
+
+// readValues returns the cases of the values suite and the models of its schemas.
+func readValues(t testing.TB) ([]valueCase, []*laze.Linked) {
+	var schemas struct{ Schemas []string }
+	var cases struct{ Cases []valueCase }
+	lazetest.ReadSuite(t, "values/schemas.json", &schemas)
+	lazetest.ReadSuite(t, "values/cases.json", &cases)
+	models := make([]*laze.Linked, len(schemas.Schemas))
+	for i, s := range schemas.Schemas {
+		models[i] = model(t, s)
+	}
+	return cases.Cases, models
+}
+
+func TestValuesSuite(t *testing.T) {
+	cases, models := readValues(t)
+	var errs []string
+	for i, c := range cases {
+		src := laze.Value{Type: lookup(t, models[c.Schema], c.Type), View: view(lazetest.Unhex(t, c.Arena), c.Root)}
+		got, want := "ok", "ok"
+		if _, err := laze.Validate(new(laze.Arena), src); err != nil {
+			got = err.Error()
+		}
+		if c.Invalid != nil {
+			want = (&laze.ValidateError{Code: c.Invalid.Code, Offset: c.Invalid.Off}).Error()
+		}
+		if got != want {
+			errs = append(errs, fmt.Sprintf("case %d (%s): validate %s, want %s", i, c.Type, got, want))
+			continue
+		}
+		if c.Invalid != nil {
+			continue
+		}
+		before := lazetest.Unhex(t, c.Copy.ArenaBefore)
+		a := laze.MakeArena(before, laze.MaxSize)
+		moved := lazetest.Must(laze.Copy(&a, src)).View.Offset
+		if have := hex.EncodeToString(a.Bytes()); moved != c.Copy.Root || have != c.Copy.Arena {
+			errs = append(errs, fmt.Sprintf("case %d (%s): copy to %d %s, want %d %s", i, c.Type, moved, have, c.Copy.Root, c.Copy.Arena))
+		}
+	}
+	lazetest.Report(t, "value", len(cases), errs)
+}
+
+func BenchmarkValidate(b *testing.B) {
+	cases, models := readValues(b)
+	var vs []laze.Value
+	for _, c := range cases {
+		if c.Invalid == nil {
+			vs = append(vs, laze.Value{Type: lookup(b, models[c.Schema], c.Type), View: view(lazetest.Unhex(b, c.Arena), c.Root)})
+		}
+	}
+	b.Run("validate", func(b *testing.B) {
+		var work laze.Arena
+		for b.Loop() {
+			for _, v := range vs {
+				if _, err := laze.Validate(&work, v); err != nil {
+					b.Fatal(err)
+				}
+			}
+		}
+	})
+	b.Run("copy", func(b *testing.B) {
+		var a laze.Arena
+		for b.Loop() {
+			for _, v := range vs {
+				a.Reset()
+				laze.Copy(&a, v)
+			}
+		}
+	})
+}
