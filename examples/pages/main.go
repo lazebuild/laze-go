@@ -43,12 +43,12 @@ func run(ctx context.Context) error {
 	}
 
 	// For each request.
-	var in, out laze.Arena
-	reply, err := hello.NewReply(&in)
+	var arena laze.Arena
+	reply, err := hello.NewReply(&arena)
 	if err != nil {
 		return err
 	}
-	greeting, err := in.NewString("Hello, <Ada>")
+	greeting, err := arena.NewString("Hello, <Ada>")
 	if err != nil {
 		return err
 	}
@@ -57,5 +57,5 @@ func run(ctx context.Context) error {
 		log.Print(lazehtml.Report{VIEW: v})
 		return nil
 	})
-	return client.Home(ctx, reply, os.Stdout, reports, &laze.Call{Out: &out})
+	return client.Home(ctx, reply, os.Stdout, reports, &laze.Call{Out: new(laze.Arena)})
 }

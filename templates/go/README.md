@@ -274,8 +274,7 @@ the call's `Limits`, which are `laze.UntrustedLimits` of the size of its argumen
 
 ```go
 client, err := catalog.NewCatalogClient(catalog.ImplementCatalog(shop{}))
-var out laze.Arena
-call := &laze.Call{Out: &out}
+call := &laze.Call{Out: new(laze.Arena)}
 book, err := client.Find(ctx, []byte("Dune"), call)
 n, err := client.Count(ctx, catalog.FormatPaper, catalog.ShelfNew, true, call)
 ```

@@ -82,11 +82,13 @@ func main() {
 }
 
 func greet(rules *lazeprogram.Rules, request []byte) ([]byte, error) {
-	var in, out, work laze.Arena // a server keeps these for each goroutine
+	// A server keeps these for each goroutine, and resets arena for each request.
+	var arena laze.Arena // the request and its reply
+	var work laze.Arena  // scratch space for the check and the codec
 	var codec lazejson.Codec
 
-	// Decode the JSON into an arena.
-	value, err := codec.Unmarshal(hello.TypeUser, request, &in)
+	// Decode the JSON into the arena.
+	value, err := codec.Unmarshal(hello.TypeUser, request, &arena)
 	if err != nil {
 		return nil, err
 	}
@@ -101,11 +103,11 @@ func greet(rules *lazeprogram.Rules, request []byte) ([]byte, error) {
 	}
 
 	// Build the reply. Allocate what a field points to, then set the field.
-	reply, err := hello.NewReply(&out)
+	reply, err := hello.NewReply(&arena)
 	if err != nil {
 		return nil, err
 	}
-	greeting, err := out.NewString("Hello, " + user.Name().String())
+	greeting, err := arena.NewString("Hello, " + user.Name().String())
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +119,7 @@ func greet(rules *lazeprogram.Rules, request []byte) ([]byte, error) {
 
 A user without a name fails with `/name: value is required`. While you build a value, only an allocation can
 fail, with `laze.ErrTooLarge`, when its arena is full. `laze.MakeArena(nil, 1<<20)` holds at most 1 MiB, which
-bounds what a request can take.
+bounds what a request and its reply can take.
 
 ## Lists
 
@@ -158,12 +160,12 @@ func (greeter) Greet(ctx context.Context, who hello.User, out hello.Reply) error
 
 ```go
 client, err := hello.NewGreeterClient(hello.ImplementGreeter(greeter{}))
-call := &laze.Call{Out: &out} // one for each goroutine, reused
+call := &laze.Call{Out: new(laze.Arena)} // one for each goroutine, reused
 reply, err := client.Greet(ctx, user, call)
 ```
 
-The caller does not know what runs the func. It is host code here, and it may be a template or a Wasm
-guest.
+The result is in the arena of the call, until the next call with it. The caller does not know what runs the
+func. It is host code here, and it may be a template or a Wasm guest.
 
 ## Templates
 
@@ -188,7 +190,8 @@ instance, err := lazeprogram.Instantiate(ctx, set)
 export, _ := instance.Export("pages")
 client, err := pages.NewPagesClient(export)
 
-err = client.Home(ctx, reply, w, reports, call) // <h1>Hello, Ada</h1>
+// The page goes to w, so the call needs only scratch space.
+err = client.Home(ctx, reply, w, reports, &laze.Call{Out: &work}) // <h1>Hello, Ada</h1>
 ```
 
 A set of HTML templates escapes each value for its place in the page. A render that takes too many steps
@@ -224,7 +227,7 @@ package takes its types as it takes generated ones:
 doc, err := lazeschema.Parse(schemaJSON)
 shop, err := lazeschema.Build(doc)
 item, _ := shop.Lookup("item")
-value, err := codec.Unmarshal(item, text, &in)
+value, err := codec.Unmarshal(item, text, &arena)
 ```
 
 `Uses` of a parsed document names the packages that it needs. Loading them is up to the program.

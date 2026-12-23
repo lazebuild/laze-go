@@ -27,11 +27,13 @@ func main() {
 }
 
 func greet(rules *lazeprogram.Rules, request []byte) ([]byte, error) {
-	var in, out, work laze.Arena // a server keeps these for each goroutine
+	// A server keeps these for each goroutine, and resets arena for each request.
+	var arena laze.Arena // the request and its reply
+	var work laze.Arena  // scratch space for the check and the codec
 	var codec lazejson.Codec
 
-	// Decode the JSON into an arena.
-	value, err := codec.Unmarshal(hello.TypeUser, request, &in)
+	// Decode the JSON into the arena.
+	value, err := codec.Unmarshal(hello.TypeUser, request, &arena)
 	if err != nil {
 		return nil, err
 	}
@@ -46,11 +48,11 @@ func greet(rules *lazeprogram.Rules, request []byte) ([]byte, error) {
 	}
 
 	// Build the reply. Allocate what a field points to, then set the field.
-	reply, err := hello.NewReply(&out)
+	reply, err := hello.NewReply(&arena)
 	if err != nil {
 		return nil, err
 	}
-	greeting, err := out.NewString("Hello, " + user.Name().String())
+	greeting, err := arena.NewString("Hello, " + user.Name().String())
 	if err != nil {
 		return nil, err
 	}
