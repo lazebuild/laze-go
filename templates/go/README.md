@@ -223,7 +223,7 @@ enum or flags type, `TCase`, an enum, case or flag constant, a container, builde
 names of an interface's code, `Compiled` and `SchemaHash`. When two
 make the same Go name, the output holds a line naming both sources, which doesn't compile:
 
-```
+```text
 laze gen: type "statusCase" and the cases of "status" make the Go name StatusCase
 ```
 
