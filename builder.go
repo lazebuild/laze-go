@@ -93,7 +93,7 @@ func (b *Builder) Finish() (List, error) {
 // Of entries with equal keys only the last staged is kept, whole. An earlier one's value stays in
 // the arena, pointed to by nothing.
 func (b *Builder) FinishMap(k Key) (List, error) {
-	if k < KeyString || k > KeyS64 {
+	if k < KeyS8 || k > KeyU64 && k != KeyString {
 		panic("laze: map key kind")
 	}
 	a := b.check()

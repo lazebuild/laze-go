@@ -8,21 +8,23 @@ import (
 	"encoding/binary"
 )
 
-// Kind is a key's kind. Bool orders as U8 and Char as U32.
+// Kind is a key's kind, with the number the schema gives it. Bool orders as U8 and Char as U32.
 type Kind uint8
 
 const (
-	String Kind = iota + 1
-	Bool
-	Char
-	U8
-	U16
-	U32
-	U64
+	Bool Kind = iota
 	S8
+	U8
 	S16
+	U16
 	S32
+	U32
 	S64
+	U64
+	_ // f32
+	_ // f64
+	Char
+	String
 )
 
 // Key is a map key: S's bytes for a string, else N, sign-extended for the signed kinds. The keys
@@ -58,7 +60,7 @@ func Read(k Kind, mem, b []byte) Key {
 }
 
 // Signed reports whether k is a signed integer kind.
-func (k Kind) Signed() bool { return k >= S8 && k <= S64 }
+func (k Kind) Signed() bool { return k == S8 || k == S16 || k == S32 || k == S64 }
 
 // Compare orders a against b, keys of one kind.
 func Compare(a, b Key) int {

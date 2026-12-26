@@ -198,15 +198,16 @@ func isSigned(k meta.Kind) bool {
 	return k == meta.KindS8 || k == meta.KindS16 || k == meta.KindS32 || k == meta.KindS64
 }
 
-var orderKinds = [...]order.Kind{
-	meta.KindBool: order.Bool, meta.KindS8: order.S8, meta.KindU8: order.U8,
-	meta.KindS16: order.S16, meta.KindU16: order.U16, meta.KindS32: order.S32,
-	meta.KindU32: order.U32, meta.KindS64: order.S64, meta.KindU64: order.U64,
-	meta.KindChar: order.Char, meta.KindString: order.String,
-}
+// This compiles only if order gives each key kind the schema's number.
+var _ = map[bool]int{false: 0, order.Bool == order.Kind(meta.KindBool) &&
+	order.S8 == order.Kind(meta.KindS8) && order.U8 == order.Kind(meta.KindU8) &&
+	order.S16 == order.Kind(meta.KindS16) && order.U16 == order.Kind(meta.KindU16) &&
+	order.S32 == order.Kind(meta.KindS32) && order.U32 == order.Kind(meta.KindU32) &&
+	order.S64 == order.Kind(meta.KindS64) && order.U64 == order.Kind(meta.KindU64) &&
+	order.Char == order.Kind(meta.KindChar) && order.String == order.Kind(meta.KindString): 1}
 
 // scalarKey returns the key of kind k whose bytes start b, a string's into mem.
-func scalarKey(k meta.Kind, mem, b []byte) key { return order.Read(orderKinds[k], mem, b) }
+func scalarKey(k meta.Kind, mem, b []byte) key { return order.Read(order.Kind(k), mem, b) }
 
 // keyText returns k's JSON member text, unescaped, using buf for any but a string.
 func keyText(k key, buf *[21]byte) []byte {
