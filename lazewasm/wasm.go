@@ -177,13 +177,11 @@ func Arg(t laze.Type, b []byte, a *laze.Arena) (laze.Arg, error) {
 		return laze.Arg{}, failed("a value of " + strconv.Itoa(len(b)) + " bytes, shorter than its type")
 	}
 	*a = laze.MakeArena(b, uint32(len(b)))
-	return value(t, a), nil
+	return value(t, laze.View{Arena: a, Offset: laze.Reserved}), nil
 }
 
-// value returns the value of type t at laze.Reserved of a, which is neither text nor bytes, as an
-// argument.
-func value(t laze.Type, a *laze.Arena) laze.Arg {
-	v := laze.View{Arena: a, Offset: laze.Reserved}
+// value returns the value v of type t, which is neither text nor bytes, as an argument.
+func value(t laze.Type, v laze.View) laze.Arg {
 	switch k := t.ArgKind(); k {
 	case laze.ArgList:
 		return laze.Arg{Kind: k, List: v.List(0)}
@@ -234,48 +232,41 @@ func Lower(t laze.Type, arg laze.Arg, work, cp *laze.Arena) ([]byte, error) {
 	return b, nil
 }
 
-// readResult returns the result in memory of type t that an implementation wrote at laze.Reserved
-// of out, as an argument, so that Lower gives its bytes.
-func readResult(t laze.Type, out *laze.Arena) laze.Arg {
+// readResult returns the result in memory v of type t as an argument, so that Lower gives its bytes.
+func readResult(t laze.Type, v laze.View) laze.Arg {
 	switch k := t.ArgKind(); k {
 	case laze.ArgText, laze.ArgBytes:
-		return laze.Arg{Kind: k, Bytes: laze.View{Arena: out, Offset: laze.Reserved}.List(0).Bytes()}
+		return laze.Arg{Kind: k, Bytes: v.List(0).Bytes()}
 	}
-	return value(t, out)
+	return value(t, v)
 }
 
-// Lift puts the result in memory of type t, the bytes b that a call returned, into out at
-// laze.Reserved: a value's arena as it is, or text or the bytes of a list of u8 as a value. It
-// empties out first. Text must be UTF-8. A value is not validated here, so a caller that does not
-// trust the other side validates it in out.
+// Lift adds the result in memory of type t, the bytes b that a call returned, to out, and returns its
+// offset there: a value with its pointers moved, or text or the bytes of a list of u8 as a value. Text
+// must be UTF-8. A value must be valid, so a caller that does not trust the other side validates it
+// in b first.
 //
 // It fails too_large if out has no room.
-func Lift(t laze.Type, b []byte, out *laze.Arena) error {
-	out.Reset()
+func Lift(t laze.Type, b []byte, out *laze.Arena) (uint64, error) {
 	switch t.ArgKind() {
 	case laze.ArgText, laze.ArgBytes:
 		if t.ArgKind() == laze.ArgText && !utf8.Valid(b) {
-			return errText
+			return 0, errText
 		}
 		v, err := out.New(8, 4)
 		if err != nil {
-			return errTooLarge
+			return 0, errTooLarge
 		}
-		l, err := out.NewList(uint32(len(b)), 1, 1)
+		l, err := out.NewBytes(b)
 		if err != nil {
-			return errTooLarge
+			return 0, errTooLarge
 		}
-		copy(l.Bytes(), b)
 		v.PutList(0, l)
-	default:
-		if len(b) < laze.Reserved {
-			return failed("a value shorter than its reserved bytes")
-		}
-		v, err := out.New(uint32(len(b))-laze.Reserved, 1)
-		if err != nil {
-			return errTooLarge
-		}
-		copy(out.Bytes()[v.Offset:], b[laze.Reserved:])
+		return uint64(v.Offset), nil
 	}
-	return nil
+	off, err := valid.Append(t.Linked, t.Index, b, (*arena.Arena)(out))
+	if err != nil {
+		return 0, errTooLarge
+	}
+	return uint64(off), nil
 }

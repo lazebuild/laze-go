@@ -231,8 +231,8 @@ func (m *machine) callHost(ctx context.Context, st *state, callees []callee, kep
 		}
 	}
 	// Fields one by one, as a literal would clear the arguments that a client keeps in a Call.
-	st.call.Out, st.call.Limits, st.call.Spent = out, &st.limits, laze.Spent{}
-	bits, err := c.impl.Call(ctx, c.member, st.args[:n], &st.call)
+	st.call.Out, st.call.Limits = out, &st.limits
+	bits, err := st.call.Run(ctx, c.impl, c.member, st.args[:n])
 	clear(st.args[:n])
 	o.written = o.output - st.through.left
 	// What the implementation spent, also if it failed, paid as the run's own.
@@ -476,10 +476,12 @@ func (m *machine) result(st *state, c *callee, bits uint64, kept uint8) (slot, b
 	d := b.data[c.result]
 	n := &b.nodes[d]
 	out, keep := &st.calls[0], &st.calls[2]
+	at := laze.View{Arena: out, Offset: uint32(bits)}
 	switch {
 	case n.kind == layout.NodeKindFlags:
 		// Flags are an object, which is read in memory.
-		if storeScalar(n, bits, out) != nil {
+		var err error
+		if at, err = storeScalar(n, bits, out); err != nil {
 			m.stop = stopArena
 			return slot{}, false
 		}
@@ -497,7 +499,7 @@ func (m *machine) result(st *state, c *callee, bits uint64, kept uint8) (slot, b
 		return slot{}, false
 	}
 	ty := b.typeOf(c.result)
-	size, span, err := valid.In(ty.Linked, ty.Index, mem, laze.Reserved, m.work, &m.memory)
+	size, span, err := valid.In(ty.Linked, ty.Index, mem, at.Offset, m.work, &m.memory)
 	switch {
 	case errors.Is(err, valid.ErrArena):
 		m.stop = stopArena
@@ -506,7 +508,7 @@ func (m *machine) result(st *state, c *callee, bits uint64, kept uint8) (slot, b
 		return slot{}, m.callFail("call_failed", "its result is not valid: "+err.Error())
 	}
 	if text {
-		ptr, k := u32At(mem, laze.Reserved), u32At(mem, laze.Reserved+4)
+		ptr, k := u32At(mem, at.Offset), u32At(mem, at.Offset+4)
 		// The result and its copy are both held until the call ends.
 		if uint64(k) > (*arena.Arena)(out).FreeMax() {
 			m.stop = stopArena
@@ -516,7 +518,7 @@ func (m *machine) result(st *state, c *callee, bits uint64, kept uint8) (slot, b
 	}
 	// The result moves to the end of the memory kept, as a copy of its bytes.
 	(*arena.Arena)(keep).SetMax(m.rest(out.Len()))
-	v, err := laze.Copy(keep, laze.Value{Type: ty, View: laze.View{Arena: out, Offset: laze.Reserved}})
+	v, err := laze.Copy(keep, laze.Value{Type: ty, View: at})
 	if err != nil || !m.share(int(keep.Len())) {
 		m.stop = stopArena
 		return slot{}, false

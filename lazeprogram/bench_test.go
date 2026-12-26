@@ -436,7 +436,7 @@ func BenchmarkHostCall(b *testing.B) {
 				return 0, err
 			}
 			v.PutStr(0, s)
-			return 0, nil
+			return uint64(v.Offset), nil
 		})
 		if err != nil {
 			b.Fatal(err)

@@ -34,8 +34,8 @@ type {{ n }} interface {
 }
 
 // Implement{{ n }} returns a laze.Implementation of {{ c }} that calls host.
-// It checks the arguments of each call with laze.Interface.CheckArgs, and makes a result in memory
-// at laze.Reserved of the call's Out.
+// It checks the arguments of each call with laze.Interface.CheckArgs, and adds a result in memory to
+// the call's Out.
 func Implement{{ n }}(host {{ n }}) laze.Implementation { return implement{{ n }}{host} }
 
 type implement{{ n }} struct{ host {{ n }} }
@@ -65,7 +65,7 @@ func (x implement{{ n }}) Call(ctx context.Context, member uint32, args []laze.A
 			return 0, &laze.CallError{Code: "too_large"}
 		}
                 {% if inline(m) != "" %}
-		return 0, x.host.{{ gname(m.name) }}({{ (hs + [rv(t, gen.input.nodes[t].path, "v",
+		return uint64(v.Offset), x.host.{{ gname(m.name) }}({{ (hs + [rv(t, gen.input.nodes[t].path, "v",
       0u)]).join(", ") }})
                 {% else %}
 		r, err := x.host.{{ gname(m.name) }}({{ (hs + ["call.Out"]).join(", ") }})
@@ -73,7 +73,7 @@ func (x implement{{ n }}) Call(ctx context.Context, member uint32, args []laze.A
 			return 0, err
 		}
 		{{ wv(t, gen.input.nodes[t].path, "v", 0u, "r") }}
-		return 0, nil
+		return uint64(v.Offset), nil
                 {% end %}
             {% elif endkind(t) == "bool" %}
 		r, err := x.host.{{ gname(m.name) }}({{ hs.join(", ") }})
@@ -91,8 +91,8 @@ func (x implement{{ n }}) Call(ctx context.Context, member uint32, args []laze.A
 }
 
 // {{ n }}Client is a typed client of {{ c }}, over any laze.Implementation of it.
-// Goroutines may share one, each with a laze.Call of its own. A result in memory is at
-// laze.Reserved of the call's Out, until the next call with it.
+// Goroutines may share one, each with a laze.Call of its own. A method adds a result in memory to
+// the call's Out, which the caller resets before each call.
 type {{ n }}Client struct {
 	impl    laze.Implementation
 	members [{{ size(x.members) }}]uint32
@@ -118,16 +118,15 @@ func New{{ n }}Client(impl laze.Implementation) (*{{ n }}Client, error) {
                     ? "[]byte"
                     : vtype(t, gen.input.nodes[t].path))
                 : "" %}
-            {% let call = "c.impl.Call(ctx, c.members[" + string(j) + "], " + (size(m.params) > 0
+            {% let call = "call.Run(ctx, c.impl, c.members[" + string(j) + "], " + (size(m.params) > 0
                 ? "args"
-                : "nil") + ", call)" %}
+                : "nil") + ")" %}
 
 // {{ gname(m.name) }} {{ m.kind == "func" ? "calls" : "reads" }} the {{ m.kind }} {{ strings.quote(m.name) }}.{{ more(docs[j]) }}
 func (c *{{ n }}Client) {{ gname(m.name) }}({{ (["ctx context.Context"] + m.params.map(p,
     pname(p.name) + " " + argtype(int(p.type))) + ["call *laze.Call"]).join(", ") }}) {{ rt != ""
     ? "(" + rt + ", error)"
     : "error" }} {
-	call.Reset()
             {% if size(m.params) > 0 %}
 	args := call.Args({{ size(m.params) }})
             {% end %}
@@ -146,10 +145,11 @@ func (c *{{ n }}Client) {{ gname(m.name) }}({{ (["ctx context.Context"] + m.para
                 {% end %}
 	return {{ fromBits(t, "r") }}, err
             {% else %}
-	if _, err := {{ call }}; err != nil {
+	r, err := {{ call }}
+	if err != nil {
 		return {{ rt == "[]byte" ? "nil" : rt + "{}" }}, err
 	}
-                {% let at = "laze.View{Arena: call.Out, Offset: laze.Reserved}" %}
+                {% let at = "laze.View{Arena: call.Out, Offset: uint32(r)}" %}
 	return {{ rt == "[]byte" ? at + ".List(0).Bytes()" : rv(t, gen.input.nodes[t].path, at, 0u) }}, nil
             {% end %}
 }

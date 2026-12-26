@@ -79,6 +79,8 @@ const chunk = 3 << 8
 // write encodes the value at v of type t to w, sorting in work's free space. It returns a failure's
 // code, or w's error.
 func (e *encoder) write(t laze.Type, v laze.View, w io.Writer, work *arena.Arena) (code, error) {
+	work.Borrow()
+	defer work.Return()
 	e.w, e.err = w, nil
 	out, c := e.encode(t, v, e.piece[:0], nil, work)
 	if c == 0 {

@@ -69,23 +69,24 @@ func TestClientCallsHostCode(t *testing.T) {
 	var out, held laze.Arena
 	call := &laze.Call{Out: &out}
 
-	// A result in memory lives in the call's Out: copy it to keep it past the next call.
-	book, err := client.Find(ctx, []byte("Dune"), call)
-	if err != nil || book.Title().String() != "Dune" || book.Price() != 9 {
+	found, err := client.Find(ctx, []byte("Dune"), call)
+	if err != nil {
 		t.Fatalf("Find: %v", err)
 	}
-	moved, err := laze.Copy(&held, book.VALUE())
+	moved, err := laze.Copy(&held, found.VALUE())
 	if err != nil {
 		t.Fatal(err)
 	}
-	book = catalog.Book{VIEW: moved.View}
+	book := catalog.Book{VIEW: moved.View}
 	if p, err := client.Price(ctx, book, call); p != 900 || err != nil {
 		t.Errorf("Price: %d, %v", p, err)
 	}
-	if s, err := client.Title(ctx, book, call); err != nil || s.String() != "Dune" {
+	title, err := client.Title(ctx, book, call)
+	if err != nil {
 		t.Errorf("Title: %v", err)
 	}
-	if h, err := client.Blurb(ctx, book, lazehtml.TrustHtml([]byte("<i>Dune</i>")), call); err != nil || h.String() != "<i>Dune</i>" {
+	blurb, err := client.Blurb(ctx, book, lazehtml.TrustHtml([]byte("<i>Dune</i>")), call)
+	if err != nil {
 		t.Errorf("Blurb: %v", err)
 	}
 	if n, err := client.Count(ctx, catalog.FormatPaper, catalog.ShelfNew, true, call); n != 1 || err != nil {
@@ -100,11 +101,17 @@ func TestClientCallsHostCode(t *testing.T) {
 	if err := client.Restock(ctx, call); err != nil {
 		t.Errorf("Restock: %v", err)
 	}
-	if s, err := client.Name(ctx, call); err != nil || s.String() != "Books" {
+	name, err := client.Name(ctx, call)
+	if err != nil {
 		t.Errorf("Name: %v", err)
 	}
-	if _, err := client.Find(ctx, []byte("Emma"), call); err == nil || err.Error() != "no such book" {
-		t.Errorf("Find of a missing book: %v", err)
+	n := out.Len()
+	if _, err := client.Find(ctx, []byte("Emma"), call); err == nil || err.Error() != "no such book" || out.Len() != n {
+		t.Errorf("Find of a missing book: %v, and %d bytes, want %d", err, out.Len(), n)
+	}
+	// Out holds the results of all the calls.
+	if found.Title().String() != "Dune" || found.Price() != 9 || title.String() != "Dune" || blurb.String() != "<i>Dune</i>" || name.String() != "Books" {
+		t.Errorf("the results are %q at %d, %q, %q and %q", found.Title(), found.Price(), title, blurb, name)
 	}
 
 	// A value argument that is not a book fails, as the implementation validates it.
@@ -137,6 +144,7 @@ func TestWarmCallAllocatesNothing(t *testing.T) {
 	book = catalog.Book{VIEW: moved.View}
 	title, text, cover := []byte("Dune"), []byte("<i>Dune</i>"), []byte{1, 2}
 	pass := func() {
+		out.Reset()
 		for _, err := range []error{
 			first(client.Find(ctx, title, call)),
 			first(client.Price(ctx, book, call)),

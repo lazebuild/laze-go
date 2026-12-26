@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"laze.build/laze"
+	"laze.build/laze/examples/hello/gen/hello"
 	"laze.build/laze/internal/lazetest"
 	"laze.build/laze/lazejson"
 	"laze.build/laze/lazeprogram"
@@ -226,11 +227,10 @@ func TestTextArgumentNotUTF8(t *testing.T) {
 // A result that is not a value of its type fails its call.
 func TestInvalidResults(t *testing.T) {
 	decls := `"h":{"$type":"interface","b":{"$type":"func","result":"bool"},"s":{"$type":"func","result":"string"},"l":{"$type":"func","result":{"$type":"list","of":"s64"}},"f":{"$type":"func","result":"rights"}},"rights":{"$type":"flags","flags":["on"]}`
-	// A bool of 2, flags with a bit past the last, and a string and a list of which nothing is written. The reset arena holds no
-	// bytes, so the first it lacks are at 0.
-	answer := func(_ uint32, _ []laze.Arg, call *laze.Call) (uint64, error) {
-		call.Out.Reset()
-		return 2, nil
+	// A bool of 2, flags with a bit past the last, and a string and a list at an offset where the arena
+	// holds nothing.
+	answer := func(member uint32, _ []laze.Arg, _ *laze.Call) (uint64, error) {
+		return [...]uint64{2, 8, 8, 2}[member], nil
 	}
 	for _, c := range []struct{ call, want string }{
 		{"h.b() ? 1 : 2", "2:4: call_failed: h.b: its result is not a value of its type"},
@@ -271,7 +271,7 @@ func TestResultWithoutRoomStops(t *testing.T) {
 			}
 			l.Index(uint32(i), 8).PutStr(0, s)
 		}
-		return 0, nil
+		return uint64(v.Offset), nil
 	}
 	var got strings.Builder
 	if err := renderMain(t, decls, "{{ size(h.f()[1]) }}", answer, new(laze.Arena), &got); got.String() != "100000" || err != nil {
@@ -340,10 +340,9 @@ func TestCallLimits(t *testing.T) {
 	var out laze.Arena
 	call := laze.Call{Out: &out}
 	render := func() error {
-		call.Reset()
 		args := call.Args(1)
 		args[0] = laze.Arg{Kind: laze.ArgSink, Sink: io.Discard}
-		_, err := e.Call(context.Background(), 0, args, &call)
+		_, err := call.Run(context.Background(), e, 0, args)
 		return err
 	}
 	if err := render(); err != nil {
@@ -365,6 +364,66 @@ func TestCallLimits(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+// A sink and the body of a loop over violations can't use the work arena of the run they are in.
+func TestWorkArenaInUse(t *testing.T) {
+	var work laze.Arena
+	if _, err := work.NewString("kept"); err != nil {
+		t.Fatal(err)
+	}
+	n := work.Len()
+	page := chain(t, "xxxx", "a{{ ui.ui.pad() }}")
+	rules, err := lazeprogram.NewRules(hello.TypeUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var in laze.Arena
+	user, err := hello.NewUser(&in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uses := map[string]func(){
+		"New":      func() { work.New(4, 4) },
+		"Builder":  func() { b := work.Build(4, 4); b.Append() },
+		"Reset":    func() { work.Reset() },
+		"Truncate": func() { work.Truncate(n) },
+		"Validate": func() {
+			laze.Validate(&work, user.VALUE())
+		},
+	}
+	for name, use := range uses {
+		used := func(run func()) (p any) {
+			defer func() { p = recover() }()
+			run()
+			return nil
+		}
+		want := "laze: a work arena used while an operation runs in it"
+		sink := writerFunc(func(b []byte) (int, error) { use(); return len(b), nil })
+		if p := used(func() { page.Render(context.Background(), &work, 0, []laze.Arg{{Kind: laze.ArgSink, Sink: sink}}) }); p != want {
+			t.Errorf("%s in a render: %v", name, p)
+		}
+		violations := 0
+		if p := used(func() {
+			for range rules.Check(&work, user.VALUE()) {
+				violations++
+				use()
+			}
+		}); p != want || violations != 1 {
+			t.Errorf("%s in a check: %v after %d violations", name, p, violations)
+		}
+		if p := used(func() { new(lazejson.Codec).MarshalWrite(sink, &work, user.VALUE()) }); p != want {
+			t.Errorf("%s in an encode: %v", name, p)
+		}
+		if work.Len() != n {
+			t.Fatalf("%s: %d bytes, want %d", name, work.Len(), n)
+		}
+	}
+}
+
+// writerFunc is a func as an io.Writer.
+type writerFunc func(b []byte) (int, error)
+
+func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
 
 // failing is a sink that takes n writes and refuses the next with err.
 type failing struct {
@@ -407,8 +466,8 @@ func TestArgumentsByHandle(t *testing.T) {
 		name := iface.MemberName(member)
 		if v, ok := json[name]; ok {
 			ty, _ := iface.MemberType(member)
-			_, err := new(lazejson.Codec).Unmarshal(ty, []byte(v), call.Out)
-			return 0, err
+			x, err := new(lazejson.Codec).Unmarshal(ty, []byte(v), call.Out)
+			return uint64(x.View.Offset), err
 		}
 		if err := iface.CheckArgs(member, args, new(laze.Arena)); err != nil {
 			return 0, err
@@ -421,7 +480,7 @@ func TestArgumentsByHandle(t *testing.T) {
 		}
 		r, err := call.Out.NewString(s)
 		h.PutStr(0, r)
-		return 0, err
+		return uint64(h.Offset), err
 	}
 	doc := `{"$schema":"laze:schema","$package":"example:set",` + decls + `,"page":{"$type":"interface","main":{"$type":"func","params":{"out":{"$type":"sink","of":"u8"}}}},"web":{"$type":"world","imports":["h"],"exports":["page"]}}`
 	for _, c := range []struct{ call, want string }{

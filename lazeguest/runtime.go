@@ -208,7 +208,7 @@ func Export(impl laze.Implementation, member uint32, raw []uint64) uint64 {
 	state.refused = false
 	out := laze.MakeArena(nil, lazewasm.MaxLen-1)
 	call := laze.Call{Out: &out}
-	r, err := impl.Call(context.Background(), member, args[:n], &call)
+	r, err := call.Run(context.Background(), impl, member, args[:n])
 	for j := range state.ports[:n] {
 		state.ports[j].fd = 0
 	}
@@ -227,13 +227,19 @@ func Export(impl laze.Implementation, member uint32, raw []uint64) uint64 {
 	case !inMemory:
 		return r
 	}
-	b := out.Bytes()
-	start, length := uint32(0), uint32(len(b))
+	v := laze.View{Arena: &out, Offset: uint32(r)}
 	if kind := t.ArgKind(); kind == laze.ArgText || kind == laze.ArgBytes {
-		v := laze.View{Arena: &out, Offset: laze.Reserved}
-		start, length = v.U32(0), v.U32(4)
+		return uint64(give(out.Bytes(), v.U32(0), v.U32(4)))
 	}
-	return uint64(give(b, start, length))
+	// The host reads the value at laze.Reserved.
+	if v.Offset != laze.Reserved {
+		first := laze.MakeArena(nil, lazewasm.MaxLen-1)
+		if _, err := laze.Copy(&first, laze.Value{Type: t, View: v}); err != nil {
+			panic("laze: the result's arena had no room")
+		}
+		out = first
+	}
+	return uint64(give(out.Bytes(), 0, out.Len()))
 }
 
 // Import is an interface that the guest imports: a laze.Implementation whose members call the
@@ -262,7 +268,7 @@ func (m *Import) Height() uint32 { return 0 }
 // Call calls the import of member. An argument in memory passes as a pointer into the guest's own
 // memory: a value that is not contained is copied first, and validated in call.Out. A sink or a
 // source is one that the host opened for the export in progress. A result in memory is the buffer
-// that the host made with Realloc, which it copies into call.Out. A host that refused a sink or a
+// that the host made with Realloc, which it adds to call.Out. A host that refused a sink or a
 // source of the export runs no import, and the call fails refused.
 func (m *Import) Call(_ context.Context, member uint32, args []laze.Arg, call *laze.Call) (uint64, error) {
 	if member >= m.x.Members() || uint32(len(args)) != m.x.Params(member) {
@@ -324,7 +330,7 @@ func (m *Import) Call(_ context.Context, member uint32, args []laze.Arg, call *l
 	h := find(ptr, binary.LittleEndian.Uint32(state.result[4:]))
 	b := h.b[:h.n]
 	*h = held{}
-	return 0, lazewasm.Lift(t, b, call.Out)
+	return lazewasm.Lift(t, b, call.Out)
 }
 
 // errArgs is the error of arguments that are not those of the member.

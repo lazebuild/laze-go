@@ -136,7 +136,7 @@ func (o CheckOptions) Check(r *Rules, work *laze.Arena, v laze.Value) iter.Seq2[
 			return
 		}
 		st := begin(work)
-		defer st.end()
+		defer st.end(work)
 		m := &st.m
 		m.r = run{b: r.b}
 		m.r.arenas[0], m.r.mems[0] = v.View.Arena, v.View.Arena.Bytes()

@@ -160,12 +160,25 @@ func (greeter) Greet(ctx context.Context, who hello.User, out hello.Reply) error
 
 ```go
 client, err := hello.NewGreeterClient(hello.ImplementGreeter(greeter{}))
-call := &laze.Call{Out: new(laze.Arena)} // one for each goroutine, reused
-reply, err := client.Greet(ctx, user, call)
+if err != nil {
+	return err
+}
+call := &laze.Call{Out: new(laze.Arena)} // one for each goroutine
+
+for _, user := range users {
+	call.Out.Reset()
+	reply, err := client.Greet(ctx, user, call)
+	if err != nil {
+		return err
+	}
+	fmt.Println(reply.Greeting())
+}
 ```
 
-The result is in the arena of the call, until the next call with it. The caller does not know what runs the
-func. It is host code here, and it may be a template or a Wasm guest.
+Reset the result arena before each call. A call adds its result to the arena, so earlier results stay until you
+reset it.
+
+The caller does not know what runs the func. It is host code here, and it may be a template or a Wasm guest.
 
 ## Templates
 

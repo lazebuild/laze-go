@@ -47,6 +47,96 @@ func copyTo(t Type, dst *arena.Arena, src []byte, off uint32) (uint32, error) {
 	return at, nil
 }
 
+// appendTo adds the values of mem, a valid contained value of type t, to dst, and returns the value's
+// offset there. It copies the bytes whole, and adds the distance they moved to each pointer. It fails
+// with ErrTooLarge if dst has no room.
+func appendTo(t Type, mem []byte, dst *arena.Arena) (uint32, error) {
+	at, ok := dst.Alloc(uint32(len(mem)-Reserved), 8)
+	if !ok {
+		return 0, ErrTooLarge
+	}
+	b := dst.Bytes()[at-Reserved:]
+	copy(b[Reserved:], mem[Reserved:])
+	if at != Reserved {
+		var work [32]copyWork
+		r := relocator{mem: b, delta: at - Reserved, work: work[:0]}
+		r.run(t.Deref())
+	}
+	return at, nil
+}
+
+// relocator adds delta to each pointer of a value in mem, whose offsets count from its start.
+type relocator struct {
+	mem   []byte
+	delta uint32
+	// work holds the values left to do, as copier's does, with their offsets in mem.
+	work []copyWork
+}
+
+// run moves the pointers of the value of type t at Reserved.
+func (r *relocator) run(t Type) {
+	r.work = append(r.work, copyWork{t: t, off: Reserved, n: 1})
+	for len(r.work) > 0 {
+		w := &r.work[len(r.work)-1]
+		t, off := w.t, w.off
+		if w.n--; w.n == 0 {
+			r.work = r.work[:len(r.work)-1]
+		} else {
+			w.off += t.node().size()
+		}
+		r.value(t, off)
+	}
+}
+
+// value moves the pointers in the inline part, at off, of a value of type t, and leaves the values
+// inside it and behind them in work.
+func (r *relocator) value(t Type, off uint32) {
+	n := t.node()
+	switch k := n.kind(); {
+	case isText(k):
+		r.pointer(off, binary.LittleEndian.Uint32(r.mem[off+4:]))
+	case k == kindList && n.length() > 0:
+		r.values(t.child(n.elem()), off, n.length())
+	case k == kindList || k == kindMap:
+		count := binary.LittleEndian.Uint32(r.mem[off+4:])
+		r.values(t.child(n.elem()), r.pointer(off, count), count)
+	case k == kindBox:
+		r.values(t.child(n.elem()), r.pointer(off, 1), 1)
+	case k == kindRecord || k == kindTuple:
+		for i := range n.fieldCount() {
+			at, ft := n.field(i)
+			r.values(t.child(ft), off+at, 1)
+		}
+	case k == kindOption:
+		if r.mem[off] != 0 {
+			r.values(t.child(n.elem()), off+n.payloadOffset(), 1)
+		}
+	case k == kindVariant || k == kindResult:
+		var disc [4]byte
+		copy(disc[:], r.mem[off:off+n.discSize()])
+		if ct, ok := n.caseTy(binary.LittleEndian.Uint32(disc[:])); ok {
+			r.values(t.child(ct), off+n.payloadOffset(), 1)
+		}
+	}
+}
+
+// pointer moves the pointer at off to count values, and returns where they are in mem. A pointer to
+// none points at no region, and stays.
+func (r *relocator) pointer(off, count uint32) uint32 {
+	ptr := binary.LittleEndian.Uint32(r.mem[off:])
+	if count > 0 {
+		binary.LittleEndian.PutUint32(r.mem[off:], ptr+r.delta)
+	}
+	return ptr
+}
+
+// values leaves count values of type t from off in work, if they can hold a pointer.
+func (r *relocator) values(t Type, off, count uint32) {
+	if count > 0 && !flat(t.node().kind()) {
+		r.work = append(r.work, copyWork{t: t, off: off, n: count})
+	}
+}
+
 // copyArg copies a, a valid argument of type t in memory, into dst, which is empty, as a value of
 // type t at Reserved. It reports false if dst has no room.
 func (t Type) copyArg(dst *Arena, a Arg) bool {

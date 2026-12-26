@@ -243,10 +243,10 @@ Each method takes a `context.Context` first. A param is its scalar's Go type, `[
 for any other type. A call fails if a string is not UTF-8. A `sink` of `u8` is an `io.Writer`, any
 other `sink` a `laze.Values`, which takes each value as a view, and a `source` an `io.Reader`. A host
 method returns a scalar result with its error. A struct result is written through its last param,
-`out`, a view at `laze.Reserved` of the call's `Out`, whose arena holds what it points to, and the
-method returns only an error. A string, list, map or box result is allocated in its last param, `a`,
-the call's `Out`, and returned. A value member is a method without params. A param named as a param
-or local of the code, or as a Go keyword, gets `_` after it.
+`out`, a view in the call's `Out`, whose arena holds what it points to, and the method returns only an
+error. A string, list, map or box result is allocated in its last param, `a`, the call's `Out`, and
+returned. A method that resets `Out` panics. A value member is a method without params. A param named
+as a param or local of the code, or as a Go keyword, gets `_` after it.
 
 ```go
 type Catalog interface {
@@ -267,17 +267,20 @@ error, unchanged, and a result with no room in `Out` fails `too_large`.
 
 `NewCatalogClient` binds the client with `laze.Bind`, so it finds each member by name and fails if a
 func hash differs. A client method takes the call's `*laze.Call` last, and returns the result: a
-scalar, checked as `CheckScalar` does, `[]byte` for a `list` of `u8`, and a view at `laze.Reserved`
-of `Out` for anything else in memory, valid until the next call with that `Call`. Goroutines share
-a client, each with a `laze.Call` of its own, and a warm call allocates nothing. Each call has all of
-the call's `Limits`, which are `laze.UntrustedLimits` of the size of its arguments if nil.
+scalar, checked as `CheckScalar` does, `[]byte` for a `list` of `u8`, and a view of `Out` for anything
+else in memory. Goroutines share a client, each with a `laze.Call` of its own, and a warm call allocates
+nothing. Each call has all of the call's `Limits`, which are `laze.UntrustedLimits` of the size of its
+arguments if nil.
 
 ```go
 client, err := catalog.NewCatalogClient(catalog.ImplementCatalog(shop{}))
 call := &laze.Call{Out: new(laze.Arena)}
+
+call.Out.Reset()
 book, err := client.Find(ctx, []byte("Dune"), call)
-n, err := client.Count(ctx, catalog.FormatPaper, catalog.ShelfNew, true, call)
 ```
+
+Reset `Out` before each call. A call adds its result to `Out`, so earlier results stay until you reset it.
 
 `templates/go-wasm` writes a wasm guest's side of a world over this code.
 

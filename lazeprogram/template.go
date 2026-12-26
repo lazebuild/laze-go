@@ -200,7 +200,7 @@ func Instantiate(ctx context.Context, s *Set, impls ...laze.Implementation) (*In
 		t, _ := i.MemberType(v.Member())
 		out.Reset()
 		call := laze.Call{Out: &out}
-		bits, err := bound[k].Implementation.Call(ctx, bound[k].Members[values[j]], nil, &call)
+		bits, err := call.Run(ctx, bound[k].Implementation, bound[k].Members[values[j]], nil)
 		fail := func(code, message string) error {
 			return fmt.Errorf("the value %s: %w", name, &laze.CallError{Code: code, Message: message})
 		}
@@ -214,15 +214,15 @@ func Instantiate(ctx context.Context, s *Set, impls ...laze.Implementation) (*In
 			}
 			return nil, fmt.Errorf("the value %s: %w", name, err)
 		}
+		x := laze.Value{Type: t, View: laze.View{Arena: &out, Offset: uint32(bits)}}
 		if t.ArgKind() == laze.ArgScalar {
 			if t.CheckScalar(bits) != nil {
 				return nil, fail("call_failed", "it is not a value of its type")
 			}
-			if storeScalar(&b.nodes[b.data[b.id(t)]], bits, &out) != nil {
+			if x.View, err = storeScalar(&b.nodes[b.data[b.id(t)]], bits, &out); err != nil {
 				return nil, fail("too_large", "")
 			}
 		}
-		x := laze.Value{Type: t, View: laze.View{Arena: &out, Offset: laze.Reserved}}
 		if _, err := laze.Validate(&work, x); err != nil {
 			if errors.Is(err, laze.ErrTooLarge) {
 				return nil, fail("too_large", "")
@@ -289,7 +289,7 @@ func (e *Export) Height() uint32 { return e.in.height }
 // work arena. A failure is a *laze.CallError, whose Err is the *RenderError of a render that failed.
 func (e *Export) Call(ctx context.Context, member uint32, args []laze.Arg, call *laze.Call) (uint64, error) {
 	st := begin(call.Out)
-	defer st.end()
+	defer st.end(call.Out)
 	err := e.run(ctx, st, call.Out, member, args, call.Limits)
 	call.Spent = st.m.spent()
 	var re *RenderError
@@ -352,7 +352,7 @@ func (e *Export) Render(ctx context.Context, work *laze.Arena, member uint32, ar
 // if o.Limits gives a depth of more than MaxDepth.
 func (o RenderOptions) Render(ctx context.Context, e *Export, work *laze.Arena, member uint32, args []laze.Arg) error {
 	st := begin(work)
-	defer st.end()
+	defer st.end(work)
 	err := e.run(ctx, st, work, member, args, o.Limits)
 	if o.Spent != nil {
 		*o.Spent = st.m.spent()
@@ -567,18 +567,17 @@ func scalarSlot(b *bundles, t uint32, bits uint64) (slot, bool) {
 	return decode(buf[:], 0, n.load, n.loadTy, 0), true
 }
 
-// storeScalar writes the scalar of node n whose bits are bits into out, emptied, as a result in
-// memory. It fails with laze.ErrTooLarge.
-func storeScalar(n *node, bits uint64, out *laze.Arena) error {
-	out.Reset()
+// storeScalar adds the scalar of node n whose bits are bits to out, as a result in memory. It fails
+// with laze.ErrTooLarge.
+func storeScalar(n *node, bits uint64, out *laze.Arena) (laze.View, error) {
 	v, err := out.New(n.size, n.align)
 	if err != nil {
-		return err
+		return v, err
 	}
 	for i := range n.size {
 		v.PutU8(i, uint8(bits>>(8*i)))
 	}
-	return nil
+	return v, nil
 }
 
 // stopped returns the error of a stop of a render, at the instruction that stopped it or its call

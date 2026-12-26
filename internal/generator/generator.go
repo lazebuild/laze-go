@@ -767,8 +767,8 @@ type Generator interface {
 }
 
 // ImplementGenerator returns a laze.Implementation of InterfaceGenerator that calls host.
-// It checks the arguments of each call with laze.Interface.CheckArgs, and makes a result in memory
-// at laze.Reserved of the call's Out.
+// It checks the arguments of each call with laze.Interface.CheckArgs, and adds a result in memory to
+// the call's Out.
 func ImplementGenerator(host Generator) laze.Implementation { return implementGenerator{host} }
 
 type implementGenerator struct{ host Generator }
@@ -794,8 +794,8 @@ func (x implementGenerator) Call(ctx context.Context, member uint32, args []laze
 }
 
 // GeneratorClient is a typed client of InterfaceGenerator, over any laze.Implementation of it.
-// Goroutines may share one, each with a laze.Call of its own. A result in memory is at
-// laze.Reserved of the call's Out, until the next call with it.
+// Goroutines may share one, each with a laze.Call of its own. A method adds a result in memory to
+// the call's Out, which the caller resets before each call.
 type GeneratorClient struct {
 	impl    laze.Implementation
 	members [2]uint32
@@ -819,10 +819,9 @@ func NewGeneratorClient(impl laze.Implementation) (*GeneratorClient, error) {
 //
 // Writes the file of the package's code, relative to the output directory. Its `.laze` file is written beside it, named as it is up to its first `.`, then `.laze`.
 func (c *GeneratorClient) Path(ctx context.Context, out_ io.Writer, call *laze.Call) error {
-	call.Reset()
 	args := call.Args(1)
 	args[0] = laze.Arg{Kind: laze.ArgSink, Sink: out_}
-	_, err := c.impl.Call(ctx, c.members[0], args, call)
+	_, err := call.Run(ctx, c.impl, c.members[0], args)
 	return err
 }
 
@@ -830,10 +829,9 @@ func (c *GeneratorClient) Path(ctx context.Context, out_ io.Writer, call *laze.C
 //
 // Writes the text of the package's code.
 func (c *GeneratorClient) Main(ctx context.Context, out_ io.Writer, call *laze.Call) error {
-	call.Reset()
 	args := call.Args(1)
 	args[0] = laze.Arg{Kind: laze.ArgSink, Sink: out_}
-	_, err := c.impl.Call(ctx, c.members[1], args, call)
+	_, err := call.Run(ctx, c.impl, c.members[1], args)
 	return err
 }
 
@@ -910,8 +908,8 @@ type Input interface {
 }
 
 // ImplementInput returns a laze.Implementation of InterfaceInput that calls host.
-// It checks the arguments of each call with laze.Interface.CheckArgs, and makes a result in memory
-// at laze.Reserved of the call's Out.
+// It checks the arguments of each call with laze.Interface.CheckArgs, and adds a result in memory to
+// the call's Out.
 func ImplementInput(host Input) laze.Implementation { return implementInput{host} }
 
 type implementInput struct{ host Input }
@@ -933,13 +931,13 @@ func (x implementInput) Call(ctx context.Context, member uint32, args []laze.Arg
 		if err != nil {
 			return 0, &laze.CallError{Code: "too_large"}
 		}
-		return 0, x.host.Schema(ctx, meta.Schema{VIEW: v})
+		return uint64(v.Offset), x.host.Schema(ctx, meta.Schema{VIEW: v})
 	case 1:
 		v, err := call.Out.New(52, 4)
 		if err != nil {
 			return 0, &laze.CallError{Code: "too_large"}
 		}
-		return 0, x.host.Layout(ctx, layout.Layout{VIEW: v})
+		return uint64(v.Offset), x.host.Layout(ctx, layout.Layout{VIEW: v})
 	case 2:
 		v, err := call.Out.New(8, 4)
 		if err != nil {
@@ -950,7 +948,7 @@ func (x implementInput) Call(ctx context.Context, member uint32, args []laze.Arg
 			return 0, err
 		}
 		v.PutStr(0, r)
-		return 0, nil
+		return uint64(v.Offset), nil
 	case 3:
 		v, err := call.Out.New(8, 4)
 		if err != nil {
@@ -961,7 +959,7 @@ func (x implementInput) Call(ctx context.Context, member uint32, args []laze.Arg
 			return 0, err
 		}
 		v.PutList(0, r.L)
-		return 0, nil
+		return uint64(v.Offset), nil
 	case 4:
 		v, err := call.Out.New(8, 4)
 		if err != nil {
@@ -972,7 +970,7 @@ func (x implementInput) Call(ctx context.Context, member uint32, args []laze.Arg
 			return 0, err
 		}
 		v.PutList(0, r.L)
-		return 0, nil
+		return uint64(v.Offset), nil
 	case 5:
 		v, err := call.Out.New(8, 4)
 		if err != nil {
@@ -983,19 +981,19 @@ func (x implementInput) Call(ctx context.Context, member uint32, args []laze.Arg
 			return 0, err
 		}
 		v.PutList(0, r.L)
-		return 0, nil
+		return uint64(v.Offset), nil
 	case 6:
 		v, err := call.Out.New(8, 4)
 		if err != nil {
 			return 0, &laze.CallError{Code: "too_large"}
 		}
-		return 0, x.host.Embed(ctx, Embed{VIEW: v})
+		return uint64(v.Offset), x.host.Embed(ctx, Embed{VIEW: v})
 	case 7:
 		v, err := call.Out.New(16, 4)
 		if err != nil {
 			return 0, &laze.CallError{Code: "too_large"}
 		}
-		return 0, x.host.Inline(ctx, Inline{VIEW: v})
+		return uint64(v.Offset), x.host.Inline(ctx, Inline{VIEW: v})
 	case 8:
 		v, err := call.Out.New(8, 4)
 		if err != nil {
@@ -1006,14 +1004,14 @@ func (x implementInput) Call(ctx context.Context, member uint32, args []laze.Arg
 			return 0, err
 		}
 		v.PutList(0, r.L)
-		return 0, nil
+		return uint64(v.Offset), nil
 	}
 	return 0, nil
 }
 
 // InputClient is a typed client of InterfaceInput, over any laze.Implementation of it.
-// Goroutines may share one, each with a laze.Call of its own. A result in memory is at
-// laze.Reserved of the call's Out, until the next call with it.
+// Goroutines may share one, each with a laze.Call of its own. A method adds a result in memory to
+// the call's Out, which the caller resets before each call.
 type InputClient struct {
 	impl    laze.Implementation
 	members [9]uint32
@@ -1037,97 +1035,97 @@ func NewInputClient(impl laze.Implementation) (*InputClient, error) {
 //
 // The package's document.
 func (c *InputClient) Schema(ctx context.Context, call *laze.Call) (meta.Schema, error) {
-	call.Reset()
-	if _, err := c.impl.Call(ctx, c.members[0], nil, call); err != nil {
+	r, err := call.Run(ctx, c.impl, c.members[0], nil)
+	if err != nil {
 		return meta.Schema{}, err
 	}
-	return meta.Schema{VIEW: laze.View{Arena: call.Out, Offset: laze.Reserved}}, nil
+	return meta.Schema{VIEW: laze.View{Arena: call.Out, Offset: uint32(r)}}, nil
 }
 
 // Layout reads the value "layout".
 //
 // The package's layout.
 func (c *InputClient) Layout(ctx context.Context, call *laze.Call) (layout.Layout, error) {
-	call.Reset()
-	if _, err := c.impl.Call(ctx, c.members[1], nil, call); err != nil {
+	r, err := call.Run(ctx, c.impl, c.members[1], nil)
+	if err != nil {
 		return layout.Layout{}, err
 	}
-	return layout.Layout{VIEW: laze.View{Arena: call.Out, Offset: laze.Reserved}}, nil
+	return layout.Layout{VIEW: laze.View{Arena: call.Out, Offset: uint32(r)}}, nil
 }
 
 // Location reads the value "location".
 //
 // Where the package's generated code goes, as `-L` gives it, or empty.
 func (c *InputClient) Location(ctx context.Context, call *laze.Call) (laze.String, error) {
-	call.Reset()
-	if _, err := c.impl.Call(ctx, c.members[2], nil, call); err != nil {
+	r, err := call.Run(ctx, c.impl, c.members[2], nil)
+	if err != nil {
 		return laze.String{}, err
 	}
-	return laze.View{Arena: call.Out, Offset: laze.Reserved}.Str(0), nil
+	return laze.View{Arena: call.Out, Offset: uint32(r)}.Str(0), nil
 }
 
 // Nodes reads the value "nodes".
 //
 // What a template needs of each node of the layout that is not in it.
 func (c *InputClient) Nodes(ctx context.Context, call *laze.Call) (Nodes, error) {
-	call.Reset()
-	if _, err := c.impl.Call(ctx, c.members[3], nil, call); err != nil {
+	r, err := call.Run(ctx, c.impl, c.members[3], nil)
+	if err != nil {
 		return Nodes{}, err
 	}
-	return Nodes{L: laze.View{Arena: call.Out, Offset: laze.Reserved}.List(0)}, nil
+	return Nodes{L: laze.View{Arena: call.Out, Offset: uint32(r)}.List(0)}, nil
 }
 
 // Links reads the value "links".
 //
 // The packages the package uses, in the order of its layout's `imports`.
 func (c *InputClient) Links(ctx context.Context, call *laze.Call) (Links, error) {
-	call.Reset()
-	if _, err := c.impl.Call(ctx, c.members[4], nil, call); err != nil {
+	r, err := call.Run(ctx, c.impl, c.members[4], nil)
+	if err != nil {
 		return Links{}, err
 	}
-	return Links{L: laze.View{Arena: call.Out, Offset: laze.Reserved}.List(0)}, nil
+	return Links{L: laze.View{Arena: call.Out, Offset: uint32(r)}.List(0)}, nil
 }
 
 // Schemas reads the value "schemas".
 //
 // The schemas the package imports, directly or not, once each, each after those it imports. Generated code embeds them, then the package's own, as one list, in which a schema names its imports by place.
 func (c *InputClient) Schemas(ctx context.Context, call *laze.Call) (Schemas, error) {
-	call.Reset()
-	if _, err := c.impl.Call(ctx, c.members[5], nil, call); err != nil {
+	r, err := call.Run(ctx, c.impl, c.members[5], nil)
+	if err != nil {
 		return Schemas{}, err
 	}
-	return Schemas{L: laze.View{Arena: call.Out, Offset: laze.Reserved}.List(0)}, nil
+	return Schemas{L: laze.View{Arena: call.Out, Offset: uint32(r)}.List(0)}, nil
 }
 
 // Embed reads the value "embed".
 //
 // The package's `.laze` file, which is written beside its code once the set reads this.
 func (c *InputClient) Embed(ctx context.Context, call *laze.Call) (Embed, error) {
-	call.Reset()
-	if _, err := c.impl.Call(ctx, c.members[6], nil, call); err != nil {
+	r, err := call.Run(ctx, c.impl, c.members[6], nil)
+	if err != nil {
 		return Embed{}, err
 	}
-	return Embed{VIEW: laze.View{Arena: call.Out, Offset: laze.Reserved}}, nil
+	return Embed{VIEW: laze.View{Arena: call.Out, Offset: uint32(r)}}, nil
 }
 
 // Inline reads the value "inline".
 //
 // The package's `.laze` file as text, for code that holds it.
 func (c *InputClient) Inline(ctx context.Context, call *laze.Call) (Inline, error) {
-	call.Reset()
-	if _, err := c.impl.Call(ctx, c.members[7], nil, call); err != nil {
+	r, err := call.Run(ctx, c.impl, c.members[7], nil)
+	if err != nil {
 		return Inline{}, err
 	}
-	return Inline{VIEW: laze.View{Arena: call.Out, Offset: laze.Reserved}}, nil
+	return Inline{VIEW: laze.View{Arena: call.Out, Offset: uint32(r)}}, nil
 }
 
 // Worlds reads the value "worlds".
 //
 // The worlds the package declares, in declaration order, with the wasm name and core signature of each func (laze `spec/abi.md`).
 func (c *InputClient) Worlds(ctx context.Context, call *laze.Call) (Worlds, error) {
-	call.Reset()
-	if _, err := c.impl.Call(ctx, c.members[8], nil, call); err != nil {
+	r, err := call.Run(ctx, c.impl, c.members[8], nil)
+	if err != nil {
 		return Worlds{}, err
 	}
-	return Worlds{L: laze.View{Arena: call.Out, Offset: laze.Reserved}.List(0)}, nil
+	return Worlds{L: laze.View{Arena: call.Out, Offset: uint32(r)}.List(0)}, nil
 }

@@ -127,8 +127,11 @@ func (c *Codec) UnmarshalRead(t laze.Type, r io.Reader, work, a *laze.Arena) (la
 // can't hold them, MarshalAppend fails with too_large. With a dst and a work arena that have held
 // the value, it allocates nothing.
 func (c *Codec) MarshalAppend(dst []byte, work *laze.Arena, v laze.Value) ([]byte, error) {
+	free := (*arena.Arena)(work)
+	free.Borrow()
+	defer free.Return()
 	start := len(dst)
-	out, code := c.e.encode(v.Type, v.View, dst, nil, (*arena.Arena)(work))
+	out, code := c.e.encode(v.Type, v.View, dst, nil, free)
 	if code != 0 {
 		return out[:start], &Error{code.String(), int64(len(out) - start), pointer(out[start:])}
 	}

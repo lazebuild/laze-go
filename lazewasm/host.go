@@ -7,6 +7,8 @@ import (
 	"sync"
 
 	"laze.build/laze"
+	"laze.build/laze/internal/arena"
+	"laze.build/laze/internal/valid"
 )
 
 // maxParams is the most core params of a func, with the address of a result's pair, and maxMemory
@@ -82,8 +84,8 @@ func (e *export) Call(ctx context.Context, member uint32, args []laze.Arg, call 
 type held struct{ ptr, n uint32 }
 
 // Call calls the guest's export of member of x, as laze.Implementation's Call does. It validates
-// each argument in memory, and copies it into the guest. Then it copies a result in memory into
-// call.Out and validates it there, and frees the regions it gave the guest and the result's.
+// each argument in memory, and copies it into the guest. Then it validates a result in memory where
+// the guest has it, adds it to call.Out, and frees the regions it gave the guest and the result's.
 func (h *Host) Call(ctx context.Context, x laze.Interface, member uint32, args []laze.Arg, call *laze.Call) (uint64, error) {
 	if !h.mu.TryLock() {
 		return 0, &laze.CallError{Code: "busy"}
@@ -166,7 +168,13 @@ func (h *Host) call(ctx context.Context, x laze.Interface, member uint32, args [
 		}
 		// A refused call's result is not read.
 		if k, r = k+1, 0; !h.Ports.Refused() {
-			err = Lift(t, b, out)
+			if t.ArgKind() != laze.ArgText && t.ArgKind() != laze.ArgBytes {
+				_, _, err := valid.In(t.Linked, t.Index, b, laze.Reserved, (*arena.Arena)(&h.work), nil)
+				if err != nil {
+					return 0, h.broke(errors.New("the result is not valid: " + err.Error()))
+				}
+			}
+			r, err = Lift(t, b, out)
 		}
 	}
 	for _, g := range given[:k] {
@@ -179,12 +187,6 @@ func (h *Host) call(ctx context.Context, x laze.Interface, member uint32, args [
 			return 0, h.broke(e)
 		}
 		return 0, err
-	}
-	if inMemory && !h.Ports.Refused() && t.ArgKind() != laze.ArgText && t.ArgKind() != laze.ArgBytes {
-		v := laze.Value{Type: t, View: laze.View{Arena: out, Offset: laze.Reserved}}
-		if _, err := laze.Validate(&h.work, v); err != nil {
-			return 0, h.broke(errors.New("the result is not valid: " + err.Error()))
-		}
 	}
 	return r, nil
 }
@@ -244,7 +246,8 @@ func (h *Host) Serve(ctx context.Context, impl laze.Implementation, member uint3
 		i, k = i+2, k+1
 	}
 	h.out.Reset()
-	r, err := impl.Call(ctx, member, h.args[:n], &laze.Call{Out: &h.out})
+	call := laze.Call{Out: &h.out}
+	r, err := call.Run(ctx, impl, member, h.args[:n])
 	clear(h.args[:n])
 	if h.Ports.Refused() {
 		return 0, nil
@@ -259,7 +262,7 @@ func (h *Host) Serve(ctx context.Context, impl laze.Implementation, member uint3
 	if t.ArgKind() == laze.ArgScalar {
 		return core(Result(t), r), nil
 	}
-	b, err := Lower(t, readResult(t, &h.out), &h.check, &h.copied)
+	b, err := Lower(t, readResult(t, laze.View{Arena: &h.out, Offset: uint32(r)}), &h.check, &h.copied)
 	if err != nil {
 		return 0, err
 	}

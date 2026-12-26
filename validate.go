@@ -73,6 +73,9 @@ func init() {
 		return x.measured()
 	}
 	valid.IsContained = isContained
+	valid.Append = func(l any, index uint32, mem []byte, dst *arena.Arena) (uint32, error) {
+		return appendTo(Type{l.(*Linked), index}, mem, dst)
+	}
 	valid.Contained = func(l any, index uint32, kind uint8, from *arena.Arena, ptr, n uint32, work, dst *arena.Arena) (*arena.Arena, error) {
 		a := Arg{Kind: ArgKind(kind), Value: View{(*Arena)(from), ptr}, List: List{(*Arena)(from), ptr, n}}
 		c, err := Type{l.(*Linked), index}.contained(a, (*Arena)(work), (*Arena)(dst))
@@ -94,6 +97,7 @@ func isContained(l any, index uint32, mem []byte, off uint32, work *arena.Arena)
 type free struct{ work *arena.Arena }
 
 func (f *free) Grow(n int) ([]byte, bool) {
+	f.work.Lendable()
 	if !f.work.GrowFree(uint64(n)) {
 		return nil, false
 	}

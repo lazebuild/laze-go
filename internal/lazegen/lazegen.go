@@ -273,6 +273,7 @@ func pair(a *laze.Arena, p [2]string) (laze.String, laze.String, error) {
 // file, if its code reads it, and its code.
 func (g *run) generate(i uint32) ([]File, error) {
 	var code bytes.Buffer
+	g.out.Reset()
 	res, err := g.core.Templates.Generate(context.Background(), g.generator, g.schemas, i, g.links, g.params, &code, &laze.Call{Out: &g.out})
 	if err != nil {
 		return nil, err

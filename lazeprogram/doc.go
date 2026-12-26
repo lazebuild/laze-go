@@ -76,8 +76,8 @@
 //
 // # Panics
 //
-// Check and Render panic, as a programmer error, if a check or render runs in their work arena
-// already, as when a sink, or the body of a loop over violations, uses the arena of the run it is in.
-// A panic in an implementation, a sink or a loop body propagates unchanged and leaves the work arena
-// ready for the next run.
+// The work arena of a check or render is in use until it ends. A sink, or the body of a loop over
+// violations, that allocates in it, drops its values or runs another operation in it panics, as a
+// programmer error. A panic in an implementation, a sink or a loop body propagates unchanged and
+// leaves the work arena ready for the next run.
 package lazeprogram

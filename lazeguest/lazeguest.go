@@ -142,8 +142,8 @@ type Info interface {
 }
 
 // ImplementInfo returns a laze.Implementation of InterfaceInfo that calls host.
-// It checks the arguments of each call with laze.Interface.CheckArgs, and makes a result in memory
-// at laze.Reserved of the call's Out.
+// It checks the arguments of each call with laze.Interface.CheckArgs, and adds a result in memory to
+// the call's Out.
 func ImplementInfo(host Info) laze.Implementation { return implementInfo{host} }
 
 type implementInfo struct{ host Info }
@@ -170,14 +170,14 @@ func (x implementInfo) Call(ctx context.Context, member uint32, args []laze.Arg,
 			return 0, err
 		}
 		v.PutList(0, r.L)
-		return 0, nil
+		return uint64(v.Offset), nil
 	}
 	return 0, nil
 }
 
 // InfoClient is a typed client of InterfaceInfo, over any laze.Implementation of it.
-// Goroutines may share one, each with a laze.Call of its own. A result in memory is at
-// laze.Reserved of the call's Out, until the next call with it.
+// Goroutines may share one, each with a laze.Call of its own. A method adds a result in memory to
+// the call's Out, which the caller resets before each call.
 type InfoClient struct {
 	impl    laze.Implementation
 	members [1]uint32
@@ -201,9 +201,9 @@ func NewInfoClient(impl laze.Implementation) (*InfoClient, error) {
 //
 // Each func of the guest's world but this one: those of the interfaces it exports, then those of the interfaces it imports.
 func (c *InfoClient) Funcs(ctx context.Context, call *laze.Call) (FuncInfoList, error) {
-	call.Reset()
-	if _, err := c.impl.Call(ctx, c.members[0], nil, call); err != nil {
+	r, err := call.Run(ctx, c.impl, c.members[0], nil)
+	if err != nil {
 		return FuncInfoList{}, err
 	}
-	return FuncInfoList{L: laze.View{Arena: call.Out, Offset: laze.Reserved}.List(0)}, nil
+	return FuncInfoList{L: laze.View{Arena: call.Out, Offset: uint32(r)}.List(0)}, nil
 }
