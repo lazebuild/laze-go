@@ -47,8 +47,8 @@ type Pages interface {
 }
 
 // ImplementPages returns a laze.Implementation of InterfacePages that calls host.
-// It checks the arguments of each call with laze.Interface.CheckArgs, and makes a result in memory
-// at laze.Reserved of the call's Out.
+// It checks the arguments of each call with laze.Interface.CheckArgs, and adds a result in memory to
+// the call's Out.
 func ImplementPages(host Pages) laze.Implementation { return implementPages{host} }
 
 type implementPages struct{ host Pages }
@@ -72,8 +72,8 @@ func (x implementPages) Call(ctx context.Context, member uint32, args []laze.Arg
 }
 
 // PagesClient is a typed client of InterfacePages, over any laze.Implementation of it.
-// Goroutines may share one, each with a laze.Call of its own. A result in memory is at
-// laze.Reserved of the call's Out, until the next call with it.
+// Goroutines may share one, each with a laze.Call of its own. A method adds a result in memory to
+// the call's Out, which the caller resets before each call.
 type PagesClient struct {
 	impl    laze.Implementation
 	members [1]uint32
@@ -95,11 +95,10 @@ func NewPagesClient(impl laze.Implementation) (*PagesClient, error) {
 
 // Home calls the func "home".
 func (c *PagesClient) Home(ctx context.Context, reply hello.Reply, out_ io.Writer, reports laze.Values, call *laze.Call) error {
-	call.Reset()
 	args := call.Args(3)
 	args[0] = laze.Arg{Kind: laze.ArgValue, Value: reply.VIEW}
 	args[1] = laze.Arg{Kind: laze.ArgSink, Sink: out_}
 	args[2] = laze.Arg{Kind: laze.ArgValues, Values: reports}
-	_, err := c.impl.Call(ctx, c.members[0], args, call)
+	_, err := call.Run(ctx, c.impl, c.members[0], args)
 	return err
 }

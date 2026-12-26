@@ -425,7 +425,6 @@ func (h *host) Call(_ context.Context, member uint32, _ []laze.Arg, call *laze.C
 	if !ok {
 		panic("no case answers for a func that renders")
 	}
-	call.Out.Reset()
 	if nodeOf(t).Kind() == layout.NodeKindTrusted {
 		text := construct(t, v)
 		h, err := call.Out.New(8, 4)
@@ -437,7 +436,7 @@ func (h *host) Call(_ context.Context, member uint32, _ []laze.Arg, call *laze.C
 			return 0, err
 		}
 		h.PutStr(0, s)
-		return 0, nil
+		return uint64(h.Offset), nil
 	}
 	x, err := new(lazejson.Codec).Unmarshal(t, v, call.Out)
 	if err != nil {
@@ -445,11 +444,8 @@ func (h *host) Call(_ context.Context, member uint32, _ []laze.Arg, call *laze.C
 		errors.As(err, &je)
 		return 0, &laze.CallError{Code: "call_failed", Message: je.Code + " at " + strconv.Quote(je.Pointer)}
 	}
-	if x.View.Offset != laze.Reserved {
-		panic("a result not at Reserved")
-	}
 	if t.ArgKind() != laze.ArgScalar {
-		return 0, nil
+		return uint64(x.View.Offset), nil
 	}
 	return bitsAt(x), nil
 }

@@ -31,8 +31,8 @@ type Instance struct {
 	mod     api.Module
 	realloc api.Function
 	host    *lazewasm.Host
-	// info is the guest's link info: funcs of laze:guest/info, a list at laze.Reserved.
-	info laze.Arena
+	// info is the guest's link info: funcs of laze:guest/info.
+	info lazeguest.FuncInfoList
 	// funcs holds, for each laze.Interface that Export gave, the []api.Function of its members.
 	funcs sync.Map
 }
@@ -112,7 +112,7 @@ func (in *Instance) instantiate(ctx context.Context, wasmBytes []byte, imports [
 	if err != nil {
 		return err
 	}
-	if _, err := client.Funcs(ctx, &laze.Call{Out: &in.info}); err != nil {
+	if in.info, err = client.Funcs(ctx, &laze.Call{Out: new(laze.Arena)}); err != nil {
 		return err
 	}
 	for _, impl := range imports {
@@ -215,8 +215,7 @@ func (in *Instance) Close(ctx context.Context) error { return in.runtime.Close(c
 
 // find returns the entry of the guest's link info named name that the guest imports, or exports.
 func (in *Instance) find(name string, imported bool) (lazeguest.FuncInfo, bool) {
-	funcs := lazeguest.FuncInfoList{L: laze.View{Arena: &in.info, Offset: laze.Reserved}.List(0)}
-	for _, f := range funcs.All() {
+	for _, f := range in.info.All() {
 		if f.Import() == imported && f.Name().CompareString(name) == 0 {
 			return f, true
 		}

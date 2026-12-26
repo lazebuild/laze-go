@@ -137,6 +137,8 @@ func (d *decoder) decode(t laze.Type, in []byte, a *laze.Arena) (uint32, fault) 
 // decodeFrom decodes what r reads as decode does it in memory, through a window in work. It returns
 // r's error if that ended it.
 func (d *decoder) decodeFrom(t laze.Type, r io.Reader, work *arena.Arena, a *laze.Arena) (uint32, fault, error) {
+	work.Borrow()
+	defer work.Return()
 	work.GrowFree(windowSize)
 	d.src, d.work = r, work
 	off, e := d.decode(t, work.Free()[:0], a)

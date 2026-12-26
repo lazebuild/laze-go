@@ -107,9 +107,11 @@ func (a *Arena) NewList(n, size, align uint32) (List, error) {
 	return List{a, off, n}, nil
 }
 
-// Reset drops every value past MakeArena's b, keeping the buffer.
+// Reset drops every value past MakeArena's b, keeping the buffer. It panics if the arena is the Out
+// of a Call in progress, or the work arena of an operation in progress.
 func (a *Arena) Reset() { a.in().Reset() }
 
-// Truncate drops the values from n on. It panics if n is below Reserved or MakeArena's len(b),
-// or above Len.
+// Truncate drops the values from n on, where n is an earlier Len. It panics if n is above Len or
+// below MakeArena's len(b). It also panics if the arena is the work arena of an operation in progress,
+// or the Out of a Call in progress and n is below its Len at the start of the call.
 func (a *Arena) Truncate(n uint32) { a.in().Truncate(n) }

@@ -74,8 +74,8 @@ type Greeter interface {
 }
 
 // ImplementGreeter returns a laze.Implementation of InterfaceGreeter that calls host.
-// It checks the arguments of each call with laze.Interface.CheckArgs, and makes a result in memory
-// at laze.Reserved of the call's Out.
+// It checks the arguments of each call with laze.Interface.CheckArgs, and adds a result in memory to
+// the call's Out.
 func ImplementGreeter(host Greeter) laze.Implementation { return implementGreeter{host} }
 
 type implementGreeter struct{ host Greeter }
@@ -97,14 +97,14 @@ func (x implementGreeter) Call(ctx context.Context, member uint32, args []laze.A
 		if err != nil {
 			return 0, &laze.CallError{Code: "too_large"}
 		}
-		return 0, x.host.Greet(ctx, User{VIEW: args[0].Value}, Reply{VIEW: v})
+		return uint64(v.Offset), x.host.Greet(ctx, User{VIEW: args[0].Value}, Reply{VIEW: v})
 	}
 	return 0, nil
 }
 
 // GreeterClient is a typed client of InterfaceGreeter, over any laze.Implementation of it.
-// Goroutines may share one, each with a laze.Call of its own. A result in memory is at
-// laze.Reserved of the call's Out, until the next call with it.
+// Goroutines may share one, each with a laze.Call of its own. A method adds a result in memory to
+// the call's Out, which the caller resets before each call.
 type GreeterClient struct {
 	impl    laze.Implementation
 	members [1]uint32
@@ -126,11 +126,11 @@ func NewGreeterClient(impl laze.Implementation) (*GreeterClient, error) {
 
 // Greet calls the func "greet".
 func (c *GreeterClient) Greet(ctx context.Context, who User, call *laze.Call) (Reply, error) {
-	call.Reset()
 	args := call.Args(1)
 	args[0] = laze.Arg{Kind: laze.ArgValue, Value: who.VIEW}
-	if _, err := c.impl.Call(ctx, c.members[0], args, call); err != nil {
+	r, err := call.Run(ctx, c.impl, c.members[0], args)
+	if err != nil {
 		return Reply{}, err
 	}
-	return Reply{VIEW: laze.View{Arena: call.Out, Offset: laze.Reserved}}, nil
+	return Reply{VIEW: laze.View{Arena: call.Out, Offset: uint32(r)}}, nil
 }

@@ -73,6 +73,19 @@ func TestAllocZeroesStale(t *testing.T) {
 	mustPanic(t, "truncate into the header", func() { a.Truncate(Reserved - 1) })
 }
 
+func TestTruncateToLen(t *testing.T) {
+	var a Arena
+	a.Truncate(a.Len())
+	n := a.Len()
+	a.Alloc(4, 4)
+	a.Truncate(n)
+	if a.Len() != 0 {
+		t.Errorf("an arena truncated to its length before the first value has %d bytes", a.Len())
+	}
+	b := Make(make([]byte, 16), 32)
+	mustPanic(t, "truncate the caller's bytes", func() { b.Truncate(0) })
+}
+
 func TestZero(t *testing.T) {
 	var a Arena
 	if m := Make(nil, math.MaxUint32); m.buf != nil || m.lo|m.hi|m.base != 0 || m.limit() != a.limit() || a.Len() != 0 || len(a.Bytes()) != 0 {

@@ -85,6 +85,7 @@ func main() {
 			continue
 		}
 		for _, g := range guests {
+			out.Reset()
 			res, err := g.client.GetBook(ctx, bookstore.GetBookRequest{VIEW: v.View}, &laze.Call{Out: &out})
 			if err != nil {
 				log.Fatalf("%s: %v", g.name, err)

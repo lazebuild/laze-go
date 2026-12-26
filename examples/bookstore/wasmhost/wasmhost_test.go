@@ -221,7 +221,8 @@ func TestSuites(t *testing.T) {
 							took = append(took, f)
 						}
 					}
-					bits, err := export.Call(ctx, j, args, &laze.Call{Out: &out})
+					run := laze.Call{Out: &out}
+					bits, err := run.Run(ctx, export, j, args)
 					switch {
 					case call.Error == "refused":
 						if e := (*laze.CallError)(nil); !errors.As(err, &e) || e.Code != "refused" || !errors.Is(err, errGone) {
@@ -255,14 +256,13 @@ func equalJSON(a, b []byte) bool {
 	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
 }
 
-// result returns the JSON of the result of member j of x: bits for a u32, or the value at laze.Reserved
-// of out.
+// result returns the JSON of the result bits of member j of x: a u32, or the offset of a value in out.
 func result(x laze.Interface, j uint32, bits uint64, out *laze.Arena) string {
 	ty, _ := x.MemberType(j)
 	if ty.ArgKind() == laze.ArgScalar {
 		return strconv.FormatUint(bits, 10)
 	}
-	v := laze.Value{Type: ty, View: laze.View{Arena: out, Offset: laze.Reserved}}
+	v := laze.Value{Type: ty, View: laze.View{Arena: out, Offset: uint32(bits)}}
 	return string(must(new(lazejson.Codec).MarshalAppend(nil, new(laze.Arena), v)))
 }
 

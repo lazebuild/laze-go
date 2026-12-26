@@ -106,7 +106,6 @@ type state struct {
 	collect collect
 	passed  passed
 	inline  [maxParams][4]byte // the bytes of each argument that is a string inline
-	busy    bool               // whether a check or render runs in the arena
 }
 
 // begin returns the state of work, made by its first run, for a check or render that ends with
@@ -114,22 +113,19 @@ type state struct {
 // body uses the arena its loop runs in.
 func begin(work *laze.Arena) *state {
 	w := (*arena.Arena)(work)
+	w.Borrow()
 	s, _ := w.Program.(*state)
 	if s == nil {
 		s = new(state)
 		w.Program = s
 	}
-	if s.busy {
-		panic("lazeprogram: a check or render in a work arena that one runs in")
-	}
-	s.busy = true
 	return s
 }
 
-// end ends the run begin began. It keeps the arenas of calls for the next run, unless their
-// buffers, and those of the calls of the sets they called, are larger than the work arena's max
+// end ends the run in work that begin began. It keeps the arenas of calls for the next run, unless
+// their buffers, and those of the calls of the sets they called, are larger than the work arena's max
 // together.
-func (s *state) end() {
+func (s *state) end(work *laze.Arena) {
 	held := uint64(0)
 	// Only the first of the four, a callee's out, has calls of its own.
 	for c := s; c != nil; c, _ = (*arena.Arena)(&c.calls[0]).Program.(*state) {
@@ -140,7 +136,7 @@ func (s *state) end() {
 	if held > 0 && held > s.m.work.Max() {
 		s.calls = [4]laze.Arena{}
 	}
-	s.busy = false
+	(*arena.Arena)(work).Return()
 }
 
 // runPlan returns the plan of a run of programs of at most s: room on the stack for args

@@ -7,9 +7,11 @@ import (
 	"testing"
 
 	"laze.build/laze"
+	"laze.build/laze/internal/arena"
 	"laze.build/laze/internal/layout"
 	"laze.build/laze/internal/lazetest"
 	meta "laze.build/laze/internal/schema"
+	"laze.build/laze/internal/valid"
 )
 
 // bookLayout builds a layout.json#layout with imports "h" and "", a record node with two fields, whose
@@ -113,6 +115,37 @@ func TestCopyAt(t *testing.T) {
 	lazetest.Must(laze.Copy(copied, n.VALUE()))
 	if !bytes.Equal(at.Bytes(), copied.Bytes()) {
 		t.Error("CopyAt into a fresh slot differs from Copy")
+	}
+}
+
+// A contained value goes after the values of another arena, and is the same value there.
+func TestAppend(t *testing.T) {
+	a := new(laze.Arena)
+	from := lazetest.Must(laze.Copy(a, bookLayout(new(laze.Arena)).VALUE()))
+	for _, before := range []string{"", "a", "eight by", "nine byte"} {
+		dst := new(laze.Arena)
+		if before != "" {
+			lazetest.Must(dst.NewString(before))
+		}
+		n := dst.Len()
+		at := lazetest.Must(valid.Append(from.Type.Linked, from.Type.Index, a.Bytes(), (*arena.Arena)(dst)))
+		moved := laze.Value{Type: from.Type, View: laze.View{Arena: dst, Offset: at}}
+		if at < n {
+			t.Fatalf("a value at %d, after %d bytes", at, n)
+		}
+		if _, err := laze.Validate(new(laze.Arena), moved); err != nil {
+			t.Fatal(err)
+		}
+		again := new(laze.Arena)
+		lazetest.Must(laze.Copy(again, moved))
+		if !bytes.Equal(again.Bytes(), a.Bytes()) {
+			t.Errorf("after %q the value differs", before)
+		}
+	}
+	full := laze.MakeArena(nil, a.Len()+7)
+	lazetest.Must(full.NewString("a"))
+	if _, err := valid.Append(from.Type.Linked, from.Type.Index, a.Bytes(), (*arena.Arena)(&full)); err != laze.ErrTooLarge || full.Len() != laze.Reserved+1 {
+		t.Errorf("without room: %v, and %d bytes", err, full.Len())
 	}
 }
 

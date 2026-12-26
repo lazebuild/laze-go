@@ -343,8 +343,8 @@ type Packer interface {
 }
 
 // ImplementPacker returns a laze.Implementation of InterfacePacker that calls host.
-// It checks the arguments of each call with laze.Interface.CheckArgs, and makes a result in memory
-// at laze.Reserved of the call's Out.
+// It checks the arguments of each call with laze.Interface.CheckArgs, and adds a result in memory to
+// the call's Out.
 func ImplementPacker(host Packer) laze.Implementation { return implementPacker{host} }
 
 type implementPacker struct{ host Packer }
@@ -366,14 +366,14 @@ func (x implementPacker) Call(ctx context.Context, member uint32, args []laze.Ar
 		if err != nil {
 			return 0, &laze.CallError{Code: "too_large"}
 		}
-		return 0, x.host.Pack(ctx, api.Dims{VIEW: args[0].Value}, api.Labels{VIEW: args[1].Value}, api.Labels{VIEW: v})
+		return uint64(v.Offset), x.host.Pack(ctx, api.Dims{VIEW: args[0].Value}, api.Labels{VIEW: args[1].Value}, api.Labels{VIEW: v})
 	}
 	return 0, nil
 }
 
 // PackerClient is a typed client of InterfacePacker, over any laze.Implementation of it.
-// Goroutines may share one, each with a laze.Call of its own. A result in memory is at
-// laze.Reserved of the call's Out, until the next call with it.
+// Goroutines may share one, each with a laze.Call of its own. A method adds a result in memory to
+// the call's Out, which the caller resets before each call.
 type PackerClient struct {
 	impl    laze.Implementation
 	members [1]uint32
@@ -395,12 +395,12 @@ func NewPackerClient(impl laze.Implementation) (*PackerClient, error) {
 
 // Pack calls the func "pack".
 func (c *PackerClient) Pack(ctx context.Context, dims api.Dims, labels api.Labels, call *laze.Call) (api.Labels, error) {
-	call.Reset()
 	args := call.Args(2)
 	args[0] = laze.Arg{Kind: laze.ArgValue, Value: dims.VIEW}
 	args[1] = laze.Arg{Kind: laze.ArgValue, Value: labels.VIEW}
-	if _, err := c.impl.Call(ctx, c.members[0], args, call); err != nil {
+	r, err := call.Run(ctx, c.impl, c.members[0], args)
+	if err != nil {
 		return api.Labels{}, err
 	}
-	return api.Labels{VIEW: laze.View{Arena: call.Out, Offset: laze.Reserved}}, nil
+	return api.Labels{VIEW: laze.View{Arena: call.Out, Offset: uint32(r)}}, nil
 }
