@@ -275,7 +275,7 @@ func TestBuilderMapFull(t *testing.T) {
 
 func TestBuilderMapKey(t *testing.T) {
 	a := new(Arena)
-	for _, k := range []Key{0, KeyS64 + 1} {
+	for _, k := range []Key{0, KeyU64 + 1, KeyString - 1, KeyString + 1} {
 		b := a.Build(8, 4)
 		if panicValue(func() { b.FinishMap(k) }) == nil {
 			t.Errorf("FinishMap(%d) of no entries didn't panic", k)
