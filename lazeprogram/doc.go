@@ -40,7 +40,7 @@
 // host code or another set's export, and reads the values it uses. An Export of the instance is a
 // laze.Implementation, so the code that templates/go writes for its interface renders its funcs:
 //
-//	set, err := lazeprogram.LoadSet(file, shop)
+//	set, err := lazeprogram.LoadSet(file, &shop.Compiled)
 //	...
 //	in, err := lazeprogram.Instantiate(ctx, set, site)
 //	...

@@ -21,8 +21,8 @@ func Copy(dst *Arena, v Value) (Value, error) {
 
 // CopyAt copies the valid value v into dst, a zero value of v's type in its arena, which may be
 // v's. It copies v's inline bytes to dst, and allocates the regions they point to as Copy
-// allocates them. If dst's arena has no room, it fails with ErrTooLarge and leaves what it
-// allocated unused.
+// allocates them. If dst's arena has no room, it fails with ErrTooLarge, and dst is part of a value to
+// discard.
 func CopyAt(dst View, v Value) error {
 	var stack copyStack
 	c := copier{dst: (*arena.Arena)(dst.Arena), src: v.View.Arena.Bytes()}

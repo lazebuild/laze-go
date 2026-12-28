@@ -231,8 +231,8 @@ type Implementation interface {
 type ArgKind uint8
 
 const (
-	// ArgScalar is a number, bool, char, enum or flags type, as 64 bits: an integer's value,
-	// sign-extended, a float's bits, 1 or 0 for a bool, a char's scalar value, the index of an
+	// ArgScalar is a number, bool, char, enum or flags type, as 64 bits: an integer in the low bits,
+	// the others ignored, a float's bits, 1 or 0 for a bool, a char's scalar value, the index of an
 	// enum's case or the bits of flags.
 	ArgScalar ArgKind = iota
 	// ArgText is a string or a trusted type.

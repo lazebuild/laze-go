@@ -38,6 +38,7 @@
 {% define galias(a: string) %}{{ iskeyword(a) != ""
     || a in ["laze", "context", "io", "iter", "math", "strconv", "file", "a", "e", "i", "k", "n", "p",
         "v", "x", "b", "ok", "src", "yield", "key", "ctx", "work", "out", "args", "member", "err"]
+    || a.endsWith("Host") || a.endsWith("Caller") || a.endsWith("Names")
     ? a + "_"
     : a }}{% end %}
 {# An import stub's Go type: its declared name in the import's package. #}
@@ -142,9 +143,10 @@
     : k == "list"
     ? x + ".PutList" + at + v + ".L)"
     : x + ".PutBox" + at + v + ".VIEW)" }}{% end %}
-{# s as a comment, a line for each of its lines. Go source can't hold a BOM, even in a comment. #}
+{# s as a comment, a line for each of its lines. Go source can't hold a BOM, even in a comment, and takes
+   a line of one that starts with "+build" as a build constraint. #}
 {% define doc(s: string) %}{{ s.replace("\ufeff", "\\ufeff").split("\n").map(l,
-    l == "" ? "//" : "// " + l).join("\n") }}{% end %}
+    l == "" ? "//" : "// " + (l.trim().startsWith("+build") ? "\\" : "") + l).join("\n") }}{% end %}
 {# The $doc d, if there is one, after a line of a comment. #}
 {% define more(d: string) %}{{ d == "" ? "" : "\n//\n" + doc(d) }}{% end %}
 {# The read of type n's member s, node fi at path and offset off, and with set its setter, unless

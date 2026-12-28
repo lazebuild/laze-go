@@ -117,7 +117,7 @@ func greet(rules *lazeprogram.Rules, request []byte) ([]byte, error) {
 }
 ```
 
-A user without a name fails with `/name: value is required`. While you build a value, only an allocation can
+A user with an empty name fails with `/name: value is required`. While you build a value, only an allocation can
 fail, with `laze.ErrTooLarge`, when its arena is full. `laze.MakeArena(nil, 1<<20)` holds at most 1 MiB, which
 bounds what a request and its reply can take.
 
@@ -158,8 +158,8 @@ func (greeter) Greet(ctx context.Context, work *laze.Work, in hello.User, out he
 }
 ```
 
-`NewGreeter` returns a `Greeter` that calls any implementation. It is host code here, and it may be a template
-or a Wasm guest:
+`NewGreeter` returns a `Greeter` that calls any implementation. It is host code here, and it may be a Wasm
+guest:
 
 ```go
 g, err := hello.NewGreeter(hello.ImplementGreeter(greeter{}))
@@ -182,7 +182,8 @@ runs.
 
 ## Templates
 
-A template is a func of an interface whose code is text with expressions:
+A template is a func that writes to a sink, and its code is text with expressions. This is
+`templates/home.tmpl`:
 
 ```html
 {% define home %}
@@ -190,8 +191,30 @@ A template is a func of an interface whose code is text with expressions:
 {% end %}
 ```
 
-`laze compile` checks a set of templates against the schema that declares their funcs, and writes them to one
-file, which a program loads:
+The schema of a set of templates declares its funcs. It is `templates/package.json`:
+
+```json
+{
+  "$schema": "laze:schema",
+  "$package": "example:pages",
+  "$use": { "hello": "example:hello", "html": "laze:html" },
+  "pages": {
+    "$type": "interface",
+    "home": {
+      "$type": "func",
+      "params": {
+        "reply": "hello.reply",
+        "out": { "$type": "sink", "of": "html.html" },
+        "reports": { "$type": "sink", "of": "html.report" }
+      }
+    }
+  },
+  "site": { "$type": "world", "exports": ["pages"] }
+}
+```
+
+`laze compile` checks the set, and writes it to one file, which a program loads. `-use` is the schema of a
+package that it uses:
 
 ```sh
 go tool laze compile --html -t templates -use schema.json -o pages.laze
@@ -207,8 +230,9 @@ out := pages.PagesHomeOutput{Out: w, Reports: reports}
 err = site.Home(ctx, &work, reply, out) // <h1>Hello, Ada</h1>
 ```
 
-A set of HTML templates escapes each value for its place in the page. A render that takes too many steps
-or too much memory stops at a limit, which `work.Limits` sets. [`examples/pages`](examples/pages) is the
+A set of HTML templates escapes each value for its place in the page. A value that is not safe there, such as
+a `javascript:` link, is replaced, and `reports` gets a report of it. A render that takes too many steps or too
+much memory stops at a limit, which `work.Limits` sets. [`examples/pages`](examples/pages) is the
 whole program.
 
 ## Wasm guests

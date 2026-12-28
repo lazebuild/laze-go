@@ -300,14 +300,20 @@ func (b *bundles) dataNodes() []uint32 {
 	return out
 }
 
-// sameLayout reports whether global ids g and h have one layout, by their layout hashes.
+// sameLayout reports whether global ids g and h have one layout: they are one type, or declarations
+// of one layout hash. Two types without a name are never assignable, and have no hash.
 func (b *bundles) sameLayout(g, h uint32) bool {
 	hash := func(g uint32) []byte {
 		k := b.nodes[g].owner
-		v := layout.Layout{VIEW: b.linked[k].Layout}.Hashes().At(g - b.base[k]).VIEW
+		hashes := layout.Layout{VIEW: b.linked[k].Layout}.Hashes()
+		if g-b.base[k] >= hashes.Len() {
+			return nil
+		}
+		v := hashes.At(g - b.base[k]).VIEW
 		return v.Arena.Bytes()[v.Offset : v.Offset+32]
 	}
-	return string(hash(g)) == string(hash(h))
+	x := hash(g)
+	return g == h || x != nil && string(x) == string(hash(h))
 }
 
 // typeOf returns the type global id g numbers.

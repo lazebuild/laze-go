@@ -759,8 +759,8 @@ func (b *WasmInterfaceListBuilder) Discard() { b.b.Discard() }
 var InterfaceGenerator = laze.Interface{Linked: &Compiled, Index: 0}
 
 // Generator is InterfaceGenerator as Go code. Host code implements it, and NewGenerator returns one that calls any
-// laze.Implementation. Each call takes a new out. Goroutines may share one, each with a laze.Work and
-// an arena for out of its own.
+// laze.Implementation. Each call takes a new out, and in is valid only during it. Goroutines may share
+// one, each with a laze.Work and an arena for out of its own.
 type Generator interface {
 	// Path is the func "path".
 	//
@@ -837,8 +837,8 @@ func (c *generatorCaller) Main(ctx context.Context, work *laze.Work, out io.Writ
 var InterfaceInput = laze.Interface{Linked: &Compiled, Index: 1}
 
 // Input is InterfaceInput as Go code. Host code implements it, and NewInput returns one that calls any
-// laze.Implementation. Each call takes a new out. Goroutines may share one, each with a laze.Work and
-// an arena for out of its own.
+// laze.Implementation. Each call takes a new out, and in is valid only during it. Goroutines may share
+// one, each with a laze.Work and an arena for out of its own.
 type Input interface {
 	// Schema is the value "schema".
 	//

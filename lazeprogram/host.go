@@ -97,13 +97,14 @@ func (m *machine) walk(s slot, d uint32) bool {
 
 // callee is a func that a set calls: the implementation, the member's index in its interface, the
 // global ids of the member's params before its sinks and of its result as the set's interface declares
-// them, the kind each of those params passes as, and its name as an error gives it, such as
-// "site.price". The result is noNode for a func that renders.
+// them, the kind each of those params passes as, how many params it has with its sinks, and its name as an
+// error gives it, such as "site.price". The result is noNode for a func that renders.
 type callee struct {
 	impl   laze.Implementation
 	member uint32
 	params []uint32
 	kinds  []laze.ArgKind
+	total  uint32
 	result uint32
 	name   string
 }
@@ -126,13 +127,17 @@ func (t *through) Write(b []byte) (int, error) {
 		t.over = true
 		return 0, errRefused
 	}
-	n, err := t.sink.Write(b)
-	if err != nil {
-		t.err = err
-		return n, err
+	done := 0
+	for done < len(b) {
+		n, err := t.sink.Write(b[done:min(done+Chunk, len(b))])
+		done += n
+		if err != nil {
+			t.err = err
+			return done, err
+		}
+		t.left -= uint64(n)
 	}
-	t.left -= uint64(n)
-	return n, nil
+	return done, nil
 }
 
 // collect gathers what a func that renders writes when its call is a value, in the arena to as text,
@@ -207,6 +212,8 @@ func (m *machine) callHost(ctx context.Context, st *state, callees []callee, kep
 	m.trim(st.calls[1:])
 	wa := (*arena.Arena)(written)
 	wa.SetMax(m.rest(keep.Len()))
+	// They are let go also if host code panics.
+	defer clear(st.args[:c.total])
 	for i := range q.args {
 		if !m.walk(m.get(q.sp+i), m.r.b.data[c.params[i]]) {
 			return slot{}, false
@@ -245,13 +252,12 @@ func (m *machine) callHost(ctx context.Context, st *state, callees []callee, kep
 			st.args[n].Sink = &st.through
 		}
 		n++
-		if c.impl.Interface().Params(c.member) > uint32(n) {
+		if c.total > uint32(n) {
 			st.args[n] = laze.Arg{Kind: laze.ArgValues, Values: &st.passed}
 			n++
 		}
 	}
 	err := c.impl.Call(ctx, &st.work, c.member, st.args[:n], to)
-	clear(st.args[:n])
 	o.written = o.output - st.through.left
 	// What the implementation spent, also if it failed or went past what was left.
 	m.steps += st.work.Spent.Steps
@@ -299,6 +305,7 @@ func (m *machine) callHost(ctx context.Context, st *state, callees []callee, kep
 
 // callError stops the run for err, the error of a host call, and returns false.
 func (m *machine) callError(err error) bool {
+	m.err = err
 	var ce *laze.CallError
 	var limit laze.Limit
 	switch {

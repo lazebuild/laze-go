@@ -588,8 +588,8 @@ func (x RackBox) Get() Rack { return Rack{VIEW: x.VIEW} }
 var InterfaceBookstore = laze.Interface{Linked: &Compiled, Index: 0}
 
 // Bookstore is InterfaceBookstore as Go code. Host code implements it, and NewBookstore returns one that calls any
-// laze.Implementation. Each call takes a new out. Goroutines may share one, each with a laze.Work and
-// an arena for out of its own.
+// laze.Implementation. Each call takes a new out, and in is valid only during it. Goroutines may share
+// one, each with a laze.Work and an arena for out of its own.
 type Bookstore interface {
 	// GetBook is the func "getBook". Its in is the param "request".
 	GetBook(ctx context.Context, work *laze.Work, in GetBookRequest, out GetBookResult) error
@@ -650,8 +650,8 @@ func (c *bookstoreCaller) GetBook(ctx context.Context, work *laze.Work, in GetBo
 var InterfaceShelf = laze.Interface{Linked: &Compiled, Index: 1}
 
 // Shelf is InterfaceShelf as Go code. Host code implements it, and NewShelf returns one that calls any
-// laze.Implementation. Each call takes a new out. Goroutines may share one, each with a laze.Work and
-// an arena for out of its own.
+// laze.Implementation. Each call takes a new out, and in is valid only during it. Goroutines may share
+// one, each with a laze.Work and an arena for out of its own.
 type Shelf interface {
 	// Find is the func "find". Its in is the param "path".
 	//

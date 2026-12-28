@@ -13,8 +13,8 @@
 var {{ c }} = laze.Interface{Linked: &Compiled, Index: {{ k }}}
 
 // {{ n }} is {{ c }} as Go code. Host code implements it, and New{{ n }} returns one that calls any
-// laze.Implementation. Each call takes a new out. Goroutines may share one, each with a laze.Work and
-// an arena for out of its own.
+// laze.Implementation. Each call takes a new out, and in is valid only during it. Goroutines may share
+// one, each with a laze.Work and an arena for out of its own.
 type {{ n }} interface {
         {% for j, m in x.members %}
             {% let is = m.params.filter(p, issink(int(p.type)) == "") %}

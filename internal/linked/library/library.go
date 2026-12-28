@@ -352,8 +352,8 @@ type Tagged = api.Book
 var InterfacePacker = laze.Interface{Linked: &Compiled, Index: 0}
 
 // Packer is InterfacePacker as Go code. Host code implements it, and NewPacker returns one that calls any
-// laze.Implementation. Each call takes a new out. Goroutines may share one, each with a laze.Work and
-// an arena for out of its own.
+// laze.Implementation. Each call takes a new out, and in is valid only during it. Goroutines may share
+// one, each with a laze.Work and an arena for out of its own.
 type Packer interface {
 	// Pack is the func "pack".
 	Pack(ctx context.Context, work *laze.Work, in PackerPackInput, out api.Labels) error

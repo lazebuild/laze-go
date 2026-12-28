@@ -74,3 +74,14 @@ func TestBits(t *testing.T) {
 		t.Errorf("a surrogate as a char: %v, wrote %#x", err, v.U32(0))
 	}
 }
+
+// An empty list or map is a valid argument, also of an arena that never held a value.
+func TestEmptyListArgument(t *testing.T) {
+	x, _ := lazetest.Must(lazetest.Build(`{"$schema":"laze:schema","$package":"example:case","l":{"$type":"list","of":"string"},"m":{"$type":"map","key":"string","value":"u32"},
+		"i":{"$type":"interface","f":{"$type":"func","params":{"l":"l","m":"m"}}}}`, lazetest.NoDocuments)).Interface("i")
+	var a laze.Arena
+	arg := laze.Arg{Kind: laze.ArgList, List: lazetest.Must(a.NewList(0, 8, 4))}
+	if err := x.CheckArgs(0, []laze.Arg{arg, arg}, new(laze.Work)); err != nil {
+		t.Error(err)
+	}
+}

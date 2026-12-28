@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"weak"
 
 	"laze.build/laze"
 	"laze.build/laze/examples/hello/gen/hello"
@@ -524,6 +525,101 @@ func TestNoReports(t *testing.T) {
 	e, _ := lazetest.Must(lazeprogram.Instantiate(context.Background(), set, link)).Export("top")
 	var out strings.Builder
 	if err := render(e, new(laze.Work), laze.Arg{Kind: laze.ArgSink, Sink: &out}, laze.Arg{Kind: laze.ArgValues}); err != nil || out.String() != `<p><a href="about:invalid#laze"></a></p>` {
+		t.Errorf("%q, %v", &out, err)
+	}
+}
+
+// writes is a sink that keeps the longest write.
+type writes int
+
+func (w *writes) Write(b []byte) (int, error) {
+	*w = max(*w, writes(len(b)))
+	return len(b), nil
+}
+
+// What host code writes at once reaches the render's sink in writes of at most Chunk bytes.
+func TestCallWritesChunks(t *testing.T) {
+	decls := `"h":{"$type":"interface","f":{"$type":"func","params":{"out":{"$type":"sink","of":"u8"}}}}`
+	var most writes
+	err := renderMain(t, decls, "{{ h.f() }}", func(_ *laze.Work, _ uint32, args []laze.Arg, _ laze.View) error {
+		n, err := args[0].Sink.Write(make([]byte, 100_000))
+		if n != 100_000 {
+			t.Errorf("wrote %d bytes", n)
+		}
+		return err
+	}, new(laze.Work), &most)
+	if err != nil || most != lazeprogram.Chunk {
+		t.Errorf("%v, a write of %d bytes", err, most)
+	}
+}
+
+// The error of host code is found in that of the render.
+func TestCallCause(t *testing.T) {
+	err := renderMain(t, `"h":{"$type":"interface","f":{"$type":"func","result":"bool"}}`, "{{ h.f() ? 1 : 0 }}",
+		func(*laze.Work, uint32, []laze.Arg, laze.View) error { return context.Canceled }, new(laze.Work), io.Discard)
+	if !errors.Is(err, context.Canceled) || !strings.HasSuffix(err.Error(), "call_failed: h.f: context canceled") {
+		t.Error(err)
+	}
+}
+
+// A Work holds nothing of a render that ended, also if host code panicked.
+func TestWorkHoldsNoValues(t *testing.T) {
+	decls := `"r":{"$type":"record","x":"string"},"h":{"$type":"interface","v":"r","f":{"$type":"func","params":{"x":"r"},"result":"bool"}}`
+	for _, panics := range []bool{false, true} {
+		var work laze.Work
+		held := func() weak.Pointer[laze.Arena] {
+			var arena *laze.Arena
+			defer func() { recover() }()
+			e := lazetest.Must(exportMain(t, decls, "{{ h.f(h.v) ? 1 : 0 }}", func(_ *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
+				if member == 0 {
+					return putText(out, "a value")
+				}
+				arena = args[0].Value.Arena
+				if panics {
+					panic("host code")
+				}
+				return nil
+			}))
+			func() {
+				defer func() { recover() }()
+				render(e, &work, laze.Arg{Kind: laze.ArgSink, Sink: io.Discard})
+			}()
+			return weak.Make(arena)
+		}()
+		runtime.GC()
+		if held.Value() != nil {
+			t.Errorf("panics %v: the Work keeps an argument", panics)
+		}
+		runtime.KeepAlive(&work)
+	}
+}
+
+// An object is an argument of a type without a name: the option of its type, and a list of the same
+// anonymous record.
+func TestObjectArguments(t *testing.T) {
+	decls := `"point":{"$type":"record","x":"u8"},"points":{"$type":"list","of":{"$type":"record","x":"u8"}},
+		"h":{"$type":"interface","at":{"$type":"func","result":"point"},"list":{"$type":"func","result":"points"},
+		"some":{"$type":"func","params":{"p":{"$type":"option","of":"point"}},"result":"u32"},"count":{"$type":"func","params":{"ps":"points"},"result":"u32"}}`
+	var out strings.Builder
+	err := renderMain(t, decls, "{{ h.some(optional.of(h.at())) }} {{ h.count([h.list()[0]]) }}", func(_ *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
+		switch member {
+		case 0:
+			out.PutU8(0, 7)
+		case 1:
+			l, err := out.Arena.NewList(1, 1, 1)
+			if err != nil {
+				return err
+			}
+			l.Index(0, 1).PutU8(0, 8)
+			out.PutList(0, l)
+		case 2:
+			out.PutU32(0, uint32(args[0].Value.U8(0))*10+uint32(args[0].Value.U8(1)))
+		case 3:
+			out.PutU32(0, args[0].List.Len()*10+uint32(args[0].List.Index(0, 1).U8(0)))
+		}
+		return nil
+	}, new(laze.Work), &out)
+	if err != nil || out.String() != "17 18" {
 		t.Errorf("%q, %v", &out, err)
 	}
 }

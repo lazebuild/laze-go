@@ -196,8 +196,8 @@ func (b *Uint8ListBuilder) Discard() { b.b.Discard() }
 var InterfaceCatalog = laze.Interface{Linked: &Compiled, Index: 0}
 
 // Catalog is InterfaceCatalog as Go code. Host code implements it, and NewCatalog returns one that calls any
-// laze.Implementation. Each call takes a new out. Goroutines may share one, each with a laze.Work and
-// an arena for out of its own.
+// laze.Implementation. Each call takes a new out, and in is valid only during it. Goroutines may share
+// one, each with a laze.Work and an arena for out of its own.
 type Catalog interface {
 	// Find is the func "find". Its in is the param "title".
 	//

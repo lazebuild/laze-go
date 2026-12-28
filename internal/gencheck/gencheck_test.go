@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -123,6 +124,16 @@ func TestGeneratedViewsBuild(t *testing.T) {
 		"-o", filepath.Join(dir, "linked"), "branch.json")
 	run(t, filepath.Join(gen, "linked"), "-D", "importPath=gencheck/cycle", "-use", "api.json", "-o", filepath.Join(dir, "cycle"), "cycle.json")
 	run(t, filepath.Join(root, ".laze/examples/bookstore"), "-D", "importPath=gencheck", "-o", dir, "schema.json")
+	// Names that a file of generated code could take for its own, and a comment that is not a build constraint.
+	names := filepath.Join(dir, "names.json")
+	if err := os.WriteFile(names, []byte(`{"$schema": "laze:schema", "$package": "example:names",
+		"$use": {"apiHost": "example:api", "apiCaller": "example:api", "codeNames": "example:api", "out": "example:api"},
+		"code": {"$type": "enum", "cases": ["a"]},
+		"r": {"$type": "record", "$doc": "Usage:\n+build none", "a": "apiHost.book", "b": "apiCaller.book", "c": "codeNames.book"},
+		"api": {"$type": "interface", "readByte": {"$type": "func", "params": {"out": "out.book"}, "result": "string"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(t, gen, "-D", "importPath=gencheck/names", "-use", "linked/api.json", "-o", filepath.Join(dir, "names"), names)
 	module(t, dir, "gencheck")
 	if out, err := goCmd(dir, "vet", "./..."); err != nil {
 		t.Fatalf("go vet: %v\n%s", err, out)
@@ -221,6 +232,8 @@ func TestCollisions(t *testing.T) {
 		{`"stringBox": {"$type": "list", "of": "u8"}, "i": {"$type": "interface", "v": "string"}`,
 			`type "stringBox" and the box of the result of "i.v" make the Go name StringBox`},
 		{`"stringBox": {"$type": "box", "of": "string"}, "i": {"$type": "interface", "f": {"$type": "func", "result": "string"}, "v": "string"}`, ``},
+		{`"stringBox": {"$type": "box", "of": "u32"}, "r": {"$type": "record", "x": {"$type": "box", "of": "string"}}`,
+			`type "stringBox" and the box at "r.x" make the Go name StringBox`},
 		{`"compiled": "u8"`, `the compiled package and type "compiled" make the Go name Compiled`},
 		{`"t1": {"$type": "tuple", "items": [{"$type": "record", "a": "u8"}]}, "t10": {"$type": "record", "b": "u8"}`, ``},
 	} {
@@ -236,10 +249,10 @@ func TestCollisions(t *testing.T) {
 			t.Fatal(err)
 		}
 		if c.want == "" {
-			if bytes.Contains(out, []byte("\n// laze gen: ")) {
+			if bytes.Contains(out, []byte("laze gen: ")) {
 				t.Errorf("%s: collision: %s", c.doc, out)
 			}
-		} else if !bytes.Contains(out, []byte("\n// laze gen: "+c.want+"\n")) {
+		} else if !bytes.Contains(out, []byte("\nvar _ int = "+strconv.Quote("laze gen: "+c.want)+"\n")) {
 			t.Errorf("%s: no collision %q", c.doc, c.want)
 		}
 	}

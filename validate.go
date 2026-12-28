@@ -83,7 +83,7 @@ func isContained(l any, index uint32, mem []byte, off uint32, work *arena.Work) 
 	if x.err != nil {
 		return false, x.err
 	}
-	return off == Reserved && x.zeroElsewhere(), nil
+	return off == Reserved && x.zeroElsewhere(mem), nil
 }
 
 // free is the free space of a work, as the memory a validation claims in.
@@ -188,6 +188,10 @@ func (v *validator) validate(t Type, mem []byte, off uint32) {
 // list checks the list or map of type t whose n elements or entries are at ptr of mem. It sets
 // v.err on failure.
 func (v *validator) list(t Type, mem []byte, ptr, n uint32) {
+	// The arena of an empty list may never have held a value.
+	if n == 0 && len(mem) == 0 {
+		return
+	}
 	s, ty, ok := v.start(t, mem)
 	if !ok {
 		return
@@ -219,6 +223,7 @@ func (v *validator) finish(f frame, e *ValidateError) {
 	if e != nil && v.err == nil {
 		v.err = e
 	}
+	v.buf = nil
 }
 
 func verr(code string, off uint32) *ValidateError { return &ValidateError{code, off} }
@@ -592,10 +597,9 @@ func (v *validator) cover(first, last uint32) bool {
 	return true
 }
 
-// zeroElsewhere reports whether every byte of the validated memory that no claim covers is 0. It
+// zeroElsewhere reports whether every byte of mem, the validated memory, that no claim covers is 0. It
 // reads the claims a word, 64 bytes, at a time.
-func (v *validator) zeroElsewhere() bool {
-	mem := v.buf
+func (v *validator) zeroElsewhere(mem []byte) bool {
 	lo, hi := min(64*int(v.lo), len(mem)), min(64*int(v.lo+v.words), len(mem))
 	if !allZero(mem[:lo]) || !allZero(mem[hi:]) {
 		return false

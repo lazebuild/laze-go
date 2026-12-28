@@ -20,7 +20,8 @@ laze-go's built-in views in `internal` and the packages `lazehtml` and `lazegues
 `internal/builtin.sh`.
 
 `-use file` gives the document of a package that the input uses, and `-L name=location` the Go
-import path of a package whose code is generated already, which the run does not write:
+import path of a package whose code is generated already, which the run does not write. That of
+`laze:html` is `laze.build/laze/lazehtml`:
 
 ```sh
 laze gen -t "$templates/go" -D importPath=example.com/app/gen \
@@ -94,7 +95,7 @@ b.SetPrice(1099)
 ```
 
 A struct, option or fixed list inside a value has no write: it is written through the view its
-read returns, as `b.Featured().Init().SetPrice(5)`. A list's `Set(i, v)` writes an element of
+read returns, as `rack.Featured().Init().SetPrice(5)`. A list's `Set(i, v)` writes an element of
 scalars or handles, and `At(i)` returns a view of an element that is a struct.
 
 A map's entries are sorted by key, as validation requires. `Get` is a binary search, generated per
@@ -224,8 +225,8 @@ enum or flags type, `TCase`, an enum, case or flag constant, a container, builde
 names of an interface's code, `Compiled` and `SchemaHash`. When two
 make the same Go name, the output holds a line naming both sources, which doesn't compile:
 
-```text
-laze gen: type "statusCase" and the cases of "status" make the Go name StatusCase
+```go
+var _ int = "laze gen: type \"statusCase\" and the cases of \"status\" make the Go name StatusCase"
 ```
 
 ## Interfaces
@@ -258,7 +259,8 @@ type CatalogCountInput struct {
 ```
 
 `in` is the func's param, or a struct of them if it has more than one. A `string` and a `list` of `u8` are
-`[]byte`, a `source` is an `io.Reader`, and any other type is as in the tables above.
+`[]byte`, a `source` is an `io.Reader`, and any other type is as in the tables above. It is valid only
+during the call, so host code copies what it keeps.
 
 `out` is where the result goes, or a struct if the func writes to more than one place. Any result but a
 struct, an option or a fixed list is written through a box of it, as `Uint32Box`. A `sink` of `u8` or of a

@@ -137,8 +137,8 @@ func (b *FuncInfoListBuilder) Discard() { b.b.Discard() }
 var InterfaceInfo = laze.Interface{Linked: &Compiled, Index: 0}
 
 // Info is InterfaceInfo as Go code. Host code implements it, and NewInfo returns one that calls any
-// laze.Implementation. Each call takes a new out. Goroutines may share one, each with a laze.Work and
-// an arena for out of its own.
+// laze.Implementation. Each call takes a new out, and in is valid only during it. Goroutines may share
+// one, each with a laze.Work and an arena for out of its own.
 type Info interface {
 	// Funcs is the value "funcs".
 	//

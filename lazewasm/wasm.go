@@ -128,7 +128,7 @@ func Region(mem []byte, ptr, n uint32) ([]byte, error) {
 	if uint64(ptr)+uint64(n) > uint64(len(mem)) {
 		return nil, failed("a region at " + strconv.FormatUint(uint64(ptr), 10) + " past the end of memory")
 	}
-	return mem[ptr : ptr+n], nil
+	return mem[ptr:][:n], nil
 }
 
 // Pair returns the bytes of a result in memory, whose pair, a pointer and a length, is at addr of a
@@ -143,7 +143,7 @@ func pair(mem []byte, addr uint32) (held, []byte, error) {
 	if uint64(addr)+8 > uint64(len(mem)) {
 		return held{}, nil, failed("a pair at " + strconv.FormatUint(uint64(addr), 10) + " past the end of memory")
 	}
-	p := mem[addr : addr+8]
+	p := mem[addr:][:8]
 	r := held{binary.LittleEndian.Uint32(p), binary.LittleEndian.Uint32(p[4:])}
 	b, err := Region(mem, r.ptr, r.n)
 	return r, b, err

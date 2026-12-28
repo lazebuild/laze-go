@@ -68,7 +68,8 @@ type machine struct {
 	at     [2]uint32 // the func and pc of the instruction where exec returned
 	paused paused    // where the run last paused
 	// Why a run stopped: the message of a stopRender, stopAt or stopCall, the position of a stopAt
-	// or stopCall, the code and member of a stopCall, and the sink's error of a stopRefused.
+	// or stopCall, the code and member of a stopCall, and the error of the sink of a stopRefused or of
+	// the member of a stopCall.
 	msg  string
 	pos  uint32
 	code string
@@ -143,7 +144,7 @@ func (s *state) end(w *laze.Work, work *arena.Work) {
 		s.calls, s.work = [4]laze.Arena{}, laze.Work{}
 	}
 	// The next run may be far off, so the values and the sinks of this one are let go.
-	s.m.r, s.out, s.through, s.collect, s.passed = run{}, render{}, through{}, collect{}, passed{}
+	s.m.r, s.m.err, s.out, s.through, s.collect, s.passed = run{}, nil, render{}, through{}, collect{}, passed{}
 	work.End()
 }
 

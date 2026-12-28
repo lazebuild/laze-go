@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -120,8 +121,9 @@ type guest struct {
 	mem   []byte
 	r     uint64
 	calls int
-	sent  []byte // the bytes of the last argument in memory
-	held  int    // the regions it holds
+	core  []uint64 // the params of the last call
+	sent  []byte   // the bytes of the last argument in memory
+	held  int      // the regions it holds
 }
 
 func (g *guest) Memory() []byte { return g.mem }
@@ -138,8 +140,9 @@ func (g *guest) Realloc(_ context.Context, _, old, _, size uint32) (uint32, erro
 	return uint32(len(g.mem)) - size, nil
 }
 
-func (g *guest) Func(context.Context, laze.Interface, uint32, []uint64) (uint64, error) {
+func (g *guest) Func(_ context.Context, _ laze.Interface, _ uint32, params []uint64) (uint64, error) {
 	g.calls++
+	g.core = slices.Clone(params)
 	g.held += int(min(g.r, 1)) // the result, which the host frees
 	return g.r, nil
 }
@@ -164,6 +167,35 @@ func TestBadArguments(t *testing.T) {
 		}
 		if err := call(c.good); err != nil || g.calls != i+1 {
 			t.Errorf("%s: the next call: %v after %d calls", x.MemberName(uint32(i)), err, g.calls)
+		}
+	}
+}
+
+// An i32 that a guest gives may have anything in the bits above, as wazero's compiler leaves them. One that
+// it gets is an integer extended to 32 bits, whatever the bits above it in the laze.Arg.
+func TestCoreScalars(t *testing.T) {
+	x, _ := link(t, `{"$schema":"laze:schema","$package":"example:case","e":{"$type":"enum","cases":["a","b"]},"f":{"$type":"flags","flags":["a","b"]},
+		"i":{"$type":"interface","bool":{"$type":"func","params":{"x":"bool"},"result":"bool"},"char":{"$type":"func","params":{"x":"char"},"result":"char"},
+		"enum":{"$type":"func","params":{"x":"e"},"result":"e"},"flags":{"$type":"func","params":{"x":"f"},"result":"f"},
+		"s8":{"$type":"func","params":{"x":"s8"},"result":"s8"},"u8":{"$type":"func","params":{"x":"u8"},"result":"u8"},
+		"s16":{"$type":"func","params":{"x":"s16"},"result":"s16"},"s64":{"$type":"func","params":{"x":"s64"},"result":"s64"}}}`).Interface("i")
+	for i, c := range []struct{ arg, sent, given, want uint64 }{
+		{1, 1, 0xffffffff_00000001, 1},
+		{1, 1, 0xffffffff_00000001, 1},
+		{1, 1, 0xffffffff_00000001, 1},
+		{1, 1, 0xffffffff_00000001, 1},
+		{0xff, 0xffffffff, 0x1_ffffffff, math.MaxUint64},
+		{0x1ff, 0xff, 0x1_000000ff, 0xff},
+		{0xffff, 0xffffffff, 0x1_ffffffff, math.MaxUint64},
+		{1 << 40, 1 << 40, 1 << 40, 1 << 40},
+	} {
+		g := &guest{r: c.given}
+		h := lazewasm.NewHost(g)
+		ty, _ := x.MemberType(uint32(i))
+		out := lazetest.Must(ty.New(new(laze.Arena)))
+		err := h.Export(x).Call(context.Background(), new(laze.Work), uint32(i), []laze.Arg{{Bits: c.arg}}, out)
+		if err != nil || g.core[0] != c.sent || ty.Bits(out) != c.want {
+			t.Errorf("%s: %v, sent %#x, want %#x, got %#x, want %#x", x.MemberName(uint32(i)), err, g.core, c.sent, ty.Bits(out), c.want)
 		}
 	}
 }
@@ -227,6 +259,24 @@ func TestSharedArguments(t *testing.T) {
 		"node":{"$type":"record","x":{"$type":"option","of":{"$type":"box","of":"node"}},"y":{"$type":"option","of":{"$type":"box","of":"node"}},"pad":{"$type":"list","of":"u8","len":1008}},
 		"i":{"$type":"interface","r":{"$type":"func","params":{"x":"r"}},"node":{"$type":"func","params":{"x":"node"}}}}`)
 	x, _ := l.Interface("i")
+	// Copies that are more than the Work allows together, each of a list of lists that share their elements.
+	lists := link(t, `{"$schema":"laze:schema","$package":"example:case","l":{"$type":"list","of":{"$type":"list","of":"u8"}},
+		"i":{"$type":"interface","f":{"$type":"func","params":{"x":"l","y":"l"}}}}`)
+	var a laze.Arena
+	bytes := lazetest.Must(a.NewBytes(make([]byte, 1000)))
+	list := lazetest.Must(a.NewList(40, 8, 4))
+	for i := range list.Len() {
+		list.Index(i, 8).PutList(0, bytes)
+	}
+	arg := laze.Arg{Kind: laze.ArgList, List: list}
+	two, _ := lists.Interface("i")
+	for most, want := range map[uint32]bool{70_000: false, 90_000: true} {
+		g := new(guest)
+		err := lazewasm.NewHost(g).Export(two).Call(context.Background(), &laze.Work{Max: most}, 0, []laze.Arg{arg, arg}, laze.View{})
+		if (err == nil) != want || err != nil && !errors.Is(err, laze.ErrTooLarge) {
+			t.Errorf("two copies of 40 KB in a Work of %d: %v after %d calls", most, err, g.calls)
+		}
+	}
 	// A record whose a and b are one string of 1 byte at 32, and c the n bytes at ptr.
 	record := func(ptr, n uint32) []byte {
 		b := make([]byte, 34)

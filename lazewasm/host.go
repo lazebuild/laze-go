@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"laze.build/laze"
+	"laze.build/laze/internal/arena"
 	"laze.build/laze/internal/valid"
 )
 
@@ -109,6 +110,7 @@ func (h *Host) call(ctx context.Context, x laze.Interface, work *laze.Work, memb
 		at int
 		b  []byte
 	}
+	left := valid.Work(work).Max()
 	n, k := 0, 0
 	for j, a := range args {
 		t := x.ParamType(member, uint32(j))
@@ -120,7 +122,7 @@ func (h *Host) call(ctx context.Context, x laze.Interface, work *laze.Work, memb
 			if err := t.CheckScalar(a.Bits); err != nil {
 				return err
 			}
-			params[n] = core(Result(t), a.Bits)
+			params[n] = core(t, a.Bits)
 			n++
 		case laze.ArgSink, laze.ArgValues, laze.ArgSource:
 			fd, err := h.Ports.Open(t, a)
@@ -130,10 +132,15 @@ func (h *Host) call(ctx context.Context, x laze.Interface, work *laze.Work, memb
 			params[n] = uint64(fd)
 			n++
 		default:
+			// The copies of the arguments are within the work's max together.
+			h.copies[k].Reset()
+			to := (*arena.Arena)(&h.copies[k])
+			to.SetMax(left)
 			b, err := Lower(t, a, work, &h.copies[k])
 			if err != nil {
 				return err
 			}
+			left -= uint64(to.Len())
 			lowered[k].at, lowered[k].b = n, b
 			n, k = n+2, k+1
 		}
@@ -163,7 +170,7 @@ func (h *Host) call(ctx context.Context, x laze.Interface, work *laze.Work, memb
 	case t.ArgKind() == laze.ArgScalar:
 		// A refused call's result is not read.
 		if !h.Ports.Refused() {
-			if err := t.PutBits(out, r); err != nil {
+			if err := t.PutBits(out, core(t, r)); err != nil {
 				return h.broke(err)
 			}
 		}
@@ -234,7 +241,7 @@ func (h *Host) Serve(ctx context.Context, impl laze.Implementation, member uint3
 		var err error
 		switch t.ArgKind() {
 		case laze.ArgScalar:
-			h.args[j] = laze.Arg{Kind: laze.ArgScalar, Bits: params[i]}
+			h.args[j] = laze.Arg{Kind: laze.ArgScalar, Bits: core(t, params[i])}
 			i++
 			continue
 		case laze.ArgSink, laze.ArgValues, laze.ArgSource:
@@ -272,7 +279,7 @@ func (h *Host) Serve(ctx context.Context, impl laze.Implementation, member uint3
 	case !ok:
 		return 0, nil
 	case t.ArgKind() == laze.ArgScalar:
-		return core(Result(t), t.Bits(out)), nil
+		return core(t, t.Bits(out)), nil
 	}
 	b, err := LowerResult(t, out, &h.work, &h.copied)
 	if err != nil {
@@ -298,11 +305,21 @@ func (h *Host) Serve(ctx context.Context, impl laze.Implementation, member uint3
 	return 0, nil
 }
 
-// core returns the core value of type v of a scalar whose bits, as laze.Arg.Bits holds them, are
-// bits: an i32 or an f32 in the low 32 bits.
-func core(v ValType, bits uint64) uint64 {
-	if v == I32 || v == F32 {
-		return uint64(uint32(bits))
+// core returns the core value of a scalar of type t whose bits, as laze.Arg.Bits holds them, are bits.
+// An i32 or an f32 is in the low 32 bits, and an integer narrower than that is extended to it (laze
+// spec/abi.md Signature). A Guest's core value may have anything in the bits above, which this clears.
+func core(t laze.Type, bits uint64) uint64 {
+	switch t.Kind() {
+	case "s8":
+		bits = uint64(int8(bits))
+	case "u8":
+		bits = uint64(uint8(bits))
+	case "s16":
+		bits = uint64(int16(bits))
+	case "u16":
+		bits = uint64(uint16(bits))
+	case "s64", "u64", "f64":
+		return bits
 	}
-	return bits
+	return uint64(uint32(bits))
 }
