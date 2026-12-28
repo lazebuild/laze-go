@@ -204,7 +204,7 @@ func (m *machine) emit(o *render, esc program.Escaper, v slot, pc int) bool {
 	if !ok {
 		return false
 	}
-	if filtered && o.reports.Values != nil {
+	if filtered {
 		k, _ := slices.BinarySearchFunc(o.holes, uint64(m.fn)<<32|uint64(pc), func(h hole, at uint64) int { return cmp.Compare(h.at, at) })
 		l := m.work.Lend(m.unused(), m.remaining())
 		if err := o.reports.Put(o.holes[k].report); err != nil {
@@ -375,10 +375,12 @@ func (m *machine) jsonObject(o *render, s slot) bool {
 	ty := m.r.b.typeOf(s.a())
 	v := laze.View{Arena: m.arenas[s.mem()], Offset: uint32(s.b)}
 	size := m.measure(s).Size
-	// An entry is 2 bytes or more, and sorts in 4.
-	m.pack(lazejson.EncoderSize + 2*size)
 	var enc lazejson.Encoder
 	n, sorts, code := enc.Len(m.unused(), ty, v)
+	if code == "too_large" {
+		m.place(m.packed())
+		n, sorts, code = enc.Len(m.unused(), ty, v)
+	}
 	switch code {
 	case "":
 	case "too_large":
@@ -455,7 +457,7 @@ func (m *machine) errorText(e slot) string {
 		case kindDouble:
 			return strconv.FormatFloat(s.double(), 'g', -1, 64)
 		case kindStr:
-			return string(m.text(s, &buf))
+			return string(excerpt(m.text(s, &buf)))
 		}
 		return "value"
 	}

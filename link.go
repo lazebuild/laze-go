@@ -403,13 +403,16 @@ type Arg struct {
 // Sink is where a func writes: bytes or text for an ArgSink, and values for an ArgValues. It takes nothing
 // after its first error.
 type Sink struct {
-	// Writer takes what Write writes, and Values what Put puts. The one of the argument's kind is set.
+	// Writer takes what Write writes, and Values what Put puts. The one of the argument's kind is set. A nil
+	// Values drops what is put.
 	Writer io.Writer
 	Values Values
 	// Left is the most bytes that Write still takes.
 	Left uint64
 	// Err is the first error: that of Writer or Values, or OutputLimit.
 	Err error
+	// work is that of the call whose argument the sink is, which Writer and Values run in.
+	work *Work
 }
 
 // MakeSink returns a sink that writes to w, however many bytes.
@@ -427,7 +430,9 @@ func (s *Sink) Write(b []byte) (int, error) {
 	done := 0
 	for s.Err == nil && done < len(b) {
 		piece := b[done:min(done+maxWrite, len(b))]
+		l := s.lend()
 		n, err := s.Writer.Write(piece)
+		s.giveBack(l)
 		if err == nil && n < len(piece) {
 			err = io.ErrShortWrite
 		}
@@ -438,10 +443,27 @@ func (s *Sink) Write(b []byte) (int, error) {
 
 // Put puts v to s.Values.
 func (s *Sink) Put(v View) error {
-	if s.Err == nil {
+	if s.Err == nil && s.Values != nil {
+		l := s.lend()
 		s.Err = s.Values.Put(v)
+		s.giveBack(l)
 	}
 	return s.Err
+}
+
+// lend lends the work of the call to Writer or Values.
+func (s *Sink) lend() (l Loan) {
+	if s.work != nil {
+		l = s.work.Lend(s.work.Memory, s.work.Limits)
+	}
+	return l
+}
+
+// giveBack ends the loan l.
+func (s *Sink) giveBack(l Loan) {
+	if s.work != nil {
+		s.work.Spent.Add(s.work.Return(l))
+	}
 }
 
 // Values is a sink of values, where a func writes values of a data type.

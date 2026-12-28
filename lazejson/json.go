@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -331,19 +332,22 @@ func segment(text []byte, s seg, out []byte) []byte {
 		if end == len(text) {
 			panic("laze: pointer key not closed")
 		}
-		body := make([]byte, end-int(s.n)-1)
-		_, n, _ := unquote(text, s.n, body, math.MaxUint32)
+		// The key is written past where it goes, and moves there as it is escaped, up to twice as long.
 		out = append(out, '/')
-		for _, c := range body[:n] {
+		at, most := len(out), end-int(s.n)-1
+		out = slices.Grow(out, 2*most)[:at+2*most]
+		_, n, _ := unquote(text, s.n, out[at+most:], math.MaxUint32)
+		for _, c := range out[at+most:][:n] {
 			switch c {
-			case '~':
-				out = append(out, '~', '0')
-			case '/':
-				out = append(out, '~', '1')
-			default:
-				out = append(out, c)
+			case '~', '/':
+				out[at] = '~'
+				at++
+				c = '0' + (c & 1) // '~' is even, and '/' odd
 			}
+			out[at] = c
+			at++
 		}
+		return out[:at]
 	}
 	return out
 }

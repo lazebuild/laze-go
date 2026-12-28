@@ -18,9 +18,9 @@ import (
 // Do not copy a Work.
 type Work struct {
 	// Memory is the memory of the operations. What it holds has no meaning between them. An operation
-	// that needs more fails with ErrTooLarge, which says nothing about its values. A check needs about
-	// 8 KiB, a render somewhat more than the text it builds, and a validation a quarter of the bytes that
-	// its value spans.
+	// that needs more fails with ErrTooLarge, which says nothing about its values. A check or a render needs
+	// about 8 KiB, 16 bytes for each instruction of its largest regex, and a few times the text that its
+	// expressions build. A validation needs a quarter of the bytes that its value spans.
 	//
 	// Code that an operation runs, such as a func, a sink or the body of a loop, may use what Memory is
 	// then, and pass the Work on.
@@ -74,20 +74,22 @@ type Loan struct {
 	narenas uint32
 }
 
-// Lend gives w to code that an operation runs, with memory as its Memory and limits as its Limits, until
-// Return. Only code that writes such an operation needs it. Call does it for a func.
+// Lend gives w to code that an operation runs, with memory as its Memory, limits as its Limits and nothing
+// Spent, until Return. Only code that writes such an operation needs it. Call and a Sink do it for the code
+// that they run.
 func (w *Work) Lend(memory []byte, limits Limits) Loan {
 	l := Loan{w.Memory, w.Limits, w.Spent, w.narenas}
-	w.Memory, w.Limits = memory[:len(memory):len(memory)], limits
+	w.Memory, w.Limits, w.Spent = memory[:len(memory):len(memory)], limits, Spent{}
 	return l
 }
 
-// Return ends the loan l. w has the Memory and the Limits it had, without the arenas that the code took.
-// It returns what the code spent.
+// Return ends the loan l: w is as it was, without the arenas that the code took. It returns what the code
+// spent, which the operation adds to its own.
 func (w *Work) Return(l Loan) Spent {
+	spent := w.Spent
 	clear(w.arenas[l.narenas:w.narenas])
-	w.Memory, w.Limits, w.narenas = l.memory, l.limits, l.narenas
-	return Spent{Steps: w.Spent.Steps - l.spent.Steps, Bytes: w.Spent.Bytes - l.spent.Bytes}
+	w.Memory, w.Limits, w.Spent, w.narenas = l.memory, l.limits, l.spent, l.narenas
+	return spent
 }
 
 // Call calls member of impl, as impl.Call does. Every call goes through it: it keeps args in work, where
@@ -100,19 +102,23 @@ func Call(ctx context.Context, impl Implementation, work *Work, member uint32, a
 	if len(args) > maxArgs-int(at) {
 		return ErrTooLarge
 	}
-	held := work.args[at:][:len(args)]
+	held := work.args[at:][:len(args):len(args)]
 	copy(held, args)
+	for i := range held {
+		held[i].Sink.work = work
+	}
 	work.nargs += uint32(len(args))
 	l := work.Lend(work.Memory, work.Limits)
 	defer func() {
 		for i := range held {
 			if k := held[i].Kind; k == ArgSink || k == ArgValues {
+				held[i].Sink.work = args[i].Sink.work
 				args[i].Sink = held[i].Sink
 			}
 		}
 		clear(held)
 		work.nargs = at
-		work.Return(l)
+		work.Spent.Add(work.Return(l))
 	}()
 	return impl.Call(ctx, work, member, held, out)
 }

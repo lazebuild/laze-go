@@ -213,10 +213,12 @@ The schema of a set of templates declares its funcs. It is `templates/package.js
 }
 ```
 
-`laze compile` checks the set, and writes it to one file, which a program loads. `-use` is the schema of a
-package that it uses:
+`laze gen` writes the Go code of the package, and `laze compile` checks the set, and writes it to one file, which
+a program loads. `-use` is the schema of a package that it uses, and `-L` is where the code of one is:
 
 ```sh
+go tool laze gen -t "$templates/go" -D importPath=example.com/hello/gen -use schema.json \
+  -L laze:html=laze.build/laze/lazehtml -o gen templates/package.json
 go tool laze compile --html -t templates -use schema.json -o pages.laze
 ```
 
@@ -231,9 +233,9 @@ err = site.Home(ctx, &work, reply, out) // <h1>Hello, Ada</h1>
 ```
 
 A set of HTML templates escapes each value for its place in the page. A value that is not safe there, such as
-a `javascript:` link, is replaced, and `reports` gets a report of it. A render that takes too many steps stops at a
-limit, which `work.Limits` sets, and one that needs more than `work.Memory` fails with `laze.ErrTooLarge`. [`examples/pages`](examples/pages) is the
-whole program.
+a `javascript:` link, is replaced, and `reports` gets a report of it. A render that takes too many steps stops
+at a limit, which `work.Limits` sets, and one that needs more than `work.Memory` fails with
+`laze.ErrTooLarge`. [`examples/pages`](examples/pages) is the whole program.
 
 ## Wasm guests
 

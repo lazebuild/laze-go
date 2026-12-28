@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"slices"
 	"strings"
 	"testing"
 
@@ -124,6 +125,48 @@ func TestExportAllocs(t *testing.T) {
 	}
 	if Realloc(p, 2, 1, 0); len(state.work.Memory) != len(state.memory) {
 		t.Errorf("%d of %d bytes free", len(state.work.Memory), len(state.memory))
+	}
+}
+
+// A result that the host keeps takes only its own bytes, also if the guest left more beside it.
+func TestKeptResults(t *testing.T) {
+	doc := `{"$schema":"laze:schema","$package":"example:abi","point":{"$type":"record","x":"u32","y":"u32"},"probe":{"$type":"interface","echo":{"$type":"func","params":{"text":"string"},"result":"string"},"point":{"$type":"func","result":"point"}}}`
+	probe, _ := lazetest.Must(lazetest.Build(doc, lazetest.NoDocuments)).Interface("probe")
+	free := len(state.work.Memory)
+	for range MaxBuffers {
+		Export(fill{x: probe}, 1, nil)
+	}
+	if left := len(state.work.Memory); left != free-16*MaxBuffers {
+		t.Errorf("%d points take %d bytes", MaxBuffers, free-left)
+	}
+	for i := range state.held {
+		h := &state.held[i]
+		if want := []byte{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0}; !bytes.Equal(h.b, want) {
+			t.Errorf("point %d is %v", i, h.b)
+		}
+		Realloc(h.at, 16, 1, 0)
+	}
+}
+
+// An integer passes extended to 32 bits. After a refusal an import runs nothing.
+func TestImportScalars(t *testing.T) {
+	doc := `{"$schema":"laze:schema","$package":"example:abi","probe":{"$type":"interface","f":{"$type":"func","params":{"a":"u8","b":"s8","c":"s16"},"result":"u32"}}}`
+	probe, _ := lazetest.Must(lazetest.Build(doc, lazetest.NoDocuments)).Interface("probe")
+	var got []uint64
+	imported := NewImport(probe, func(raw []uint64) uint64 { got = append(got, raw...); return 5 })
+	ty, _ := probe.MemberType(0)
+	out := lazetest.Must(ty.New(new(laze.Arena)))
+	args := []laze.Arg{{Bits: 0x1ff}, {Bits: 0xff}, {Bits: 0xfffe}}
+	call := func() error {
+		return laze.Call(context.Background(), imported, new(laze.Work), 0, args, out)
+	}
+	if err := call(); err != nil || out.U32(0) != 5 || !slices.Equal(got, []uint64{0xff, 0xffffffff, 0xfffffffe}) {
+		t.Errorf("%d, %v, and the host got %#x", out.U32(0), err, got)
+	}
+	state.refused = true
+	defer func() { state.refused = false }()
+	if err := call(); err != errRefused || len(got) != 3 {
+		t.Errorf("after a refusal: %v, and the host got %d params", err, len(got))
 	}
 }
 

@@ -56,6 +56,12 @@ type Spent struct {
 	Bytes uint64
 }
 
+// Add adds o to s.
+func (s *Spent) Add(o Spent) {
+	s.Steps += o.Steps
+	s.Bytes += o.Bytes
+}
+
 // Limit is the limit that stopped a run: CostLimit for its steps, MemoryLimit for its bytes, or
 // OutputLimit for its output. It is an error, which errors.As finds in the error of a check, a render or a
 // call:

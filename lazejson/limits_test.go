@@ -136,3 +136,26 @@ func TestEscapeEnd(t *testing.T) {
 		clear(in[at:])
 	}
 }
+
+// Find compares keys of any length, escaped in the text or in the pointer, in one buffer.
+func TestFind(t *testing.T) {
+	var text strings.Builder
+	text.WriteString(`{`)
+	for i := range 100 {
+		fmt.Fprintf(&text, `"%s%d~/\u00e9":[0,{"b":%d}],`, strings.Repeat("k", 100), i, i)
+	}
+	text.WriteString(`"z":[]}`)
+	in := []byte(text.String())
+	for i := range 100 {
+		at, ok := lazejson.Find(in, fmt.Sprintf("/%s%d~0~1é/1/b", strings.Repeat("k", 100), i))
+		if want := fmt.Sprintf("%d}]", i); !ok || !strings.HasPrefix(text.String()[at:], want) {
+			t.Fatalf("key %d: %d, %v", i, at, ok)
+		}
+	}
+	if _, ok := lazejson.Find(in, "/k"); ok {
+		t.Error("it finds a key that is not there")
+	}
+	if n := testing.AllocsPerRun(5, func() { lazejson.Find(in, "/z") }); n >= 100 {
+		t.Errorf("%v allocations for 100 keys", n)
+	}
+}

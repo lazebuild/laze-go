@@ -54,6 +54,8 @@ var state struct {
 	copies [maxMemory]laze.Arena
 	raw    [maxParams]uint64
 	pair   [8]byte
+	// taken is whether the host took a buffer during the import in progress, which is that of its result.
+	taken bool
 }
 
 // Start gives the guest its memory, which every call of an export runs in: the arguments that the host
@@ -72,9 +74,10 @@ func addr(b []byte) uint32 {
 
 // Realloc is cabi_realloc. Realloc(0, 0, 1, n) returns a buffer of n bytes, aligned to 1, for the host to
 // copy an argument or the result of an import into. The guest holds it until the host frees it, or the
-// import's call takes it. Realloc(ptr, n, 1, 0) frees the region at ptr of n bytes that the guest holds: a
-// buffer, or the result of an export. It traps on any other arguments, on a region the guest does not hold,
-// if the memory that Start gave has no room, and if the guest holds MaxBuffers already.
+// import's call takes it. During an import, the host takes one buffer at most, for its result in memory.
+// Realloc(ptr, n, 1, 0) frees the region at ptr of n bytes that the guest holds: a buffer, or the result of an
+// export. It traps on any other arguments, on a region the guest does not hold, if the memory that Start gave
+// has no room, and if the guest holds MaxBuffers already.
 func Realloc(old, oldSize, align, newSize uint32) uint32 {
 	if align != 1 {
 		panic("laze: cabi_realloc of an alignment other than 1")
@@ -85,6 +88,12 @@ func Realloc(old, oldSize, align, newSize uint32) uint32 {
 	}
 	if old != 0 || oldSize != 0 {
 		panic("laze: cabi_realloc only allocates and frees")
+	}
+	if state.running {
+		if state.taken {
+			panic("laze: more than one buffer for the result of an import")
+		}
+		state.taken = true
 	}
 	memory := state.work.Memory
 	// One byte more, so that each buffer has an address of its own.
@@ -138,20 +147,17 @@ func release() {
 	state.work.Memory = state.memory[end:]
 }
 
-// give holds b, a part of the guest's memory, for the host until it frees it, and returns the address of a
-// pair that points to it.
-func give(b []byte) uint32 {
-	end := 0
-	if len(b) > 0 {
-		end = int(addr(b)-addr(state.memory)) + len(b)
-	}
-	h := hold(b, end)
-	if len(b) == 0 {
+// give moves b to the start of memory, which is the guest's memory past what it holds, and holds it there
+// until the host frees it. It returns the address of a pair that points to it.
+func give(memory, b []byte) uint32 {
+	n := copy(memory, b)
+	h := hold(memory[:n:n], len(state.memory)-len(memory)+n)
+	if n == 0 {
 		h.b = h.pair[:0]
 		h.at = addr(h.b) // an address that is not 0
 	}
 	binary.LittleEndian.PutUint32(h.pair[:], h.at)
-	binary.LittleEndian.PutUint32(h.pair[4:], uint32(len(b)))
+	binary.LittleEndian.PutUint32(h.pair[4:], uint32(n))
 	return addr(h.pair[:])
 }
 
@@ -256,8 +262,8 @@ func Export(impl laze.Implementation, member uint32, raw []uint64) uint64 {
 	t, ok := x.MemberType(member)
 	inMemory := ok && t.ArgKind() != laze.ArgScalar
 	defer release()
+	memory := state.work.Memory
 	if ok {
-		memory := state.work.Memory
 		size := len(memory) / 2
 		if !inMemory {
 			size = min(size, laze.Reserved+8)
@@ -278,7 +284,7 @@ func Export(impl laze.Implementation, member uint32, raw []uint64) uint64 {
 	switch {
 	case state.refused:
 		if inMemory {
-			return uint64(give(nil))
+			return uint64(give(memory, nil))
 		}
 		return 0
 	case errors.Is(err, laze.ErrTooLarge):
@@ -295,7 +301,7 @@ func Export(impl laze.Implementation, member uint32, raw []uint64) uint64 {
 	if err != nil {
 		panic("laze: " + err.Error())
 	}
-	return uint64(give(b))
+	return uint64(give(memory, b))
 }
 
 // Import is an interface that the guest imports: a laze.Implementation whose members call the
@@ -330,6 +336,9 @@ func (m *Import) Call(_ context.Context, work *laze.Work, member uint32, args []
 	if member >= m.x.Members() || uint32(len(args)) != m.x.Params(member) {
 		return errArgs
 	}
+	if state.refused {
+		return errRefused
+	}
 	raw := &state.raw
 	i, k := 0, 0
 	for j, arg := range args {
@@ -340,7 +349,7 @@ func (m *Import) Call(_ context.Context, work *laze.Work, member uint32, args []
 		var p *port
 		switch arg.Kind {
 		case laze.ArgScalar:
-			raw[i] = arg.Bits
+			raw[i] = lazewasm.Core(t, arg.Bits)
 			i++
 			continue
 		case laze.ArgSink, laze.ArgValues:
@@ -370,7 +379,11 @@ func (m *Import) Call(_ context.Context, work *laze.Work, member uint32, args []
 		raw[i] = uint64(addr(state.pair[:]))
 		i++
 	}
+	state.taken = false
 	r := m.funcs[member](raw[:i])
+	if state.taken && !inMemory {
+		panic("laze: a buffer for an import without a result in memory")
+	}
 	switch {
 	case !ok:
 		return nil
@@ -381,7 +394,7 @@ func (m *Import) Call(_ context.Context, work *laze.Work, member uint32, args []
 	ptr := binary.LittleEndian.Uint32(state.pair[:])
 	if ptr == 0 {
 		state.refused = true
-		return &laze.CallError{Code: "refused"}
+		return errRefused
 	}
 	h := find(ptr, binary.LittleEndian.Uint32(state.pair[4:]))
 	b := h.b
@@ -407,8 +420,10 @@ func portOf(s *laze.Sink) *port {
 	}
 }
 
-// errArgs is the error of arguments that are not those of the member.
-var errArgs = &laze.CallError{Code: "call_failed", Message: "the arguments are not those of the member"}
+var (
+	errArgs    = &laze.CallError{Code: "call_failed", Message: "the arguments are not those of the member"}
+	errRefused = &laze.CallError{Code: "refused"}
+)
 
 // World is the interfaces of a guest's world, which its link info names. It is the Info of the
 // export laze:guest/info#funcs.

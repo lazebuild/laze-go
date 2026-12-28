@@ -355,6 +355,17 @@ func TestGuests(t *testing.T) {
 				}
 			}
 		}
+		// A call allocates nothing, with its import.
+		req := must(bookstore.NewGetBookRequest(new(laze.Arena)))
+		req.SetPath(must(req.VIEW.Arena.NewString(want[0][0])))
+		if n := testing.AllocsPerRun(100, func() {
+			out.Reset()
+			if err := store.GetBook(ctx, &work, req, must(bookstore.NewGetBookResult(&out))); err != nil {
+				t.Fatal(err)
+			}
+		}); n != 0 {
+			t.Errorf("%s: %v allocations", name, n)
+		}
 	}
 }
 

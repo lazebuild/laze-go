@@ -3,7 +3,6 @@
 package jsonnum
 
 import (
-	"bytes"
 	"cmp"
 	"math"
 	"math/bits"
@@ -53,27 +52,20 @@ func AppendFloat(dst []byte, x float64, bits int) []byte {
 	return out
 }
 
-// shortText is the longest text that strconv reads without an allocation: the compiler converts so few bytes
-// to a string on the stack.
-const shortText = 32
+// maxLead is the most significant digits that ParseFloat gives strconv. A uint64 holds them, and strconv reads
+// so few at once.
+const maxLead = 19
 
 // ParseFloat returns the float of bits 32 or 64 nearest to text, ties to even, or an infinity past
-// the largest. text is digits with an optional point, sign and exponent. It allocates nothing, however long
-// text is.
+// the largest. text is digits with an optional point, sign and exponent. It allocates nothing, and its time
+// is linear in the length of text.
 func ParseFloat(text []byte, bits int) float64 {
-	if len(text) <= shortText {
-		x, _ := strconv.ParseFloat(string(text), bits)
-		return x
-	}
-	// The magnitude is lead x 10^exp, or up to one unit of lead more.
-	const leads = 19 // the digits of lead, which a uint64 holds
+	// The magnitude is lead x 10^exp, or less than one unit of lead more if more is set.
 	var lead uint64
 	exp, n, more, point := int64(0), 0, false, false
-	mantissa, power, _ := bytes.Cut(text, []byte{'e'})
-	if len(power) == 0 {
-		mantissa, power, _ = bytes.Cut(text, []byte{'E'})
-	}
-	for _, c := range mantissa {
+	i := 0
+	for ; i < len(text) && text[i]|0x20 != 'e'; i++ {
+		c := text[i]
 		if c == '.' {
 			point = true
 		}
@@ -83,30 +75,32 @@ func ParseFloat(text []byte, bits int) float64 {
 		if point {
 			exp--
 		}
-		switch {
-		case n < leads:
+		if n < maxLead {
 			if lead = lead*10 + uint64(c-'0'); lead != 0 {
 				n++
 			}
-		default:
+		} else {
 			exp++
 			more = more || c != '0'
 		}
 	}
-	e := int64(0)
-	for _, c := range power {
-		if c >= '0' {
-			e = min(e*10+int64(c-'0'), 1<<40)
+	mantissa := text[:i]
+	if i < len(text) {
+		e := int64(0)
+		for _, c := range text[i+1:] {
+			if c >= '0' {
+				e = min(e*10+int64(c-'0'), 1<<40)
+			}
 		}
+		if text[i+1] == '-' {
+			e = -e
+		}
+		exp += e
 	}
-	if bytes.HasPrefix(power, []byte{'-'}) {
-		e = -e
-	}
-	exp += e
 	x := scaled(lead, exp, bits)
 	if more {
 		// The floats of both ends are the same, or two in a row.
-		if y := scaled(lead+1, exp, bits); x != y && pastHalf(mantissa, exp+leads, x, bits) {
+		if y := scaled(lead+1, exp, bits); x != y && pastHalf(mantissa, exp+maxLead, x, bits) {
 			x = y
 		}
 	}
@@ -116,12 +110,50 @@ func ParseFloat(text []byte, bits int) float64 {
 	return x
 }
 
-// scaled returns the float of bits nearest to m x 10^exp.
+// tens are the powers of 10 that a float64 holds exactly.
+var tens = [23]float64{1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22}
+
+// scaled returns the float of bits nearest to m x 10^exp, or an infinity past the largest.
+//
+// The compiler converts up to 32 bytes to a string on the stack, which these fit in. strconv allocates an error
+// for a number past the largest float, so that is found first.
 func scaled(m uint64, exp int64, bits int) float64 {
-	var b [shortText]byte
-	t := append(strconv.AppendUint(b[:0], m, 10), 'e')
-	x, _ := strconv.ParseFloat(string(strconv.AppendInt(t, max(-9999, min(exp, 9999)), 10)), bits)
+	// A float holds each of the two exactly, so one operation rounds once.
+	if bits == 64 && m < 1<<53 && -22 <= exp && exp <= 22 {
+		if exp < 0 {
+			return float64(m) / tens[-exp]
+		}
+		return float64(m) * tens[exp]
+	}
+	if m == 0 {
+		return 0
+	}
+	var b [32]byte
+	t := strconv.AppendUint(b[:0], m, 10)
+	if overflows(m, len(t), exp, bits) {
+		return math.Inf(1)
+	}
+	t = strconv.AppendInt(append(t, 'e'), max(-9999, exp), 10)
+	x, _ := strconv.ParseFloat(string(t), bits)
 	return x
+}
+
+// overflows reports whether m x 10^exp, where m has n digits, rounds to an infinity of bits: whether it is at
+// least halfway from the largest float to the next power of 2.
+func overflows(m uint64, n int, exp int64, bits int) bool {
+	digits, half, scale := int64(309), uint64(1<<54-1), int64(970)
+	if bits == 32 {
+		digits, half, scale = 39, 1<<25-1, 103
+	}
+	if at := int64(n) + exp; at != digits {
+		return at > digits
+	}
+	var a, b natural
+	a.mul(0, m)
+	a.scale(10, exp)
+	b.mul(0, half)
+	b.scale(2, scale)
+	return a.compare(&b) >= 0
 }
 
 // halfDigits is more than the digits of any number halfway between two floats, which are at most 768.

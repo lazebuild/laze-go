@@ -437,6 +437,16 @@ func TestImports(t *testing.T) {
 			t.Errorf("a name of %d bytes: %v", size, err)
 		}
 	}
+	// Without a result in memory the guest can't tell, so the instance is broken, by the same error.
+	count, _ := link(t, `{"$schema":"laze:schema","$package":"example:case","c":{"$type":"interface","n":{"$type":"func","result":"u32"}}}`).Interface("c")
+	big := host{count, func(work *laze.Work, _ []laze.Arg, _ laze.View) error { _, err := work.Arena(2000); return err }}
+	g.run = func() (uint64, error) { return h.Serve(ctx, big, 0, nil) }
+	for _, want := range []string{"too_large", "call_failed: the instance is broken: laze: too large"} {
+		if err := call(); err == nil || err.Error() != want {
+			t.Errorf("an import of a scalar: %v, want %s", err, want)
+		}
+	}
+	g.run, h = serve, lazewasm.NewHost(g)
 	if _, err := serve(); err == nil || err.Error() != "busy" {
 		t.Errorf("an import outside a call: %v", err)
 	}
@@ -470,3 +480,65 @@ func TestSinkOfAnotherType(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// What a sink takes of the Work is given back after each write, and what the sinks of values take is given back
+// before the result is read. A sink that panics breaks the instance.
+func TestSinksOfTheWork(t *testing.T) {
+	l := link(t, `{"$schema":"laze:schema","$package":"example:case","r":{"$type":"record","s":{"$type":"list","of":"u32"}},
+		"e":{"$type":"interface","f":{"$type":"func","params":{"a":{"$type":"sink","of":"u8"},"b":{"$type":"sink","of":"r"},"c":{"$type":"sink","of":"r"},"d":{"$type":"sink","of":"r"}},"result":"r"}}}`)
+	e, _ := l.Interface("e")
+	r, _ := l.Lookup("r")
+	ctx := context.Background()
+	// The value is at 16, its pair at 8, and what the guest writes at 0, by its pair at 24_100.
+	var a laze.Arena
+	lazetest.Must(r.New(&a))
+	numbers := lazetest.Must(a.NewList(5000, 4, 4))
+	v := laze.View{Arena: &a, Offset: laze.Reserved}
+	v.PutList(0, numbers)
+	mem := make([]byte, 24_200)
+	binary.LittleEndian.PutUint32(mem[8:], 16)
+	binary.LittleEndian.PutUint32(mem[12:], a.Len())
+	copy(mem[16:], a.Bytes())
+	binary.LittleEndian.PutUint32(mem[24_104:], 1)
+	g := new(importing)
+	g.mem = mem
+	h := lazewasm.NewHost(g)
+	g.run = func() (uint64, error) {
+		for range 100 {
+			if errno, err := h.FdWrite(mem, lazewasm.FirstPort, 24_100, 1, 24_108); errno != 0 || err != nil {
+				return 0, errors.New("a write fails")
+			}
+		}
+		g.held++
+		return 8, nil
+	}
+	work := laze.Work{Memory: make([]byte, 6000)}
+	panics := false
+	sink := writerFunc(func(b []byte) (int, error) {
+		if panics {
+			panic("a bug")
+		}
+		_, err := work.Arena(100)
+		return len(b), err
+	})
+	call := func() error {
+		args := []laze.Arg{{Kind: laze.ArgSink, Sink: laze.MakeSink(sink)}, {Kind: laze.ArgValues}, {Kind: laze.ArgValues}, {Kind: laze.ArgValues}}
+		return laze.Call(ctx, h.Export(e), &work, 0, args, lazetest.Must(r.New(new(laze.Arena))))
+	}
+	if err := call(); err != nil {
+		t.Error(err)
+	}
+	func() {
+		defer func() { recover() }()
+		panics = true
+		call()
+	}()
+	panics = false
+	if err := call(); err == nil || err.Error() != "call_failed: the instance is broken: a call of it panicked" {
+		t.Errorf("a call after a panic: %v", err)
+	}
+}
+
+type writerFunc func(b []byte) (int, error)
+
+func (f writerFunc) Write(b []byte) (int, error) { return f(b) }

@@ -191,13 +191,13 @@ func (m *machine) text(s slot, buf *[4]byte) []byte {
 		mem = m.buf
 	case sp == spaceInline:
 		binary.LittleEndian.PutUint32(buf[:], uint32(s.b))
-		return buf[:n]
+		return buf[:n:n]
 	case sp == m.r.p.space:
 		mem = m.r.p.mem
 	default:
 		mem = m.r.b.programs[sp-spaceProgram].mem
 	}
-	return mem[off : off+n]
+	return mem[off : off+n : off+n]
 }
 
 // item returns item i of a list, or the key of entry i of a map, paid for as read pays.

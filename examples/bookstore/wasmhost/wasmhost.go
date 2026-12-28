@@ -35,6 +35,10 @@ type Instance struct {
 	info lazeguest.FuncInfoList
 	// funcs holds, for each laze.Interface that Export gave, the []api.Function of its members.
 	funcs sync.Map
+	// stack holds the params and the result of the call of an export, and reallocStack those of
+	// cabi_realloc, which the host also calls during an export.
+	stack        [17]uint64
+	reallocStack [4]uint64
 }
 
 // Instantiate instantiates the guest wasmBytes with WASI and imports, the host code of the interfaces
@@ -276,20 +280,18 @@ type module struct{ in *Instance }
 func (m module) Memory() []byte { return memoryOf(m.in.mod) }
 
 func (m module) Realloc(ctx context.Context, old, oldSize, align, newSize uint32) (uint32, error) {
-	r, err := m.in.realloc.Call(ctx, uint64(old), uint64(oldSize), uint64(align), uint64(newSize))
-	if err != nil {
-		return 0, err
-	}
-	return uint32(r[0]), nil
+	stack := &m.in.reallocStack
+	*stack = [4]uint64{uint64(old), uint64(oldSize), uint64(align), uint64(newSize)}
+	err := m.in.realloc.CallWithStack(ctx, stack[:])
+	return uint32(stack[0]), err
 }
 
 func (m module) Func(ctx context.Context, x laze.Interface, member uint32, params []uint64) (uint64, error) {
 	funcs, _ := m.in.funcs.Load(x)
-	r, err := funcs.([]api.Function)[member].Call(ctx, params...)
-	if err != nil || len(r) == 0 {
-		return 0, err
-	}
-	return r[0], nil
+	stack := &m.in.stack
+	copy(stack[:], params)
+	err := funcs.([]api.Function)[member].CallWithStack(ctx, stack[:])
+	return stack[0], err
 }
 
 // memoryOf returns the memory of mod.

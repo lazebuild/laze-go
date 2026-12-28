@@ -18,7 +18,7 @@ import (
 // run calls works in.
 //
 // When the free space or a region is too small, each region is packed to the bytes it holds, and one that
-// must grow takes half of what is left. Past that the run stops with stopArena. So whether a run fits
+// must grow takes a quarter of what is left. Past that the run stops with stopArena. So whether a run fits
 // depends only on the length of its memory and the run, not on what ran there before.
 
 // These are the regions.
@@ -139,9 +139,15 @@ func (m *memory) fit(want, need [regions]int, free int) bool {
 // unused returns the free space.
 func (m *memory) unused() []byte { return m.buf[m.top:m.floor()] }
 
-// pack packs the regions if fewer than n bytes are free.
-func (m *memory) pack(n uint64) {
-	if uint64(len(m.unused())) < n {
+// tighten packs the regions if they have more room to spare than there is free, before a call that works in
+// the free space. room gives a region at most a quarter of what is left, so built values take half of it
+// before the regions are packed again, however often they grow.
+func (m *memory) tighten() {
+	spare := 0
+	for _, g := range m.regs {
+		spare += g.cap - max(cells(g.used), g.need)
+	}
+	if 16*spare > len(m.unused()) {
 		m.place(m.packed())
 	}
 }
@@ -240,15 +246,15 @@ func (m *memory) room(r, n, free int) bool {
 		return true
 	}
 	want, need := m.caps(), m.packed()
-	need[r] = cells(g.used + n)
-	if need[r] > g.cap {
-		want[r] = max(need[r], 2*g.cap)
-		// Where it can't double it takes half of what is left, so it still grows few times.
-		least := cells(m.top + free)
+	if least := cells(g.used + n); least > g.cap {
+		need[r] = least
+		left := len(m.buf)/16 - cells(m.top+free)
 		for _, c := range need {
-			least += c
+			left -= c
 		}
-		need[r] += max(len(m.buf)/16-least, 0) / 2
+		// It doubles, or takes a quarter of what is left, so it grows few times.
+		need[r] += min(least, max(left, 0)/4)
+		want[r] = need[r]
 	}
 	return m.fit(want, need, free)
 }

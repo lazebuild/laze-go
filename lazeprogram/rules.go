@@ -105,8 +105,8 @@ func (e *CheckError) Unwrap() error { return e.Limit }
 // always the last item, after the violations found before it. Each violation costs a step per byte of
 // its path, whether or not the loop reads it.
 //
-// The loop may use work, whose Memory is then what the check leaves of it. What the loop spends there counts
-// as the check's. Check panics if v is not of the rules' type.
+// The loop may use work, whose Memory is then what the check leaves of it. The steps that the loop spends
+// there count as the check's. Check panics if v is not of the rules' type.
 func (r *Rules) Check(work *laze.Work, v laze.Value) iter.Seq2[Violation, error] {
 	return func(yield func(Violation, error) bool) {
 		if v.Type.Linked.Hash != r.b.linked[0].Hash || r.b.base[0]+v.Type.Index != r.id {
@@ -124,7 +124,7 @@ func (r *Rules) Check(work *laze.Work, v laze.Value) iter.Seq2[Violation, error]
 		var m machine
 		l := work.Lend(work.Memory, limits)
 		defer func() {
-			work.Return(l)
+			work.Spent.Add(work.Return(l))
 			m.spend(work)
 		}()
 		m.r = run{b: r.b}
@@ -171,7 +171,10 @@ func (r *Rules) run(m *machine, off uint32, yield func(Violation, error) bool) b
 			m.stop = stopRefused
 			return false
 		}
-		if !m.charge(m.work.Return(l)) {
+		// The steps are of the whole check, and the bytes of each rule.
+		spent := m.work.Return(l)
+		m.work.Spent.Bytes += spent.Bytes
+		if !m.charge(laze.Spent{Steps: spent.Steps}) {
 			return false
 		}
 		sp, pc = q.sp, q.pc

@@ -87,22 +87,16 @@ type paused struct {
 }
 
 // spend adds what the run spent to the work's.
-func (m *machine) spend(work *laze.Work) {
-	spent := m.spent()
-	work.Spent.Steps += spent.Steps
-	work.Spent.Bytes += spent.Bytes
-}
+func (m *machine) spend(work *laze.Work) { work.Spent.Add(m.spent()) }
 
 // remaining returns the limits of the code that the run calls while it waits: what the run has left of its own.
 func (m *machine) remaining() laze.Limits {
 	return laze.Limits{Steps: m.limits.Steps - m.steps, Bytes: m.limits.Bytes - m.bytes, Output: math.MaxUint32, Depth: 64}
 }
 
-// charge counts what the code that the run called spent as the run's, also if it failed, and not twice in the
-// work's. It stops a run that is then past its limits.
+// charge counts what the code that the run called spent as the run's, also if it failed. It stops a run that
+// is then past its limits.
 func (m *machine) charge(spent laze.Spent) bool {
-	m.work.Spent.Steps -= spent.Steps
-	m.work.Spent.Bytes -= spent.Bytes
 	m.steps += spent.Steps
 	m.bytes += spent.Bytes
 	switch {

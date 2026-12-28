@@ -142,7 +142,8 @@ type Instance struct {
 }
 
 // Instantiate links s to impls, one for each interface it imports and uses, in any order. Then it
-// reads each value the set uses, in ctx and work, and validates it. It fails with a *laze.BindError if
+// reads each value the set uses, in ctx and work, and validates it. A value takes at most half of
+// work.Memory, and the instance keeps a copy of it. It fails with a *laze.BindError if
 // impls do not match the imports, and with the error of a value that fails or is not valid.
 func Instantiate(ctx context.Context, work *laze.Work, s *Set, impls ...laze.Implementation) (*Instance, error) {
 	p := s.p
@@ -190,30 +191,17 @@ func Instantiate(ctx context.Context, work *laze.Work, s *Set, impls ...laze.Imp
 		in.callees = append(in.callees, c)
 	}
 	// Each value as it is in the arena, then its slot.
-	var out laze.Arena
 	offs := make([]uint32, 0, len(values))
 	for j, v := range p.Values().All() {
 		k := v.Import()
 		i := needs[k].Interface
 		name := i.Name() + "." + i.MemberName(v.Member())
 		t, _ := i.MemberType(v.Member())
-		out.Reset()
-		x := laze.Value{Type: t}
-		var err error
-		if x.View, err = t.New(&out); err == nil {
-			err = laze.Call(ctx, bound[k].Implementation, work, bound[k].Members[values[j]], nil, x.View)
-		}
+		off, err := readValue(ctx, work, bound[k].Implementation, bound[k].Members[values[j]], t, &in.values)
 		if err != nil {
 			return nil, fmt.Errorf("the value %s: %w", name, err)
 		}
-		if _, err := laze.Validate(work, x); err != nil {
-			return nil, fmt.Errorf("the value %s: it is not valid: %w", name, err)
-		}
-		c, err := laze.Copy(&in.values, x)
-		if err != nil {
-			return nil, fmt.Errorf("the value %s: %w", name, err)
-		}
-		offs = append(offs, c.View.Offset)
+		offs = append(offs, off)
 	}
 	var m machine
 	m.r = run{b: b, p: &s.bound}
@@ -224,6 +212,32 @@ func Instantiate(ctx context.Context, work *laze.Work, s *Set, impls ...laze.Imp
 		in.slots = append(in.slots, sl)
 	}
 	return in, nil
+}
+
+// readValue copies the value member of impl, of type t, into to, and returns its offset. impl writes it in half
+// of work.Memory, which so bounds it.
+func readValue(ctx context.Context, work *laze.Work, impl laze.Implementation, member uint32, t laze.Type, to *laze.Arena) (uint32, error) {
+	l := work.Lend(work.Memory, work.Limits)
+	defer func() { work.Spent.Add(work.Return(l)) }()
+	a, err := work.Arena(uint32(min(len(work.Memory)/2, math.MaxUint32)))
+	if err != nil {
+		return 0, err
+	}
+	x := laze.Value{Type: t}
+	if x.View, err = t.New(a); err != nil {
+		return 0, err
+	}
+	if err := laze.Call(ctx, impl, work, member, nil, x.View); err != nil {
+		return 0, err
+	}
+	switch _, err := laze.Validate(work, x); {
+	case err == laze.ErrTooLarge:
+		return 0, err
+	case err != nil:
+		return 0, fmt.Errorf("it is not valid: %w", err)
+	}
+	c, err := laze.Copy(to, x)
+	return c.View.Offset, err
 }
 
 // Export returns the export of the interface name of the set's package, which its world exports,

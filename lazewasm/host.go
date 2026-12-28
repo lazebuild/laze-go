@@ -87,8 +87,15 @@ func (e *export) Call(ctx context.Context, work *laze.Work, member uint32, args 
 	if uint32(len(args)) != e.x.Params(member) {
 		return mismatch
 	}
+	returned := false
+	defer func() {
+		if h.work = nil; !returned {
+			h.broken = "a call of it panicked"
+		}
+	}()
 	err := h.call(ctx, e.x, work, member, args, out)
-	if e := h.ports.close(args); e != nil && h.broken == "" {
+	returned = true
+	if e := h.ports.close(args); e != nil && (h.broken == "" || e == errTooLarge) {
 		if e.(*laze.CallError).Code != "call_failed" {
 			return e
 		}
@@ -121,7 +128,7 @@ func (h *Host) call(ctx context.Context, x laze.Interface, work *laze.Work, memb
 			if err := t.CheckScalar(a.Bits); err != nil {
 				return err
 			}
-			params[n] = core(t, a.Bits)
+			params[n] = Core(t, a.Bits)
 			n++
 		case laze.ArgSink, laze.ArgValues, laze.ArgSource:
 			fd, err := h.ports.open(t, a)
@@ -160,6 +167,7 @@ func (h *Host) call(ctx context.Context, x laze.Interface, work *laze.Work, memb
 	h.work = work
 	r, err := h.guest.Func(ctx, x, member, params[:n])
 	h.work = nil
+	work.Memory = memory
 	if err != nil {
 		return h.broke(err)
 	}
@@ -169,7 +177,7 @@ func (h *Host) call(ctx context.Context, x laze.Interface, work *laze.Work, memb
 	case t.ArgKind() == laze.ArgScalar:
 		// A refused call's result is not read.
 		if h.ports.refused == nil {
-			if err := t.PutBits(out, core(t, r)); err != nil {
+			if err := t.PutBits(out, Core(t, r)); err != nil {
 				return h.broke(err)
 			}
 		}
@@ -225,10 +233,12 @@ func (h *Host) broke(err error) error {
 // result, or 0 for none. An error is a trap: the runtime unwinds the guest with it.
 //
 // It reads each argument in memory in the guest's memory, runs impl, and copies a result in memory
-// into a buffer of the guest. impl runs in the work of the call of the export that the guest is in, and if
-// that has no room, the call of the export fails too_large. Outside such a call, as in cabi_realloc or
-// _initialize, an import fails busy. After the call is refused, an import runs nothing: it gives 0, and
-// writes no pair.
+// into a buffer of the guest. Outside a call of an export, as in cabi_realloc or _initialize, an import
+// fails busy. After the call is refused, an import runs nothing: it gives 0, and writes no pair.
+//
+// impl runs in the work of the call of the export. If that has no room, the call fails too_large, and the
+// guest gets no pair, as from a refusal. An import without a result in memory has no such sign, so it traps,
+// which breaks the instance.
 func (h *Host) Serve(ctx context.Context, impl laze.Implementation, member uint32, params []uint64) (uint64, error) {
 	work := h.work
 	if work == nil {
@@ -245,7 +255,9 @@ func (h *Host) Serve(ctx context.Context, impl laze.Implementation, member uint3
 		return 0, nil
 	case errors.Is(err, laze.ErrTooLarge):
 		h.ports.refused = errTooLarge
-		return 0, nil
+		if t, ok := impl.Interface().MemberType(member); ok && t.ArgKind() != laze.ArgScalar {
+			return 0, nil
+		}
 	}
 	return r, err
 }
@@ -262,7 +274,7 @@ func (h *Host) serve(ctx context.Context, impl laze.Implementation, work *laze.W
 		var err error
 		switch t.ArgKind() {
 		case laze.ArgScalar:
-			args[j] = laze.Arg{Kind: laze.ArgScalar, Bits: core(t, params[i])}
+			args[j] = laze.Arg{Kind: laze.ArgScalar, Bits: Core(t, params[i])}
 			i++
 			continue
 		case laze.ArgSink, laze.ArgValues, laze.ArgSource:
@@ -282,7 +294,7 @@ func (h *Host) serve(ctx context.Context, impl laze.Implementation, work *laze.W
 		i, k = i+2, k+1
 	}
 	memory := work.Memory
-	defer work.Return(work.Lend(memory, work.Limits))
+	defer func() { work.Memory = memory }()
 	var out laze.View
 	t, ok := x.MemberType(member)
 	if ok {
@@ -305,7 +317,7 @@ func (h *Host) serve(ctx context.Context, impl laze.Implementation, work *laze.W
 	case !ok:
 		return 0, nil
 	case t.ArgKind() == laze.ArgScalar:
-		return core(t, t.Bits(out)), nil
+		return Core(t, t.Bits(out)), nil
 	}
 	b, err := LowerResult(t, out, work, &h.copied)
 	if err != nil {
@@ -329,23 +341,4 @@ func (h *Host) serve(ctx context.Context, impl laze.Implementation, work *laze.W
 	binary.LittleEndian.PutUint32(to, ptr)
 	binary.LittleEndian.PutUint32(to[4:], size)
 	return 0, nil
-}
-
-// core returns the core value of a scalar of type t whose bits, as laze.Arg.Bits holds them, are bits.
-// An i32 or an f32 is in the low 32 bits, and an integer narrower than that is extended to it (laze
-// spec/abi.md Signature). A Guest's core value may have anything in the bits above, which this clears.
-func core(t laze.Type, bits uint64) uint64 {
-	switch t.Kind() {
-	case "s8":
-		bits = uint64(int8(bits))
-	case "u8":
-		bits = uint64(uint8(bits))
-	case "s16":
-		bits = uint64(int16(bits))
-	case "u16":
-		bits = uint64(uint16(bits))
-	case "s64", "u64", "f64":
-		return bits
-	}
-	return uint64(uint32(bits))
 }

@@ -315,6 +315,7 @@ func TestEveryMemory(t *testing.T) {
 		entries = append(entries, fmt.Sprintf(`"k%03d":%d`, 100-i, i))
 	}
 	for _, body := range []string{
+		strings.Repeat("text ", 1800) + "{{ h.user(n).name }}{{ h.text('a') }}",
 		"{% let u = h.user(n) %}{{ u.name }}{{ u.name }}{{ u.name }}{{ strings.quote(u.name) }}{{ u.by.value() }}",
 		"{% let a = h.user(n) %}{% let b = h.user(n + 1u) %}{{ a.name }}{{ b.name + a.name }}{{ h.count([a, b, a]) }}{{ h.part() }}{{ h.text(b.name) }}",
 		"{% for i in [1u, 2u, 3u, 4u, 5u] %}{{ h.user(i).name }}<a href=\"{{ h.text('javascript:x') }}\">{% let p = h.part() %}{{ p }}{{ p }}</a>{% end %}",
@@ -634,9 +635,12 @@ func TestNoReports(t *testing.T) {
 	link, _ := lazetest.Must(lazeprogram.Instantiate(context.Background(), &laze.Work{Memory: make([]byte, 1<<20)}, set)).Export("ui")
 	_, set = loadSetIn(t, lazeschema.HTML, docs, top, `{% define main %}<p>{{ ui.ui.link('javascript:x') }}</p>{% end %}`)
 	e, _ := lazetest.Must(lazeprogram.Instantiate(context.Background(), &laze.Work{Memory: make([]byte, 1<<20)}, set, link)).Export("top")
-	var out strings.Builder
-	if err := render(e, &laze.Work{Memory: make([]byte, 1<<20)}, laze.Arg{Kind: laze.ArgSink, Sink: laze.MakeSink(&out)}, laze.Arg{Kind: laze.ArgValues}); err != nil || out.String() != `<p><a href="about:invalid#laze"></a></p>` {
-		t.Errorf("%q, %v", &out, err)
+	// Also through the Sink of code between.
+	for _, reports := range []laze.Values{nil, new(laze.Sink)} {
+		var out strings.Builder
+		if err := render(e, &laze.Work{Memory: make([]byte, 1<<20)}, laze.Arg{Kind: laze.ArgSink, Sink: laze.MakeSink(&out)}, laze.Arg{Kind: laze.ArgValues, Sink: laze.Sink{Values: reports}}); err != nil || out.String() != `<p><a href="about:invalid#laze"></a></p>` {
+			t.Errorf("%q, %v", &out, err)
+		}
 	}
 }
 
@@ -741,6 +745,84 @@ func TestValueErrors(t *testing.T) {
 		_, err := exportMain(t, `"h":{"$type":"interface","v":"bool"}`, "{{ h.v ? 1 : 2 }}", func(*laze.Work, uint32, []laze.Arg, laze.View) error { return want })
 		if !errors.Is(err, want) || err.Error() != "the value h.v: "+want.Error() {
 			t.Errorf("%v, want %v", err, want)
+		}
+	}
+}
+
+// A value that a set imports takes no more than the Work that Instantiate reads it in.
+func TestLargeValue(t *testing.T) {
+	size := 0
+	value := func() error {
+		_, err := exportMain(t, `"h":{"$type":"interface","v":"string"}`, "{{ h.v }}", func(_ *laze.Work, _ uint32, _ []laze.Arg, out laze.View) error {
+			return putText(out, strings.Repeat("a", size))
+		})
+		return err
+	}
+	for _, c := range []struct {
+		size int
+		want error
+	}{{500_000, nil}, {600_000, laze.ErrTooLarge}} {
+		if size = c.size; !errors.Is(value(), c.want) {
+			t.Errorf("a value of %d bytes: %v, want %v", size, value(), c.want)
+		}
+	}
+}
+
+// Host code that appends to its arguments changes nothing but its own.
+func TestHostCodeAppends(t *testing.T) {
+	decls := `"bytes":{"$type":"list","of":"u8"},"h":{"$type":"interface","s":{"$type":"func","params":{"s":"string"},"result":"string"},"b":{"$type":"func","params":{"b":"bytes"},"result":"u32"},"n":{"$type":"func","params":{"n":"u32","m":"u32"},"result":"u32"}}`
+	body := "{% let a = h.s('a constant') %}{% let b = h.s('another') %}{{ h.s(a) }}{{ h.s(b) }}{{ a }}{{ b }}{{ h.b([1u, 2u]) }}{{ h.n(1u, 2u) }} and text"
+	want := ""
+	for _, appends := range []bool{false, true} {
+		var second *lazeprogram.Export
+		e := lazetest.Must(exportMain(t, decls, body, func(work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
+			if appends {
+				_ = append(args[0].Bytes, "XXXXXXXXXXXXXXXXXXXXXXXX"...)
+				more := append(args, laze.Arg{Kind: laze.ArgSink, Sink: laze.MakeSink(&failing{0, io.EOF})})
+				last := &more[len(args)]
+				if err := laze.Call(context.Background(), second, work, 0, []laze.Arg{*last}, laze.View{}); !errors.Is(err, io.EOF) || last.Kind != laze.ArgSink {
+					t.Errorf("a call of other code: %v, and its argument is then %v", err, last.Kind)
+				}
+			}
+			switch member {
+			case 0:
+				return putText(out, string(args[0].Bytes))
+			case 1:
+				out.PutU32(0, uint32(len(args[0].Bytes)))
+			default:
+				out.PutU32(0, uint32(args[0].Bits+args[1].Bits))
+			}
+			return nil
+		}))
+		second = nested(t, "", "text")
+		for range 2 {
+			var out strings.Builder
+			if err := render(e, &laze.Work{Memory: make([]byte, 1<<20)}, laze.Arg{Kind: laze.ArgSink, Sink: laze.MakeSink(&out)}); err != nil {
+				t.Fatal(err)
+			}
+			if want == "" {
+				want = out.String()
+			}
+			if out.String() != want {
+				t.Errorf("appends %v: %q, want %q", appends, &out, want)
+			}
+		}
+	}
+}
+
+// An error shows only the start of a long argument or key.
+func TestLongTextInErrors(t *testing.T) {
+	decls := `"h":{"$type":"interface","s":{"$type":"func","result":"string"},"c":{"$type":"func","params":{"c":"char"},"result":"u32"}}`
+	start := "a" + strings.Repeat("é", 31) + "..."
+	for body, want := range map[string]string{
+		"{{ h.c(h.s()) }}":      `"` + start + `" is not a char`,
+		"{{ {'a': 1}[h.s()] }}": "no such key: " + start,
+	} {
+		err := renderMain(t, decls, body, func(_ *laze.Work, _ uint32, _ []laze.Arg, out laze.View) error {
+			return putText(out, "a"+strings.Repeat("é", 10_000))
+		}, &laze.Work{Memory: make([]byte, 1<<20)}, io.Discard)
+		if err == nil || !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("%s: %v, want %s", body, err, want)
 		}
 	}
 }
@@ -904,6 +986,89 @@ func TestSinksSpendTheRendersLimits(t *testing.T) {
 		if _, err := run(spent.Steps-1, 3); !errors.Is(err, laze.CostLimit) {
 			t.Errorf("%d sets with a step less: %v", len(bodies), err)
 		}
+	}
+}
+
+// The code that an operation runs may set Spent to 0 to measure its own. What it takes with Work.Arena is given
+// back at the end of each write to a sink and of each round of a loop.
+func TestCodeMeasuresItself(t *testing.T) {
+	other := nested(t, "", "{{ 'a' + 'b' }}")
+	measure := func(work *laze.Work) {
+		work.Spent = laze.Spent{}
+		if err := render(other, work, laze.Arg{Kind: laze.ArgSink, Sink: laze.MakeSink(io.Discard)}); err != nil || work.Spent.Steps == 0 {
+			t.Errorf("spent %+v, %v", work.Spent, err)
+		}
+		if _, err := work.Arena(8 << 10); err != nil {
+			t.Error(err)
+		}
+	}
+	e := lazetest.Must(exportMain(t, `"h":{"$type":"interface","f":{"$type":"func","params":{"out":{"$type":"sink","of":"u8"}}}}`, "a{{ h.f() }}b", func(work *laze.Work, _ uint32, args []laze.Arg, _ laze.View) error {
+		measure(work)
+		for range 100 {
+			if _, err := args[0].Sink.Write([]byte("x")); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	rules := lazetest.Must(lazeprogram.NewRules(hello.TypeUser))
+	user := lazetest.Must(hello.NewUser(new(laze.Arena))).VALUE()
+	work := laze.Work{Memory: make([]byte, 128<<10)}
+	var last laze.Spent
+	for i := range 3 {
+		before := work.Spent
+		sink := writerFunc(func(b []byte) (int, error) { measure(&work); return len(b), nil })
+		if err := render(e, &work, laze.Arg{Kind: laze.ArgSink, Sink: laze.MakeSink(sink)}); err != nil {
+			t.Fatal(err)
+		}
+		for _, err := range rules.Check(&work, user) {
+			if measure(&work); err != nil {
+				t.Fatal(err)
+			}
+		}
+		spent := laze.Spent{Steps: work.Spent.Steps - before.Steps, Bytes: work.Spent.Bytes - before.Bytes}
+		if i > 0 && spent != last {
+			t.Errorf("round %d spent %+v, and the one before %+v", i, spent, last)
+		}
+		last = spent
+	}
+}
+
+// The bytes limit of a check is of each rule, and what its loop builds counts for no rule. Spent has all of it.
+func TestLoopSpendsBytesOfItsOwn(t *testing.T) {
+	l := build(t, `{"$schema":"laze:schema","$package":"example:loop","r":{"$type":"record","s":{"$type":"string","$rules":[
+		{"id":"a","message":"a","expression":"this + 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' == ''"},{"id":"b","message":"b","expression":"this + 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' == ''"}]}}}`)
+	r, _ := l.Lookup("r")
+	rules := lazetest.Must(lazeprogram.NewRules(r))
+	v := decode(t, r, `{"s":"x"}`)
+	other := nested(t, "", "{{ 'cccccccccccccccccccc' + 'd' }}")
+	run := func(bytes uint64, renders int) (laze.Spent, int, error) {
+		work := laze.Work{Memory: make([]byte, 1<<20), Limits: laze.Limits{Steps: 1 << 20, Bytes: bytes, Output: 100, Depth: 64}}
+		violations := 0
+		for _, err := range rules.Check(&work, v) {
+			if err != nil {
+				return work.Spent, violations, err
+			}
+			violations++
+			for range renders {
+				if err := render(other, &work, laze.Arg{Kind: laze.ArgSink, Sink: laze.MakeSink(io.Discard)}); err != nil {
+					return work.Spent, violations, err
+				}
+			}
+		}
+		return work.Spent, violations, nil
+	}
+	alone, _, err := run(1<<20, 0)
+	if err != nil || alone.Bytes == 0 {
+		t.Fatal(alone, err)
+	}
+	one, _, _ := run(1<<20, 1)
+	three, _, _ := run(1<<20, 3)
+	if one.Bytes <= alone.Bytes || three.Bytes-alone.Bytes != 3*(one.Bytes-alone.Bytes) {
+		t.Errorf("spent %d bytes, %d with a render in each round, and %d with 3", alone.Bytes, one.Bytes, three.Bytes)
+	}
+	if _, n, err := run(alone.Bytes, 3); n != 2 || err != nil {
+		t.Errorf("%d violations in the bytes of one rule, %v", n, err)
 	}
 }
 

@@ -119,9 +119,6 @@ func (m *machine) measure(s slot) laze.Extent {
 // the free space, and of the arguments that it writes.
 type callArenas struct{ result, written *laze.Arena }
 
-// noReports takes the reports of a call that a render without a sink of reports makes.
-var noReports = laze.ValuesFunc(func(laze.View) error { return nil })
-
 // callFail stops the run at host call h from source position pos, with code and message.
 func (m *machine) callFail(code, message string) bool {
 	m.stop, m.code, m.msg = stopCall, code, message
@@ -149,6 +146,7 @@ func (m *machine) callHost(ctx context.Context, args []laze.Arg, callees []calle
 	}
 	// The result has half of the free space, or what a scalar takes. The rest holds the arguments written,
 	// then what the callee works in.
+	m.tighten()
 	start, end := max(16, 16*cells(m.top)), m.floor()
 	if start > end {
 		m.stop = stopArena
@@ -194,19 +192,16 @@ func (m *machine) callHost(ctx context.Context, args []laze.Arg, callees []calle
 	if renders {
 		args[n] = laze.Arg{Kind: laze.ArgSink, Sink: out}
 		if n++; uint32(n) < c.total {
-			reports := o.reports
-			if reports.Values == nil {
-				reports.Values = noReports
-			}
-			args[n] = laze.Arg{Kind: laze.ArgValues, Sink: reports}
+			args[n] = laze.Arg{Kind: laze.ArgValues, Sink: o.reports}
 			n++
 		}
 	}
 	// Call gives back what the callee takes of the work, and the call of this render gives back the work.
-	spent := m.work.Spent
-	m.work.Memory, m.work.Limits = m.buf[half+int(in.written.Len()):end:end], m.remaining()
+	before := m.work.Spent
+	m.work.Memory, m.work.Limits, m.work.Spent = m.buf[half+int(in.written.Len()):end:end], m.remaining(), laze.Spent{}
 	err := laze.Call(ctx, c.impl, m.work, c.member, args[:n], to)
-	spent = laze.Spent{Steps: m.work.Spent.Steps - spent.Steps, Bytes: m.work.Spent.Bytes - spent.Bytes}
+	spent := m.work.Spent
+	m.work.Spent = before
 	var refused error
 	if renders {
 		out = args[q.args].Sink
@@ -317,7 +312,7 @@ func (m *machine) arg(a *laze.Arg, c *callee, i int, s slot, written *laze.Arena
 		e := b.elem(d)
 		if s.kind() == kindListMem && uint32(s.b>>32) == e {
 			start := m.start(s)
-			a.Bytes = m.mems[s.mem()][start : start+s.a()]
+			a.Bytes = m.mems[s.mem()][start : start+s.a() : start+s.a()]
 			break
 		}
 		w := (*arena.Arena)(written)
@@ -334,7 +329,7 @@ func (m *machine) arg(a *laze.Arg, c *callee, i int, s slot, written *laze.Arena
 			}
 			w.Bytes()[at+j] = uint8(bits)
 		}
-		a.Bytes = w.Bytes()[at : at+s.a()]
+		a.Bytes = w.Bytes()[at : at+s.a() : at+s.a()]
 	default:
 		if a.Kind == laze.ArgList && (s.kind() == kindListMem || s.kind() == kindMapMem) && uint32(s.b>>32) == b.elem(d) {
 			a.List = laze.View{Arena: m.arenas[s.mem()], Offset: m.start(s)}.Elements(s.a())
@@ -444,7 +439,7 @@ func (m *machine) scalarBits(s slot, d uint32) (bits uint64, code, msg string) {
 		t := m.text(s, &buf)
 		r, size := utf8.DecodeRune(t)
 		if len(t) == 0 || size != len(t) {
-			return 0, "argument_range", htmlescape.Quote(t) + " is not a " + n.kind.String()
+			return 0, "argument_range", htmlescape.Quote(excerpt(t)) + " is not a " + n.kind.String()
 		}
 		return uint64(r), "", ""
 	case layout.NodeKindEnum:
@@ -455,12 +450,25 @@ func (m *machine) scalarBits(s slot, d uint32) (bits uint64, code, msg string) {
 				return uint64(i), "", ""
 			}
 		}
-		return 0, "argument_range", htmlescape.Quote(t) + " is not a " + n.kind.String()
+		return 0, "argument_range", htmlescape.Quote(excerpt(t)) + " is not a " + n.kind.String()
 	case layout.NodeKindFlags:
 		return le(m.mems[s.mem()], uint32(s.b), n.size), "", ""
 	}
 	// An s64, u64 or f64, whose bits are the slot's.
 	return s.b, "", ""
+}
+
+// excerpt returns t for an error, or its start if it is long, since its sender chose its length.
+func excerpt(t []byte) []byte {
+	end := 64
+	if len(t) <= end {
+		return t
+	}
+	// A rune is at most 4 bytes.
+	for end > 61 && !utf8.RuneStart(t[end]) {
+		end--
+	}
+	return append(t[:end:end], "..."...)
 }
 
 // isScalar reports whether a value of kind k is its bits, with no memory of its own.

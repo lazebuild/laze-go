@@ -71,6 +71,25 @@ func Params(t laze.Type) []ValType {
 // pointer and a length, for a result in memory.
 func Result(t laze.Type) ValType { return Params(t)[0] }
 
+// Core returns the core value of a scalar of type t whose bits, as laze.Arg.Bits holds them, are bits.
+// An i32 or an f32 is in the low 32 bits, and an integer narrower than that is extended to it (laze
+// spec/abi.md Signature). A Guest's core value may have anything in the bits above, which this clears.
+func Core(t laze.Type, bits uint64) uint64 {
+	switch t.Kind() {
+	case "s8":
+		bits = uint64(int8(bits))
+	case "u8":
+		bits = uint64(uint8(bits))
+	case "s16":
+		bits = uint64(int16(bits))
+	case "u16":
+		bits = uint64(uint16(bits))
+	case "s64", "u64", "f64":
+		return bits
+	}
+	return uint64(uint32(bits))
+}
+
 // ModuleName returns the wasm module name of the imports of x: its package name, "/", its name in
 // kebab-case, and "@" and the version of a versioned package, such as example:shop/catalog@1.4.0.
 func ModuleName(x laze.Interface) string {
