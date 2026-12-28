@@ -1,7 +1,12 @@
 package jsonnum
 
 import (
+	"bytes"
 	"math"
+	"math/big"
+	"math/rand/v2"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -30,5 +35,59 @@ func TestParseFloat(t *testing.T) {
 		if got := ParseFloat([]byte(c.text), 64); got != c.want {
 			t.Errorf("%.20s... of %d bytes: %v, want %v", c.text, len(c.text), got, c.want)
 		}
+	}
+}
+
+// Long numbers near halfway between two floats read as strconv reads them, without an allocation.
+func TestParseLongFloat(t *testing.T) {
+	r := rand.New(rand.NewPCG(1, 2))
+	var texts [][]byte
+	for i := range 4000 {
+		// A float64 is halfway between two float32s if it is odd at the bit past them, and the float32s end
+		// where it does.
+		x := math.Float64frombits(r.Uint64() &^ (1 << 63))
+		if i%2 == 0 {
+			x = float64(math.Float32frombits(r.Uint32()&^(1<<31))) * (1 + 0x1p-24)
+		}
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			continue
+		}
+		// The digits of x end past 800 with 0s. The next is a little past x, and the last a little before it.
+		digits := strconv.AppendFloat(nil, x, 'e', 900, 64)
+		k := bytes.IndexByte(digits, 'e')
+		past := slices.Concat(digits[:k], []byte("1"), digits[k:])
+		texts = append(texts, digits, past, slices.Concat([]byte("-"), digits[:30], digits[k:]))
+		// Halfway between two float64s has the digits of both added and halved.
+		if y := math.Nextafter(x, math.Inf(1)); !math.IsInf(y, 0) {
+			sum := new(big.Float).SetPrec(2000).SetFloat64(x)
+			half := sum.Mul(sum.Add(sum, new(big.Float).SetFloat64(y)), big.NewFloat(0.5)).Append(nil, 'e', 800)
+			k := bytes.IndexByte(half, 'e')
+			texts = append(texts, half, slices.Concat(half[:k], []byte("0001"), half[k:]), slices.Concat(half[:790], half[k:]))
+		}
+	}
+	for _, bits := range []int{32, 64} {
+		for _, text := range texts {
+			want, _ := strconv.ParseFloat(string(text), bits)
+			if got := ParseFloat(text, bits); got != want {
+				t.Fatalf("%d bits of %s: %v, want %v", bits, text, got, want)
+			}
+		}
+	}
+	if n := testing.AllocsPerRun(1, func() {
+		for _, text := range texts {
+			ParseFloat(text, 64)
+		}
+	}); n != 0 {
+		t.Errorf("%v allocations", n)
+	}
+}
+
+func BenchmarkParseFloat(b *testing.B) {
+	for _, text := range []string{"3.141592653589793", "3.14159265358979323846264338327950288419716939937510582097494459", "2.47032822920623272088284396434110686182e-324"} {
+		b.Run(strconv.Itoa(len(text)), func(b *testing.B) {
+			for b.Loop() {
+				ParseFloat([]byte(text), 64)
+			}
+		})
 	}
 }

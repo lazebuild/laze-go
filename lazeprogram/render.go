@@ -16,6 +16,9 @@ import (
 // Chunk is the most bytes of one write of a render to its sink of output.
 const Chunk = 16 << 10
 
+// maxOut is the most room of the output stack that is kept for later writes.
+const maxOut = 2 * Chunk
+
 // render is where a render writes, and what it has written.
 type render struct {
 	sink    laze.Sink
@@ -53,10 +56,9 @@ func (m *machine) flush(o *render, all bool) bool {
 	if used < Chunk && (!all || used == 0) {
 		return true
 	}
-	// The sink runs in the free space.
-	m.lend(0)
 	out := m.region(regOut)
 	at := 0
+	l := m.lend(m.unused())
 	for used-at >= Chunk || all && at < used {
 		end := min(at+Chunk, used)
 		if _, err := o.sink.Write(out[at:end:end]); err != nil {
@@ -66,8 +68,18 @@ func (m *machine) flush(o *render, all bool) bool {
 		at = end
 	}
 	copy(out, out[at:used])
-	m.setUsed(regOut, used-at)
-	return true
+	m.setOut(used - at)
+	return m.take(l)
+}
+
+// setOut sets the bytes of the output stack. It gives back the room that a long write took past maxOut.
+func (m *machine) setOut(n int) {
+	m.setUsed(regOut, n)
+	if g := m.regs[regOut]; g.cap > cells(maxOut) && g.cap > cells(n) {
+		caps := m.caps()
+		caps[regOut] = max(cells(maxOut), cells(n))
+		m.place(caps)
+	}
 }
 
 // These are what put writes beside the escapers: JSON text through the script escapes, and a
@@ -194,9 +206,12 @@ func (m *machine) emit(o *render, esc program.Escaper, v slot, pc int) bool {
 	}
 	if filtered && o.reports.Values != nil {
 		k, _ := slices.BinarySearchFunc(o.holes, uint64(m.fn)<<32|uint64(pc), func(h hole, at uint64) int { return cmp.Compare(h.at, at) })
-		m.lend(0)
+		l := m.lend(m.unused())
 		if err := o.reports.Put(o.holes[k].report); err != nil {
 			m.stop, m.err = stopRefused, err
+			return false
+		}
+		if !m.take(l) {
 			return false
 		}
 	}
@@ -358,11 +373,12 @@ func (m *machine) jsonValue(o *render, s slot) bool {
 // entries list's keys in the free space.
 func (m *machine) jsonObject(o *render, s slot) bool {
 	ty := m.r.b.typeOf(s.a())
-	k := s.mem()
-	v := laze.View{Arena: m.arenas[k], Offset: uint32(s.b)}
-	// Map keys sort in the free space, and a map that does not fit stops the render.
+	v := laze.View{Arena: m.arenas[s.mem()], Offset: uint32(s.b)}
+	size := m.measure(s).Size
+	// An entry is 2 bytes or more, and sorts in 4.
+	m.pack(lazejson.EncoderSize + 2*size)
 	var enc lazejson.Encoder
-	n, code := enc.Len(m.buf[m.top:m.floor()], ty, v)
+	n, sorts, code := enc.Len(m.unused(), ty, v)
 	switch code {
 	case "":
 	case "too_large":
@@ -372,12 +388,15 @@ func (m *machine) jsonObject(o *render, s slot) bool {
 		m.stop, m.msg = stopRender, "can't write JSON: "+code
 		return false
 	}
-	if !m.payBytes(m.measure(s).Size) || !m.payOut(o, n) || !m.fail(m.room(regOut, int(n), 0)) {
+	if !m.payBytes(size) || !m.payOut(o, n) || !m.fail(m.room(regOut, int(n), sorts)) {
 		return false
 	}
 	r := m.region(regOut)
 	used := m.regs[regOut].used
-	out, _ := enc.Append(r[used:used:len(r)], m.buf[m.top:m.floor()], ty, v)
+	out, code := enc.Append(r[used:used:len(r)], m.unused(), ty, v)
+	if code != "" {
+		panic("lazeprogram: JSON that was measured fails: " + code)
+	}
 	m.setUsed(regOut, used+len(out))
 	return m.cut(o)
 }

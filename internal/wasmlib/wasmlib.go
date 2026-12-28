@@ -92,7 +92,7 @@ func (g *guest) trap(err *error) {
 
 func (g *guest) Xfd_write(fd, iovs, n, written int32) int32 {
 	if fd != 2 {
-		return port(g.host.Ports.Write(g.Memory(), uint32(fd), uint32(iovs), uint32(n), uint32(written)))
+		return port(g.host.FdWrite(g.Memory(), uint32(fd), uint32(iovs), uint32(n), uint32(written)))
 	}
 	total, mem := uint32(0), g.Memory()
 	for k := range uint32(n) {
@@ -107,7 +107,7 @@ func (g *guest) Xfd_write(fd, iovs, n, written int32) int32 {
 }
 
 func (g *guest) Xfd_read(fd, iovs, n, read int32) int32 {
-	return port(g.host.Ports.Read(g.Memory(), uint32(fd), uint32(iovs), uint32(n), uint32(read)))
+	return port(g.host.FdRead(g.Memory(), uint32(fd), uint32(iovs), uint32(n), uint32(read)))
 }
 
 // port returns errno, or traps with err.

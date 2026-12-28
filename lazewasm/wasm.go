@@ -117,9 +117,9 @@ func failed(message string) error { return &laze.CallError{Code: "call_failed", 
 
 var errTooLarge = &laze.CallError{Code: "too_large", Err: laze.ErrTooLarge}
 
-// Region returns the n bytes at ptr of a memory mem. It fails call_failed if they are not all in
+// regionAt returns the n bytes at ptr of a memory mem. It fails call_failed if they are not all in
 // it, or are MaxLen or more. Their end may pass 2^32.
-func Region(mem []byte, ptr, n uint32) ([]byte, error) {
+func regionAt(mem []byte, ptr, n uint32) ([]byte, error) {
 	if n >= MaxLen {
 		return nil, failed("a region of " + strconv.FormatUint(uint64(n), 10) + " bytes, 2^28 or more")
 	}
@@ -130,7 +130,8 @@ func Region(mem []byte, ptr, n uint32) ([]byte, error) {
 }
 
 // Pair returns the bytes of a result in memory, whose pair, a pointer and a length, is at addr of a
-// memory mem. It fails as Region does, for the pair and for the bytes.
+// memory mem. It fails call_failed if the pair or the bytes are not all in it, or
+// the bytes are MaxLen or more.
 func Pair(mem []byte, addr uint32) ([]byte, error) {
 	_, b, err := pair(mem, addr)
 	return b, err
@@ -143,7 +144,7 @@ func pair(mem []byte, addr uint32) (held, []byte, error) {
 	}
 	p := mem[addr:][:8]
 	r := held{binary.LittleEndian.Uint32(p), binary.LittleEndian.Uint32(p[4:])}
-	b, err := Region(mem, r.ptr, r.n)
+	b, err := regionAt(mem, r.ptr, r.n)
 	return r, b, err
 }
 

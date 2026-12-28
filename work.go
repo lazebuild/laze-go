@@ -18,11 +18,15 @@ import (
 // Do not copy a Work.
 type Work struct {
 	// Memory is the memory of the operations. What it holds has no meaning between them. An operation
-	// that needs more fails with ErrTooLarge, which says nothing about its values. Code that an
-	// operation runs, such as a func, a sink or the body of a loop, may use what Memory is then.
+	// that needs more fails with ErrTooLarge, which says nothing about its values. A check needs about
+	// 8 KiB, a render somewhat more than the text it builds, and a validation a quarter of the bytes that
+	// its value spans.
+	//
+	// Code that an operation runs, such as a func, a sink or the body of a loop, may use what Memory is
+	// then, and pass the Work on.
 	Memory []byte
-	// Limits are the limits of each check and each render. The zero Limits are UntrustedLimits of the
-	// size of its values.
+	// Limits are the limits of each check and each render, with all that it runs. The zero Limits are
+	// UntrustedLimits of the size of its values.
 	Limits Limits
 	// Spent adds up what checks and renders spent, also those that failed.
 	Spent Spent
@@ -45,10 +49,12 @@ const (
 )
 
 // Arena takes size bytes of w.Memory, and returns an empty arena over them that does not grow. It is for
-// the values that a func needs while it runs, such as the result of a func that it calls. It is given back
-// when the call that w was passed to returns. Code that no call runs declares an Arena of its own.
+// the values that code needs while it runs, such as the result of a func that it calls:
 //
-// It fails with ErrTooLarge if Memory has fewer bytes, or if the calls in progress hold 64 arenas.
+//	found, err := work.Arena(4 << 10)
+//
+// It is given back when the func, the sink or the loop's body that took it returns. It fails with
+// ErrTooLarge if Memory has fewer bytes, or if the calls in progress hold 64 arenas.
 func (w *Work) Arena(size uint32) (*Arena, error) {
 	if uint64(size) > uint64(len(w.Memory)) || w.narenas == maxArenas {
 		return nil, ErrTooLarge
@@ -60,19 +66,44 @@ func (w *Work) Arena(size uint32) (*Arena, error) {
 	return a, nil
 }
 
+// Loan is what an operation takes back of its Work, after code that it ran in it.
+type Loan struct {
+	memory  []byte
+	limits  Limits
+	spent   Spent
+	narenas uint32
+}
+
+// Lend gives w to code that an operation runs, with memory as its Memory and limits as its Limits, until
+// Return. Only code that writes such an operation needs it. Call does it for a func.
+func (w *Work) Lend(memory []byte, limits Limits) Loan {
+	l := Loan{w.Memory, w.Limits, w.Spent, w.narenas}
+	w.Memory, w.Limits = memory[:len(memory):len(memory)], limits
+	return l
+}
+
+// Return ends the loan l. w has the Memory and the Limits it had, without the arenas that the code took.
+// It returns what the code spent.
+func (w *Work) Return(l Loan) Spent {
+	clear(w.arenas[l.narenas:w.narenas])
+	w.Memory, w.Limits, w.narenas = l.memory, l.limits, l.narenas
+	return Spent{Steps: w.Spent.Steps - l.spent.Steps, Bytes: w.Spent.Bytes - l.spent.Bytes}
+}
+
 // Call calls member of impl, as impl.Call does. Every call goes through it: it keeps args in work, where
 // they last until the call returns, and then gives back what the call took of work. The Sink of an
 // argument is afterwards as the call left it.
 //
 // It fails with ErrTooLarge if the calls in progress in work have more than 64 arguments.
 func Call(ctx context.Context, impl Implementation, work *Work, member uint32, args []Arg, out View) error {
-	at, arenas, memory := work.nargs, work.narenas, work.Memory
+	at := work.nargs
 	if len(args) > maxArgs-int(at) {
 		return ErrTooLarge
 	}
 	held := work.args[at:][:len(args)]
 	copy(held, args)
 	work.nargs += uint32(len(args))
+	l := work.Lend(work.Memory, work.Limits)
 	defer func() {
 		for i := range held {
 			if k := held[i].Kind; k == ArgSink || k == ArgValues {
@@ -80,8 +111,8 @@ func Call(ctx context.Context, impl Implementation, work *Work, member uint32, a
 			}
 		}
 		clear(held)
-		clear(work.arenas[arenas:work.narenas])
-		work.nargs, work.narenas, work.Memory = at, arenas, memory
+		work.nargs = at
+		work.Return(l)
 	}()
 	return impl.Call(ctx, work, member, held, out)
 }

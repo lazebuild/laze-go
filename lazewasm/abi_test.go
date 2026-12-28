@@ -371,3 +371,102 @@ func TestSharedArguments(t *testing.T) {
 		}
 	}
 }
+
+// importing is a guest whose export runs run, and whose cabi_realloc runs realloc if it is set.
+type importing struct {
+	guest
+	run, realloc func() (uint64, error)
+}
+
+func (g *importing) Func(context.Context, laze.Interface, uint32, []uint64) (uint64, error) {
+	return g.run()
+}
+
+func (g *importing) Realloc(ctx context.Context, ptr, old, align, size uint32) (uint32, error) {
+	if g.realloc != nil {
+		if _, err := g.realloc(); err != nil {
+			return 0, err
+		}
+	}
+	return g.guest.Realloc(ctx, ptr, old, align, size)
+}
+
+// host is host code of the interface i, of which each member runs f.
+type host struct {
+	x laze.Interface
+	f func(work *laze.Work, args []laze.Arg, out laze.View) error
+}
+
+func (h host) Interface() laze.Interface { return h.x }
+
+func (h host) Height() uint32 { return 0 }
+
+func (h host) Call(_ context.Context, work *laze.Work, _ uint32, args []laze.Arg, out laze.View) error {
+	return h.f(work, args, out)
+}
+
+// The imports of a guest run in the work of the call of its export. One that has no room there fails the
+// call, and leaves the instance to later calls. One outside a call fails busy.
+func TestImports(t *testing.T) {
+	x, _ := link(t, `{"$schema":"laze:schema","$package":"example:case","i":{"$type":"interface","name":{"$type":"func","params":{"n":"u32"},"result":"string"}}}`).Interface("i")
+	f, _ := link(t, `{"$schema":"laze:schema","$package":"example:case","e":{"$type":"interface","run":{"$type":"func","params":{"s":"string"}}}}`).Interface("e")
+	ctx := context.Background()
+	g := new(importing)
+	h := lazewasm.NewHost(g)
+	name := host{x, func(_ *laze.Work, args []laze.Arg, out laze.View) error {
+		s, err := out.Arena.NewString(strings.Repeat("n", int(args[0].Bits)))
+		if err != nil {
+			return err
+		}
+		out.PutU32(0, s.Offset())
+		out.PutU32(4, s.Len())
+		return nil
+	}}
+	size := uint64(0)
+	serve := func() (uint64, error) { return h.Serve(ctx, name, 0, []uint64{size, 0}) }
+	g.run, g.mem = serve, make([]byte, 8)
+	call := func() error {
+		return laze.Call(ctx, h.Export(f), &laze.Work{Memory: make([]byte, 1<<10)}, 0, []laze.Arg{{Kind: laze.ArgText, Bytes: []byte("a")}}, laze.View{})
+	}
+	for _, c := range []struct {
+		size uint64
+		want bool
+	}{{100, true}, {2000, false}, {100, true}} {
+		size = c.size
+		if err := call(); (err == nil) != c.want || err != nil && (!errors.Is(err, laze.ErrTooLarge) || err.Error() != "too_large") {
+			t.Errorf("a name of %d bytes: %v", size, err)
+		}
+	}
+	if _, err := serve(); err == nil || err.Error() != "busy" {
+		t.Errorf("an import outside a call: %v", err)
+	}
+	g.realloc = serve
+	if err := call(); err == nil || err.Error() != "call_failed: busy" {
+		t.Errorf("an import of cabi_realloc: %v", err)
+	}
+}
+
+// A guest that passes a sink of values to an import that writes values of another type breaks the call, and
+// the caller's sink gets none that is not of its type.
+func TestSinkOfAnotherType(t *testing.T) {
+	l := link(t, `{"$schema":"laze:schema","$package":"example:case","name":{"$type":"record","s":"string"},"point":{"$type":"record","x":"u32","y":"u32"},
+		"e":{"$type":"interface","names":{"$type":"func","params":{"to":{"$type":"sink","of":"name"}}}},"i":{"$type":"interface","points":{"$type":"func","params":{"to":{"$type":"sink","of":"point"}}}}}`)
+	e, _ := l.Interface("e")
+	i, _ := l.Interface("i")
+	point, _ := l.Lookup("point")
+	ctx := context.Background()
+	g := new(importing)
+	h := lazewasm.NewHost(g)
+	points := host{i, func(work *laze.Work, args []laze.Arg, _ laze.View) error {
+		v := lazetest.Must(point.New(lazetest.Must(work.Arena(100))))
+		v.PutU32(0, 1<<30)
+		v.PutU32(4, 100)
+		return args[0].Sink.Put(v)
+	}}
+	g.run = func() (uint64, error) { return h.Serve(ctx, points, 0, []uint64{lazewasm.FirstPort}) }
+	put := laze.Sink{Values: laze.ValuesFunc(func(laze.View) error { t.Error("the sink got a point"); return nil })}
+	err := laze.Call(ctx, h.Export(e), &laze.Work{Memory: make([]byte, 1<<10)}, 0, []laze.Arg{{Kind: laze.ArgValues, Sink: put}}, laze.View{})
+	if err == nil || err.Error() != "call_failed: an fd of values of another type: out_of_bounds at offset 1073741824" {
+		t.Error(err)
+	}
+}

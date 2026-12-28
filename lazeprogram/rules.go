@@ -105,8 +105,8 @@ func (e *CheckError) Unwrap() error { return e.Limit }
 // always the last item, after the violations found before it. Each violation costs a step per byte of
 // its path, whether or not the loop reads it.
 //
-// The loop may use work, whose Memory is what the check leaves of it. It panics if v is not of the rules'
-// type.
+// The loop may use work, whose Memory is then what the check leaves of it. What the loop spends there counts
+// as the check's. Check panics if v is not of the rules' type.
 func (r *Rules) Check(work *laze.Work, v laze.Value) iter.Seq2[Violation, error] {
 	return func(yield func(Violation, error) bool) {
 		if v.Type.Linked.Hash != r.b.linked[0].Hash || r.b.base[0]+v.Type.Index != r.id {
@@ -121,11 +121,11 @@ func (r *Rules) Check(work *laze.Work, v laze.Value) iter.Seq2[Violation, error]
 		if limits == (laze.Limits{}) {
 			limits = laze.UntrustedLimits(n)
 		}
-		memory := work.Memory
 		var m machine
+		l := work.Lend(work.Memory, limits)
 		defer func() {
+			work.Return(l)
 			m.spend(work)
-			work.Memory = memory
 		}()
 		m.r = run{b: r.b}
 		m.arenas[0], m.mems[0] = v.View.Arena, v.View.Arena.Bytes()
@@ -166,9 +166,12 @@ func (r *Rules) run(m *machine, off uint32, yield func(Violation, error) bool) b
 		}
 		q := &m.paused
 		x := &m.r.p.rules[q.rule]
-		m.lend(0)
+		l := m.lend(m.unused())
 		if !yield(Violation{x.id, x.message, q.failed, r.b, m.trail(), m.mems[0]}, nil) {
 			m.stop = stopRefused
+			return false
+		}
+		if !m.take(l) {
 			return false
 		}
 		sp, pc = q.sp, q.pc

@@ -9,12 +9,13 @@ import (
 // A run's memory is what the caller's laze.Work has of Memory, as 16-byte cells counted from its start. It
 // never grows, and nothing a run keeps in proportion to its program or its values is anywhere else.
 //
-// Built values fill it from the start: list and map blocks, each at a cell, and the bytes of
-// strings. They never move. The regions fill it from the end, each packed against the next: the
-// slot stack, the output stack, the scratch of the program running, the records of the walks, and the
-// results of calls. Each is addressed from its own start, so it moves in one copy. Between the built
-// values and the first region is free space, which built values grow into, which an operation uses as
-// scratch until the next region grows, and which a call that the run makes works in.
+// Built values fill it from the start: list and map blocks, each at a cell, the bytes of strings, and the
+// results of calls that are in memory. They never move, so a slot and a slice of one stay good. The
+// regions fill memory from the end, each packed against the next: the slot stack, the output stack, the
+// scratch of the program running, and the records of the walks. Each is addressed from its own start, so
+// it moves in one copy. Between the built values and the first region is free space, which built values
+// grow into, which an operation uses as scratch until the next region grows, and which the code that the
+// run calls works in.
 //
 // When the free space or a region is too small, each region is packed to the bytes it holds, and one that
 // must grow takes half of what is left. Past that the run stops with stopArena. So whether a run fits
@@ -28,7 +29,6 @@ const (
 	regCalls         // the define calls a render has open, innermost last
 	regChecks        // the checks and the rule a check has open, innermost last
 	regFrames        // the frames of an equality walk, an argument's walk or a JSON hole's
-	regKept          // the arena of the results of calls that are in memory
 	regions
 )
 
@@ -71,7 +71,8 @@ type memory struct {
 
 	arenas [spaceMems]*laze.Arena // the arena of each memory
 	mems   [spaceMems][]byte      // the bytes of each memory's arena
-	// kept is the memory whose arena is regKept, or 0 if the run makes no calls.
+	// kept is the memory that the results of calls are in, which is all the built values. It is 0 if the
+	// run makes no calls.
 	kept uint8
 }
 
@@ -79,7 +80,8 @@ type memory struct {
 // memory out once. It reports false if the work can't hold what the regions need.
 func (m *memory) open(work *laze.Work, p *plan) bool {
 	// An offset in memory fits a uint32.
-	b := work.Memory[:min(uint64(len(work.Memory)), math.MaxUint32)&^15]
+	n := min(uint64(len(work.Memory)), math.MaxUint32) &^ 15
+	b := work.Memory[:n:n]
 	m.work, m.buf = work, b
 	end := len(b) / 16
 	caps := &p.want
@@ -134,13 +136,14 @@ func (m *memory) fit(want, need [regions]int, free int) bool {
 	return false
 }
 
-// lend makes the free space past the held bytes above the built values the memory of the work, for the code
-// that the run calls while it waits. It packs the regions if that is less than a quarter of memory.
-func (m *memory) lend(held int) {
-	if 4*(m.floor()-m.top-held) < len(m.buf) {
+// unused returns the free space.
+func (m *memory) unused() []byte { return m.buf[m.top:m.floor()] }
+
+// pack packs the regions if fewer than n bytes are free.
+func (m *memory) pack(n uint64) {
+	if uint64(len(m.unused())) < n {
 		m.place(m.packed())
 	}
-	m.work.Memory = m.buf[m.top+held : m.floor()]
 }
 
 // place moves the regions to take caps cells each, packed against the end of memory, keeping
@@ -174,17 +177,13 @@ func (m *memory) place(caps [regions]int) {
 		m.regs[r].at, m.regs[r].cap = to[r], caps[r]
 	}
 	m.stack = m.region(regStack)
-	if m.kept != 0 {
-		m.keep()
-	}
 }
 
-// keep makes the arena of the results kept that of regKept, where it is now.
-func (m *memory) keep() {
-	if g := m.regs[regKept]; g.cap > 0 {
-		*m.arenas[m.kept] = laze.MakeArena(m.region(regKept)[:g.used], uint32(16*g.cap))
-	}
-	m.mems[m.kept] = m.arenas[m.kept].Bytes()
+// keep makes the first n bytes the built values, which end with the result of a call.
+func (m *memory) keep(n uint32) {
+	m.top = int(n)
+	*m.arenas[m.kept] = laze.MakeArena(m.buf[:n:n], n)
+	m.mems[m.kept] = m.buf[:n]
 }
 
 // free makes n bytes free above the built values, keeping what the free space holds.

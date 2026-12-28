@@ -169,7 +169,7 @@ func runCase(t *testing.T, l *laze.Linked, c *programCase) string {
 	if !reflect.DeepEqual(got, want) {
 		return fmt.Sprintf("got %+v, want %+v", got, want)
 	}
-	// A check that finds nothing allocates nothing once the Work has grown. Averaging
+	// A check that finds nothing allocates nothing. Averaging
 	// over 10 runs hides only an allocation of another goroutine of the process.
 	if len(got.Violations) == 0 && got.Limit == "" {
 		if n := testing.AllocsPerRun(10, func() {

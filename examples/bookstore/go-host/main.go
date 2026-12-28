@@ -55,14 +55,15 @@ func main() {
 		log.Fatal(err)
 	}
 
-	// All the memory that a request can take, also a hostile one.
+	// A request takes at most 1 MiB for its value, 1 MiB for its result and 1 MiB for the work on them, also
+	// a hostile one.
 	work := laze.Work{Memory: make([]byte, 1<<20)}
-	var out laze.Arena
+	a, out := laze.MakeArena(nil, 1<<20), laze.MakeArena(nil, 1<<20)
 	var c lazejson.Codec
 	var text []byte
 	in := bufio.NewScanner(os.Stdin)
 	for in.Scan() {
-		var a laze.Arena
+		a.Reset()
 		v, err := c.Unmarshal(bookstore.TypeGetBookRequest, in.Bytes(), &a)
 		if err != nil {
 			log.Fatalf("%s: %v", in.Bytes(), err)

@@ -84,7 +84,7 @@ func main() {
 func greet(rules *lazeprogram.Rules, request []byte) ([]byte, error) {
 	// A server keeps these for each goroutine, and resets arena for each request.
 	var arena laze.Arena                            // the request and its reply
-	work := laze.Work{Memory: make([]byte, 64<<10)} // all that the check and the codec work in
+	work := laze.Work{Memory: make([]byte, 64<<10)} // all that checking and writing it take
 	var codec lazejson.Codec
 
 	// Decode the JSON into the arena.
@@ -231,8 +231,8 @@ err = site.Home(ctx, &work, reply, out) // <h1>Hello, Ada</h1>
 ```
 
 A set of HTML templates escapes each value for its place in the page. A value that is not safe there, such as
-a `javascript:` link, is replaced, and `reports` gets a report of it. A render that takes too many steps or too
-much memory stops at a limit, which `work.Limits` sets. [`examples/pages`](examples/pages) is the
+a `javascript:` link, is replaced, and `reports` gets a report of it. A render that takes too many steps stops at a
+limit, which `work.Limits` sets, and one that needs more than `work.Memory` fails with `laze.ErrTooLarge`. [`examples/pages`](examples/pages) is the
 whole program.
 
 ## Wasm guests

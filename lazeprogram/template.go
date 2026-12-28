@@ -285,7 +285,7 @@ func (e *Export) Height() uint32 { return e.in.height }
 // finds the error of a sink that failed, and laze.ErrTooLarge if work can't hold what the render needs.
 //
 // The calls that a render makes run in ctx and in work, with the limits and the memory that the render has
-// left. What they spend there counts as the render's. A render allocates nothing but an error. It panics
+// left, and so do its sinks. What they spend there counts as the render's. A render allocates nothing but an error. It panics
 // if work.Limits gives a depth of more than MaxDepth.
 func (e *Export) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, _ laze.View) error {
 	var m machine
@@ -339,10 +339,15 @@ func (e *Export) run(ctx context.Context, m *machine, work *laze.Work, member ui
 		}
 	}
 	m.render = render{sink: args[values].Sink, holes: s.holes}
-	defer func() { args[values].Sink = m.render.sink }()
 	if n > values+1 {
 		m.render.reports = args[values+1].Sink
 	}
+	defer func() {
+		args[values].Sink = m.render.sink
+		if n > values+1 {
+			args[values+1].Sink = m.render.reports
+		}
+	}()
 	params := args[:values]
 	m.r = run{b: s.b, p: &s.bound, values: in.slots}
 	m.arenas[0], m.mems[0] = &in.values, in.values.Bytes()
@@ -406,7 +411,7 @@ func (e *Export) run(ctx context.Context, m *machine, work *laze.Work, member ui
 	if limits.Depth > MaxDepth {
 		panic("lazeprogram: a depth limit of more than " + strconv.Itoa(MaxDepth))
 	}
-	plan := runPlan(s.bound.sizes, len(params), [regions]int{}, [regions]int{regOut: 2 * Chunk})
+	plan := runPlan(s.bound.sizes, len(params), [regions]int{}, [regions]int{regOut: min(maxOut, len(work.Memory)/8)})
 	if !m.ready(work, &plan, limits) {
 		return laze.ErrTooLarge
 	}
@@ -464,13 +469,13 @@ func (e *Export) run(ctx context.Context, m *machine, work *laze.Work, member ui
 		return &RenderError{Message: "define calls nest more than 0 deep"}
 	}
 	m.render.output, m.render.depth = uint64(limits.Output), limits.Depth
-	// The results in memory are the last memory of the run, which only grows. A set that calls
-	// nothing has none.
+	// The built values are the last memory of the run, for the results of its calls in memory. A set that
+	// calls nothing has none.
 	var calls callArenas
 	if len(in.callees) > 0 {
 		var err error
-		m.lend(0)
-		for _, a := range [...]**laze.Arena{&calls.written, &calls.result, &m.arenas[used+1]} {
+		for _, a := range [...]**laze.Arena{&calls.result, &calls.written, &m.arenas[used+1]} {
+			// The work keeps the arenas, and callHost and keep say what each is over.
 			if *a, err = work.Arena(0); err != nil {
 				return err
 			}

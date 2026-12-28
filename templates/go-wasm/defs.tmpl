@@ -8,6 +8,6 @@
     : params.importPath + "/" + gpkg(m.package) }}{% end %}
 {# An import's alias as a Go name: "_" after a keyword, a predeclared name, or a name the file uses otherwise. #}
 {% define galias(a: string) %}{{ iskeyword(a) != ""
-    || a in ["laze", "lazeguest", "math", "pair", "r", "raw"]
+    || a in ["laze", "lazeguest", "math", "memory", "pair", "r", "raw"]
     ? a + "_"
     : a }}{% end %}

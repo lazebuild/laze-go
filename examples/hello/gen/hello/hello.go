@@ -86,7 +86,7 @@ func (x greeterHost) Call(ctx context.Context, work *laze.Work, member uint32, a
 	if member >= 1 {
 		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
-	if err := InterfaceGreeter.CheckArgs(member, args, work); err != nil {
+	if err := InterfaceGreeter.CheckArgs(work, member, args); err != nil {
 		return err
 	}
 	switch member {

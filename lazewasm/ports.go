@@ -18,19 +18,15 @@ const (
 	errnoIO    = 29
 )
 
-// Ports serves the sinks and sources of a host's call of an export, each as an fd that the guest
-// writes with fd_write or reads with fd_read. A host opens the call's ports with Open, runs the
-// export, serves the guest's fd_write and fd_read of an fd from FirstPort on with Write and Read,
-// and ends the call with Close.
-//
-// The zero Ports has none open. One serves call after call.
-type Ports struct {
-	open [maxParams]port
-	n    uint32 // how many of open are
+// ports are the sinks and sources of a host's call of an export, each an fd that the guest writes with
+// fd_write or reads with fd_read. Those of one call close before the next opens its own.
+type ports struct {
+	list [maxParams]port
+	n    uint32 // how many of list are open
 	// work is that of the call, where values are validated.
 	work *laze.Work
-	// refused is why the call is refused, once it is: the error of the caller's sink or source, or a value
-	// too large for the work.
+	// refused is why the call is refused, once it is: the error of the caller's sink or source, or what the
+	// work has no room for.
 	refused *laze.CallError
 	// broken is how the guest broke the ABI, once it did.
 	broken error
@@ -38,7 +34,7 @@ type Ports struct {
 
 // port is a sink or a source. arg holds it.
 type port struct {
-	ports *Ports
+	ports *ports
 	arg   laze.Arg
 	// of is the type of an ArgValues's values, partial is what the guest wrote of the next one, and value
 	// its arena once it is whole.
@@ -49,56 +45,52 @@ type port struct {
 	eof bool
 }
 
-// Open opens arg, a sink or a source of type t, and returns its fd.
-func (p *Ports) Open(t laze.Type, arg laze.Arg) (uint32, error) {
+// open opens arg, a sink or a source of type t, and returns its fd.
+func (p *ports) open(t laze.Type, arg laze.Arg) (uint32, error) {
 	if arg.Kind != t.ArgKind() || p.n == maxParams {
 		return 0, mismatch
 	}
-	p.open[p.n] = port{ports: p, arg: arg, of: t.Elem()}
+	p.list[p.n] = port{ports: p, arg: arg, of: t.Elem()}
 	p.n++
 	return FirstPort + p.n - 1, nil
 }
 
 // gather readies p for a call in work. It takes half of work.Memory for each sink of values, which holds the
 // value that the guest writes until it is whole.
-func (p *Ports) gather(work *laze.Work) {
+func (p *ports) gather(work *laze.Work) {
 	p.work = work
-	for i := range p.open[:p.n] {
-		if x := &p.open[i]; x.arg.Kind == laze.ArgValues {
+	for i := range p.list[:p.n] {
+		if x := &p.list[i]; x.arg.Kind == laze.ArgValues {
 			half := len(work.Memory) / 2
 			x.partial, work.Memory = work.Memory[:0:half], work.Memory[half:]
 		}
 	}
 }
 
-// Refused reports whether a sink or a source of the call failed. The host then runs no import of
-// the call: it gives 0, and writes no pair.
-func (p *Ports) Refused() bool { return p.refused != nil }
-
-// Close closes the ports of a call whose export returned, whose arguments were args, and leaves each sink of
+// close closes the ports of a call whose export returned, whose arguments were args, and leaves each sink of
 // args as the guest did. It fails call_failed if the guest broke the ABI, which breaks the instance,
 // refused, with the error of the sink or the source, if one failed, and too_large if the work had no room
 // for a value that the guest wrote.
-func (p *Ports) Close(args []laze.Arg) error {
+func (p *ports) close(args []laze.Arg) error {
 	err, refused := p.broken, p.refused
 	k := 0
 	for j := range args {
 		switch args[j].Kind {
 		case laze.ArgSink, laze.ArgValues:
 			if k < int(p.n) {
-				args[j].Sink = p.open[k].arg.Sink
+				args[j].Sink = p.list[k].arg.Sink
 			}
 			k++
 		case laze.ArgSource:
 			k++
 		}
 	}
-	for i := range p.open[:p.n] {
-		if len(p.open[i].partial) > 0 && refused == nil && err == nil {
+	for i := range p.list[:p.n] {
+		if len(p.list[i].partial) > 0 && refused == nil && err == nil {
 			err = failed("a sink of values ends inside a value")
 		}
 	}
-	clear(p.open[:p.n])
+	clear(p.list[:p.n])
 	p.n, p.work, p.refused, p.broken = 0, nil, nil, nil
 	switch {
 	case err != nil:
@@ -109,14 +101,14 @@ func (p *Ports) Close(args []laze.Arg) error {
 	return nil
 }
 
-// Arg returns the sink or the source of type t that the guest passes to an import, whose fd is fd.
+// arg returns the sink or the source of type t that the guest passes to an import, whose fd is fd.
 // It is one of the call's own.
-func (p *Ports) Arg(t laze.Type, fd uint32) (laze.Arg, error) {
+func (p *ports) arg(t laze.Type, fd uint32) (laze.Arg, error) {
 	i := fd - FirstPort
 	if i >= p.n {
 		return laze.Arg{}, failed("an fd that the host did not open for the call")
 	}
-	x := &p.open[i]
+	x := &p.list[i]
 	if x.arg.Kind != t.ArgKind() {
 		return laze.Arg{}, failed("an fd of another kind")
 	}
@@ -136,7 +128,7 @@ func (p *Ports) Arg(t laze.Type, fd uint32) (laze.Arg, error) {
 }
 
 // fail records err, the error of a caller's sink or source, and returns the refusal it is, or nil.
-func (p *Ports) fail(err error) error {
+func (p *ports) fail(err error) error {
 	if err == nil {
 		return nil
 	}
@@ -153,11 +145,21 @@ type (
 	portValues port
 )
 
+// Put validates v, because only the guest says that the fd it passed takes values of v's type.
 func (x *portValues) Put(v laze.View) error {
-	if x.ports.refused != nil {
-		return x.ports.refused
+	p := x.ports
+	if p.refused != nil {
+		return p.refused
 	}
-	return x.ports.fail(x.arg.Sink.Put(v))
+	switch _, err := laze.Validate(p.work, laze.Value{Type: x.of, View: v}); {
+	case err == laze.ErrTooLarge:
+		p.refused = errTooLarge
+		return errTooLarge
+	case err != nil:
+		p.broken = failed("an fd of values of another type: " + err.Error())
+		return p.broken
+	}
+	return p.fail(x.arg.Sink.Put(v))
 }
 
 func (x *portWriter) Write(b []byte) (int, error) {
@@ -176,7 +178,7 @@ func (x *portReader) Read(b []byte) (int, error) {
 }
 
 // write writes b to the ArgSink of x.
-func (p *Ports) write(x *port, b []byte) error {
+func (p *ports) write(x *port, b []byte) error {
 	if p.refused != nil {
 		return p.refused
 	}
@@ -188,7 +190,7 @@ func (p *Ports) write(x *port, b []byte) error {
 const maxEmptyReads = 100
 
 // read reads at least one byte of the ArgSource of x into b, or none at its end.
-func (p *Ports) read(x *port, b []byte) (int, error) {
+func (p *ports) read(x *port, b []byte) (int, error) {
 	if p.refused != nil {
 		return 0, p.refused
 	}
@@ -210,7 +212,7 @@ func (p *Ports) read(x *port, b []byte) (int, error) {
 
 // values gives the ArgValues of x each whole value of what the guest wrote, whose end is b. Each is
 // a contained value whose reserved bytes 0 to 3 hold its length.
-func (p *Ports) values(x *port, b []byte) error {
+func (p *ports) values(x *port, b []byte) error {
 	for len(b) > 0 {
 		// The length, then the rest of the value.
 		n := uint32(4)
@@ -254,17 +256,18 @@ func (p *Ports) values(x *port, b []byte) error {
 	return nil
 }
 
-// Write serves the guest's fd_write of fd, which is FirstPort or more, whose params and memory are
+// FdWrite serves the guest's fd_write of fd, which is FirstPort or more, whose params and memory are
 // iovs, n, written and mem, and returns its errno. An error is a trap: the params lead out of mem.
-func (p *Ports) Write(mem []byte, fd, iovs, n, written uint32) (uint32, error) {
+func (h *Host) FdWrite(mem []byte, fd, iovs, n, written uint32) (uint32, error) {
+	p := &h.ports
 	i := fd - FirstPort
-	if i >= p.n || p.open[i].arg.Kind == laze.ArgSource {
+	if i >= p.n || p.list[i].arg.Kind == laze.ArgSource {
 		return errnoBadFd, nil
 	}
 	if p.refused != nil || p.broken != nil {
 		return errnoIO, nil
 	}
-	x, total := &p.open[i], uint32(0)
+	x, total := &p.list[i], uint32(0)
 	for k := range n {
 		b, err := Pair(mem, iovs+8*k)
 		if err != nil {
@@ -286,11 +289,12 @@ func (p *Ports) Write(mem []byte, fd, iovs, n, written uint32) (uint32, error) {
 	return 0, PutTotal(mem, written, total)
 }
 
-// Read serves the guest's fd_read of fd as Write serves fd_write. It fills one buffer, so that it
+// FdRead serves the guest's fd_read of fd as FdWrite serves fd_write. It fills one buffer, so that it
 // reads the source once.
-func (p *Ports) Read(mem []byte, fd, iovs, n, read uint32) (uint32, error) {
+func (h *Host) FdRead(mem []byte, fd, iovs, n, read uint32) (uint32, error) {
+	p := &h.ports
 	i := fd - FirstPort
-	if i >= p.n || p.open[i].arg.Kind != laze.ArgSource {
+	if i >= p.n || p.list[i].arg.Kind != laze.ArgSource {
 		return errnoBadFd, nil
 	}
 	if p.refused != nil || p.broken != nil {
@@ -305,7 +309,7 @@ func (p *Ports) Read(mem []byte, fd, iovs, n, read uint32) (uint32, error) {
 		if len(b) == 0 {
 			continue
 		}
-		if total, err = p.read(&p.open[i], b); err != nil {
+		if total, err = p.read(&p.list[i], b); err != nil {
 			return errnoIO, nil
 		}
 		break
@@ -315,7 +319,7 @@ func (p *Ports) Read(mem []byte, fd, iovs, n, read uint32) (uint32, error) {
 
 // PutTotal writes n, the bytes that a write or a read moved, at addr of mem.
 func PutTotal(mem []byte, addr, n uint32) error {
-	b, err := Region(mem, addr, 4)
+	b, err := regionAt(mem, addr, 4)
 	if err == nil {
 		binary.LittleEndian.PutUint32(b, n)
 	}

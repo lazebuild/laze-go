@@ -1222,7 +1222,7 @@ func (x jsonHost) Call(ctx context.Context, work *laze.Work, member uint32, args
 	if member >= 4 {
 		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
-	if err := InterfaceJson.CheckArgs(member, args, work); err != nil {
+	if err := InterfaceJson.CheckArgs(work, member, args); err != nil {
 		return err
 	}
 	switch member {
@@ -1340,7 +1340,7 @@ func (x schemasHost) Call(ctx context.Context, work *laze.Work, member uint32, a
 	if member >= 1 {
 		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
-	if err := InterfaceSchemas.CheckArgs(member, args, work); err != nil {
+	if err := InterfaceSchemas.CheckArgs(work, member, args); err != nil {
 		return err
 	}
 	switch member {
@@ -1440,7 +1440,7 @@ func (x templatesHost) Call(ctx context.Context, work *laze.Work, member uint32,
 	if member >= 2 {
 		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
-	if err := InterfaceTemplates.CheckArgs(member, args, work); err != nil {
+	if err := InterfaceTemplates.CheckArgs(work, member, args); err != nil {
 		return err
 	}
 	switch member {
@@ -1549,7 +1549,7 @@ func (x valuesHost) Call(ctx context.Context, work *laze.Work, member uint32, ar
 	if member >= 2 {
 		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
-	if err := InterfaceValues.CheckArgs(member, args, work); err != nil {
+	if err := InterfaceValues.CheckArgs(work, member, args); err != nil {
 		return err
 	}
 	switch member {

@@ -67,7 +67,7 @@ func (x pagesHost) Call(ctx context.Context, work *laze.Work, member uint32, arg
 	if member >= 1 {
 		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
-	if err := InterfacePages.CheckArgs(member, args, work); err != nil {
+	if err := InterfacePages.CheckArgs(work, member, args); err != nil {
 		return err
 	}
 	switch member {

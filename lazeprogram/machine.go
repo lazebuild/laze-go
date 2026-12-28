@@ -34,7 +34,7 @@ const remove = 0x40
 // payload or element of one needs no check (spec/layout.md Validation).
 //
 // Memory 0 holds a template instance's values, or the value a check reads. Memories 1 to 9 hold
-// the arguments of a render that are in memory, then the results of its calls.
+// the arguments of a render that are in memory, then the values it built, for the results of its calls.
 type run struct {
 	b      *bundles
 	p      *bound
@@ -45,8 +45,7 @@ type run struct {
 //
 // Memory holds everything a run keeps in proportion to its program and its values: the slot stack,
 // the values it builds, the scratch of its operations and validations, a render's output stack and
-// define calls, a check's frames, the frames of the walks of equality, arguments and JSON, and the results
-// of calls. A run that needs more than the work has stops with stopArena.
+// define calls, a check's frames, and the frames of the walks of equality, arguments and JSON. A run that needs more than the work has stops with stopArena.
 //
 // A machine is a local variable of the run. Nothing that the run calls gets its address, so it stays on the
 // stack.
@@ -92,6 +91,30 @@ func (m *machine) spend(work *laze.Work) {
 	spent := m.spent()
 	work.Spent.Steps += spent.Steps
 	work.Spent.Bytes += spent.Bytes
+}
+
+// lend gives the work to code that the run calls while it waits, with memory and what is left of the limits.
+func (m *machine) lend(memory []byte) laze.Loan {
+	return m.work.Lend(memory, laze.Limits{Steps: m.limits.Steps - m.steps, Bytes: m.limits.Bytes - m.bytes, Output: math.MaxUint32, Depth: 64})
+}
+
+// take ends a loan. What the code spent counts as the run's, also if it failed. It stops a run that is then
+// past its limits.
+func (m *machine) take(l laze.Loan) bool {
+	spent := m.work.Return(l)
+	m.work.Spent.Steps -= spent.Steps
+	m.work.Spent.Bytes -= spent.Bytes
+	m.steps += spent.Steps
+	m.bytes += spent.Bytes
+	switch {
+	case m.steps > m.limits.Steps:
+		m.stop = stopCost
+		return false
+	case m.bytes > m.limits.Bytes:
+		m.stop = stopMemory
+		return false
+	}
+	return true
 }
 
 // runPlan returns the plan of a run of programs of at most s: room on the stack for args

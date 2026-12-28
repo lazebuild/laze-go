@@ -609,7 +609,7 @@ func (x bookstoreHost) Call(ctx context.Context, work *laze.Work, member uint32,
 	if member >= 1 {
 		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
-	if err := InterfaceBookstore.CheckArgs(member, args, work); err != nil {
+	if err := InterfaceBookstore.CheckArgs(work, member, args); err != nil {
 		return err
 	}
 	switch member {
@@ -673,7 +673,7 @@ func (x shelfHost) Call(ctx context.Context, work *laze.Work, member uint32, arg
 	if member >= 1 {
 		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
-	if err := InterfaceShelf.CheckArgs(member, args, work); err != nil {
+	if err := InterfaceShelf.CheckArgs(work, member, args); err != nil {
 		return err
 	}
 	switch member {

@@ -255,7 +255,7 @@ func (x catalogHost) Call(ctx context.Context, work *laze.Work, member uint32, a
 	if member >= 8 {
 		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
-	if err := InterfaceCatalog.CheckArgs(member, args, work); err != nil {
+	if err := InterfaceCatalog.CheckArgs(work, member, args); err != nil {
 		return err
 	}
 	switch member {

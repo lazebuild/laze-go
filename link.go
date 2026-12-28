@@ -114,7 +114,7 @@ func (x Interface) param(i, j uint32) View {
 // one for each param, each of the ArgKind of its type, a scalar that CheckScalar takes, text that is
 // UTF-8, and a value that Validate takes. A failure is a *CallError: too_large if work has no room, and
 // call_failed otherwise.
-func (x Interface) CheckArgs(i uint32, args []Arg, work *Work) error {
+func (x Interface) CheckArgs(work *Work, i uint32, args []Arg) error {
 	if uint32(len(args)) != x.Params(i) {
 		return errArgs
 	}

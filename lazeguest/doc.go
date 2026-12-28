@@ -10,11 +10,13 @@
 // value funcs names each func of the guest with its func hash, so a host checks them once, at
 // instantiate. A host reads it with NewInfo.
 //
+// A call runs in the memory that the guest gives Start, and allocates no other.
+//
 // A panic traps, and the host drops a guest that traps. So a call traps on what breaks the ABI,
-// on an implementation's error, and on a result that does not fit in its arena. A domain error
+// on an implementation's error, and on one that needs more than that memory. A domain error
 // does not need one: it is part of the result type. A sink or a source that the host refuses is not
 // an error of the guest: the export returns, and the host discards its result.
 //
-// The state of the ABI is global, as the guest's memory is: at most MaxBuffers
-// regions held for the host at a time. A guest runs one call at a time.
+// The state of the ABI is global, as the guest's memory is. The guest holds at most MaxBuffers regions for
+// the host at a time, and runs one call at a time.
 package lazeguest

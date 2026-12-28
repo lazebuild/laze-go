@@ -160,7 +160,7 @@ func (x infoHost) Call(ctx context.Context, work *laze.Work, member uint32, args
 	if member >= 1 {
 		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
-	if err := InterfaceInfo.CheckArgs(member, args, work); err != nil {
+	if err := InterfaceInfo.CheckArgs(work, member, args); err != nil {
 		return err
 	}
 	switch member {

@@ -85,7 +85,7 @@ func TestEmptyListArgument(t *testing.T) {
 		"i":{"$type":"interface","f":{"$type":"func","params":{"l":"l","m":"m"}}}}`, lazetest.NoDocuments)).Interface("i")
 	var a laze.Arena
 	arg := laze.Arg{Kind: laze.ArgList, List: lazetest.Must(a.NewList(0, 8, 4))}
-	if err := x.CheckArgs(0, []laze.Arg{arg, arg}, &laze.Work{Memory: make([]byte, 1<<20)}); err != nil {
+	if err := x.CheckArgs(&laze.Work{Memory: make([]byte, 1<<20)}, 0, []laze.Arg{arg, arg}); err != nil {
 		t.Error(err)
 	}
 }

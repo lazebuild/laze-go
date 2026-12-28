@@ -787,7 +787,7 @@ func (x generatorHost) Call(ctx context.Context, work *laze.Work, member uint32,
 	if member >= 2 {
 		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
-	if err := InterfaceGenerator.CheckArgs(member, args, work); err != nil {
+	if err := InterfaceGenerator.CheckArgs(work, member, args); err != nil {
 		return err
 	}
 	switch member {
@@ -900,7 +900,7 @@ func (x inputHost) Call(ctx context.Context, work *laze.Work, member uint32, arg
 	if member >= 9 {
 		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
-	if err := InterfaceInput.CheckArgs(member, args, work); err != nil {
+	if err := InterfaceInput.CheckArgs(work, member, args); err != nil {
 		return err
 	}
 	switch member {

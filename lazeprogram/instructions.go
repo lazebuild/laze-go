@@ -716,7 +716,7 @@ func opEnd(m *machine, _ uint32, sp, _ int) (int, int) {
 		start, from := m.top, 16*m.regs[regOut].at+int(mark)
 		copy(m.buf[start:start+n], m.buf[from:from+n])
 		m.commit(n)
-		m.setUsed(regOut, int(mark))
+		m.setOut(int(mark))
 		s = strSlot(spaceText, uint32(start), uint32(n))
 	}
 	m.resume(x[0], x[2])

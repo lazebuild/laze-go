@@ -34,8 +34,11 @@ func (store) GetBook(ctx context.Context, work *laze.Work, in bookstore.GetBookR
 		return fail(out, bookstore.CodePermissionDenied, "no access to "+path.String())
 	}
 	// In an arena of its own, as the book is copied into the result.
-	var found laze.Arena
-	book, err := bookstore.NewBookOption(&found)
+	found, err := work.Arena(16 << 10)
+	if err != nil {
+		return err
+	}
+	book, err := bookstore.NewBookOption(found)
 	if err != nil {
 		return err
 	}

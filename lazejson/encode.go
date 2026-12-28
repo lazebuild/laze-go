@@ -55,6 +55,7 @@ type encoder struct {
 	html, count bool
 	n           uint64 // the bytes written or counted
 	free        []byte // where an entries list's keys sort
+	sorts       int    // the most bytes of free that one took
 	frames      [maxDepth]encFrame
 	depth       uint32
 }
@@ -478,6 +479,7 @@ func (e *encoder) entriesUnique(el, ptr, n, size uint32) code {
 		return codeTooLarge
 	}
 	words := e.free[:4*n]
+	e.sorts = max(e.sorts, len(words))
 	for i := range n {
 		order.SetWord(words, i, ptr+i*size)
 	}

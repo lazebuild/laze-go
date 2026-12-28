@@ -30,27 +30,24 @@ type Guest interface {
 }
 
 // Host is the host's side of the call ABI for one instance of a guest: Export gives the guest's
-// exports, and Serve serves the calls of its imports. Ports serves the guest's fd_write and fd_read
-// of the sinks and sources of the call in progress.
+// exports, and Serve serves the calls of its imports. FdWrite and FdRead serve what the guest writes to the
+// sinks and reads from the sources of the call in progress.
 //
 // Calls run one at a time, and one that arrives during another fails busy. A guest that traps or
 // breaks the ABI is broken, and every later call fails. Goroutines may share a Host.
 type Host struct {
-	Ports Ports
-
 	guest Guest
-	// mu is held by a call of an export, and guards what follows and Ports.
-	mu sync.Mutex
-	// work is that of the call, in which the calls of imports run too.
-	work *laze.Work
+	// mu is held by a call of an export, and guards what follows.
+	mu    sync.Mutex
+	ports ports
 	// copies are the arenas of the arguments that are not contained, copied.
 	copies [maxMemory]laze.Arena
 	params [maxParams]uint64 // the call's core params
 	// broken is why the instance is broken, once it is.
 	broken string
-
-	// serving is held by a call of an import, which is in a call of an export.
-	serving sync.Mutex
+	// work is that of the call while the guest's export runs, for an import that it calls. That call takes
+	// it, so it is nil during the import, during cabi_realloc and between calls.
+	work *laze.Work
 	// out is the arena of the import's result, copied that of a copy of it, and arenas those of its
 	// arguments in the guest's memory.
 	out, copied laze.Arena
@@ -62,8 +59,10 @@ func NewHost(guest Guest) *Host { return &Host{guest: guest} }
 
 // Export returns x, an interface that the guest exports, as an implementation. A call validates each
 // argument in memory, and copies it into the guest. Then it validates the result where the guest has it,
-// and copies it out. The guest's calls of its imports run in the work of the call. The caller of Export has compared the guest's func hashes of x's members with x's own
-// (laze spec/abi.md Link check).
+// and copies it out. The guest's calls of its imports run in the work of the call.
+//
+// The caller of Export has compared the guest's func hashes of x's members with x's own (laze spec/abi.md
+// Link check).
 func (h *Host) Export(x laze.Interface) laze.Implementation { return &export{h, x} }
 
 type export struct {
@@ -88,10 +87,8 @@ func (e *export) Call(ctx context.Context, work *laze.Work, member uint32, args 
 	if uint32(len(args)) != e.x.Params(member) {
 		return mismatch
 	}
-	h.work = work
-	defer func() { h.work = nil }()
 	err := h.call(ctx, e.x, work, member, args, out)
-	if e := h.Ports.Close(args); e != nil && h.broken == "" {
+	if e := h.ports.close(args); e != nil && h.broken == "" {
 		if e.(*laze.CallError).Code != "call_failed" {
 			return e
 		}
@@ -127,7 +124,7 @@ func (h *Host) call(ctx context.Context, x laze.Interface, work *laze.Work, memb
 			params[n] = core(t, a.Bits)
 			n++
 		case laze.ArgSink, laze.ArgValues, laze.ArgSource:
-			fd, err := h.Ports.Open(t, a)
+			fd, err := h.ports.open(t, a)
 			if err != nil {
 				return err
 			}
@@ -149,7 +146,7 @@ func (h *Host) call(ctx context.Context, x laze.Interface, work *laze.Work, memb
 		if err != nil {
 			return h.broke(err)
 		}
-		region, err := Region(h.guest.Memory(), ptr, size)
+		region, err := regionAt(h.guest.Memory(), ptr, size)
 		if err != nil {
 			return h.broke(err)
 		}
@@ -159,8 +156,10 @@ func (h *Host) call(ctx context.Context, x laze.Interface, work *laze.Work, memb
 	}
 	// The guest has the arguments, so their copies are given back.
 	work.Memory = memory
-	h.Ports.gather(work)
+	h.ports.gather(work)
+	h.work = work
 	r, err := h.guest.Func(ctx, x, member, params[:n])
+	h.work = nil
 	if err != nil {
 		return h.broke(err)
 	}
@@ -169,7 +168,7 @@ func (h *Host) call(ctx context.Context, x laze.Interface, work *laze.Work, memb
 	case !ok:
 	case t.ArgKind() == laze.ArgScalar:
 		// A refused call's result is not read.
-		if !h.Ports.Refused() {
+		if h.ports.refused == nil {
 			if err := t.PutBits(out, core(t, r)); err != nil {
 				return h.broke(err)
 			}
@@ -179,7 +178,7 @@ func (h *Host) call(ctx context.Context, x laze.Interface, work *laze.Work, memb
 		if given[k], b, err = pair(h.guest.Memory(), uint32(r)); err != nil {
 			return h.broke(err)
 		}
-		if k++; !h.Ports.Refused() {
+		if k++; h.ports.refused == nil {
 			if t.ArgKind() != laze.ArgText && t.ArgKind() != laze.ArgBytes {
 				// The bytes are those of an arena, or too few for one, which Validate fails.
 				h.copied = laze.Arena(arena.Over(nil))
@@ -226,17 +225,33 @@ func (h *Host) broke(err error) error {
 // result, or 0 for none. An error is a trap: the runtime unwinds the guest with it.
 //
 // It reads each argument in memory in the guest's memory, runs impl, and copies a result in memory
-// into a buffer of the guest. A call after the caller refused a sink or a source runs nothing: it
-// gives 0, and writes no pair.
+// into a buffer of the guest. impl runs in the work of the call of the export that the guest is in, and if
+// that has no room, the call of the export fails too_large. Outside such a call, as in cabi_realloc or
+// _initialize, an import fails busy. After the call is refused, an import runs nothing: it gives 0, and
+// writes no pair.
 func (h *Host) Serve(ctx context.Context, impl laze.Implementation, member uint32, params []uint64) (uint64, error) {
-	// A guest whose cabi_realloc calls an import is in the call that asked for the buffer.
-	if !h.serving.TryLock() {
+	work := h.work
+	if work == nil {
 		return 0, &laze.CallError{Code: "busy"}
 	}
-	defer h.serving.Unlock()
-	if h.Ports.Refused() {
+	if h.ports.refused != nil {
 		return 0, nil
 	}
+	h.work = nil
+	defer func() { h.work = work }()
+	r, err := h.serve(ctx, impl, work, member, params)
+	switch {
+	case h.ports.refused != nil:
+		return 0, nil
+	case errors.Is(err, laze.ErrTooLarge):
+		h.ports.refused = errTooLarge
+		return 0, nil
+	}
+	return r, err
+}
+
+// serve is Serve in work.
+func (h *Host) serve(ctx context.Context, impl laze.Implementation, work *laze.Work, member uint32, params []uint64) (uint64, error) {
 	x := impl.Interface()
 	mem := h.guest.Memory()
 	n := x.Params(member)
@@ -251,13 +266,13 @@ func (h *Host) Serve(ctx context.Context, impl laze.Implementation, member uint3
 			i++
 			continue
 		case laze.ArgSink, laze.ArgValues, laze.ArgSource:
-			if args[j], err = h.Ports.Arg(t, uint32(params[i])); err != nil {
+			if args[j], err = h.ports.arg(t, uint32(params[i])); err != nil {
 				return 0, err
 			}
 			i++
 			continue
 		}
-		b, err := Region(mem, uint32(params[i]), uint32(params[i+1]))
+		b, err := regionAt(mem, uint32(params[i]), uint32(params[i+1]))
 		if err != nil {
 			return 0, err
 		}
@@ -266,9 +281,8 @@ func (h *Host) Serve(ctx context.Context, impl laze.Implementation, member uint3
 		}
 		i, k = i+2, k+1
 	}
-	work := h.work
 	memory := work.Memory
-	defer func() { work.Memory = memory }()
+	defer work.Return(work.Lend(memory, work.Limits))
 	var out laze.View
 	t, ok := x.MemberType(member)
 	if ok {
@@ -286,9 +300,7 @@ func (h *Host) Serve(ctx context.Context, impl laze.Implementation, member uint3
 	}
 	err := laze.Call(ctx, impl, work, member, args[:n], out)
 	switch {
-	case h.Ports.Refused():
-		return 0, nil
-	case err != nil:
+	case err != nil || h.ports.refused != nil:
 		return 0, err
 	case !ok:
 		return 0, nil
@@ -305,12 +317,12 @@ func (h *Host) Serve(ctx context.Context, impl laze.Implementation, member uint3
 		return 0, err
 	}
 	mem = h.guest.Memory()
-	region, err := Region(mem, ptr, size)
+	region, err := regionAt(mem, ptr, size)
 	if err != nil {
 		return 0, err
 	}
 	copy(region, b)
-	to, err := Region(mem, uint32(params[i]), 8)
+	to, err := regionAt(mem, uint32(params[i]), 8)
 	if err != nil {
 		return 0, err
 	}

@@ -25,21 +25,22 @@ const (
 	maxMemory = 8
 )
 
-// held is a region that the guest holds for its host: its address, and its bytes, which are nil if it holds
-// none.
+// held is a region that the guest holds for its host: its address, its bytes, which are nil if it holds none,
+// and where they end in the guest's memory. pair is where the host reads the pair of a result.
 type held struct {
-	at uint32
-	b  []byte
+	at   uint32
+	b    []byte
+	end  int
+	pair [8]byte
 }
 
 // state is what the guest holds between the host's calls, which come one at a time.
 var state struct {
 	// memory is what Start gave. work is what the implementation of an export works in, whose Memory is
-	// what of memory no one has.
+	// what follows the last region held.
 	memory []byte
 	work   laze.Work
 	held   [MaxBuffers]held
-	holds  uint32 // how many regions held has
 	// ports are the sinks and sources of the export in progress, and arenas those of its arguments in
 	// memory. result is the arena of its result, and copied that of a copy of it.
 	ports          [maxParams]port
@@ -48,16 +49,17 @@ var state struct {
 	// running is whether an export is in progress, and refused whether the host refused a write or a read
 	// of it.
 	running, refused bool
-	// copies are the arenas into which an Import copies arguments that are not contained.
+	// copies are the arenas into which an Import copies arguments that are not contained, raw its core
+	// params, and pair where the host writes the pair of its result.
 	copies [maxMemory]laze.Arena
-	raw    [maxParams]uint64 // the core params of an Import's call
-	// pair is where the host reads the pair of an export's result in memory, and writes that of an import's.
-	pair [8]byte
+	raw    [maxParams]uint64
+	pair   [8]byte
 }
 
 // Start gives the guest its memory, which every call of an export runs in: the arguments that the host
 // copies in, what the implementation works in, and the result. An export that needs more than memory traps.
-// The guest allocates nothing else for a call. Call Start once, from an init func.
+// The guest allocates nothing else for a call, but for its link info, which a host reads once. Call Start
+// once, from an init func.
 func Start(memory []byte) { state.memory, state.work.Memory = memory, memory }
 
 // addr returns the address of b's bytes in linear memory, or 0 if it has none.
@@ -90,16 +92,15 @@ func Realloc(old, oldSize, align, newSize uint32) uint32 {
 		panic("laze: the guest's memory has no room for a buffer")
 	}
 	state.work.Memory = memory[newSize+1:]
-	return hold(memory[: newSize : newSize+1])
+	return hold(memory[:newSize:newSize+1], len(state.memory)-len(state.work.Memory)).at
 }
 
-// hold keeps b until the host frees it, and returns its address.
-func hold(b []byte) uint32 {
+// hold keeps b, which ends at end in the guest's memory, until the host frees it.
+func hold(b []byte, end int) *held {
 	for i := range state.held {
 		if h := &state.held[i]; h.b == nil {
-			*h = held{addr(b), b}
-			state.holds++
-			return h.at
+			h.at, h.b, h.end = addr(b), b, end
+			return h
 		}
 	}
 	panic("laze: more regions held than MaxBuffers")
@@ -118,24 +119,40 @@ func find(ptr, n uint32) *held {
 	panic("laze: no region held at the pointer")
 }
 
-// free gives up h. Once the guest holds nothing and runs nothing, all of its memory is free again.
+// free gives up h.
 func free(h *held) {
 	*h = held{}
-	if state.holds--; state.holds == 0 && !state.running {
-		state.work.Memory = state.memory
+	if !state.running {
+		release()
 	}
+}
+
+// release makes all that follows the last region held free, once no export is in progress.
+func release() {
+	end := 0
+	for i := range state.held {
+		if h := &state.held[i]; h.b != nil {
+			end = max(end, h.end)
+		}
+	}
+	state.work.Memory = state.memory[end:]
 }
 
 // give holds b, a part of the guest's memory, for the host until it frees it, and returns the address of a
 // pair that points to it.
 func give(b []byte) uint32 {
-	if len(b) == 0 {
-		b = state.pair[:0] // an address that is not 0
+	end := 0
+	if len(b) > 0 {
+		end = int(addr(b)-addr(state.memory)) + len(b)
 	}
-	at := hold(b)
-	binary.LittleEndian.PutUint32(state.pair[:], at)
-	binary.LittleEndian.PutUint32(state.pair[4:], uint32(len(b)))
-	return addr(state.pair[:])
+	h := hold(b, end)
+	if len(b) == 0 {
+		h.b = h.pair[:0]
+		h.at = addr(h.b) // an address that is not 0
+	}
+	binary.LittleEndian.PutUint32(h.pair[:], h.at)
+	binary.LittleEndian.PutUint32(h.pair[4:], uint32(len(b)))
+	return addr(h.pair[:])
 }
 
 // port is a sink or a source that the host opened for the export in progress: an fd, which the
@@ -238,10 +255,15 @@ func Export(impl laze.Implementation, member uint32, raw []uint64) uint64 {
 	var out laze.View
 	t, ok := x.MemberType(member)
 	inMemory := ok && t.ArgKind() != laze.ArgScalar
+	defer release()
 	if ok {
-		half := len(state.work.Memory) / 2
-		state.result = laze.Arena(arena.Over(state.work.Memory[:half]))
-		state.work.Memory = state.work.Memory[half:]
+		memory := state.work.Memory
+		size := len(memory) / 2
+		if !inMemory {
+			size = min(size, laze.Reserved+8)
+		}
+		state.result = laze.Arena(arena.Over(memory[:size]))
+		state.work.Memory = memory[size:]
 		var err error
 		if out, err = t.New(&state.result); err != nil {
 			panic("laze: " + err.Error())
@@ -321,10 +343,8 @@ func (m *Import) Call(_ context.Context, work *laze.Work, member uint32, args []
 			raw[i] = arg.Bits
 			i++
 			continue
-		case laze.ArgSink:
-			p, _ = writerOf(arg.Sink.Writer).(*port)
-		case laze.ArgValues:
-			p, _ = arg.Sink.Values.(*port)
+		case laze.ArgSink, laze.ArgValues:
+			p = portOf(&arg.Sink)
 		case laze.ArgSource:
 			p, _ = arg.Source.(*port)
 		}
@@ -369,14 +389,21 @@ func (m *Import) Call(_ context.Context, work *laze.Work, member uint32, args []
 	return lazewasm.Lift(t, b, out)
 }
 
-// writerOf returns the writer that w, a sink passed on by the code of an export, writes to.
-func writerOf(w io.Writer) io.Writer {
+// portOf returns the port that s writes to, also through the sinks of the code of an export, or nil.
+func portOf(s *laze.Sink) *port {
 	for {
-		s, ok := w.(*laze.Sink)
-		if !ok {
-			return w
+		var to any = s.Writer
+		if s.Values != nil {
+			to = s.Values
 		}
-		w = s.Writer
+		switch to := to.(type) {
+		case *port:
+			return to
+		case *laze.Sink:
+			s = to
+		default:
+			return nil
+		}
 	}
 }
 

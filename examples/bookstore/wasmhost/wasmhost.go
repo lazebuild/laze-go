@@ -168,7 +168,7 @@ const errnoBadFd = 8
 func (in *Instance) wasi(ctx context.Context) error {
 	b := in.runtime.NewHostModuleBuilder(wasi_snapshot_preview1.ModuleName)
 	wasi_snapshot_preview1.NewFunctionExporter().ExportFunctions(b)
-	// port is Write or Read of the call's ports, and file serves an fd below them.
+	// port is FdWrite or FdRead of the host, and file serves an fd below FirstPort.
 	export := func(name string, port, file func(mem []byte, fd, iovs, n, total uint32) (uint32, error)) {
 		serve := func(_ context.Context, mod api.Module, stack []uint64) {
 			f := file
@@ -184,8 +184,8 @@ func (in *Instance) wasi(ctx context.Context) error {
 		i32 := api.ValueTypeI32
 		b.NewFunctionBuilder().WithGoModuleFunction(api.GoModuleFunc(serve), []api.ValueType{i32, i32, i32, i32}, []api.ValueType{i32}).Export(name)
 	}
-	export("fd_write", in.host.Ports.Write, writeFile)
-	export("fd_read", in.host.Ports.Read, readFile)
+	export("fd_write", in.host.FdWrite, writeFile)
+	export("fd_read", in.host.FdRead, readFile)
 	_, err := b.Instantiate(ctx)
 	return err
 }

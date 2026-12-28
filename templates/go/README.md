@@ -269,6 +269,8 @@ trusted type is an `io.Writer`, and any other a `laze.Values`. A result beside s
 The caller makes a new `out` for each call, with its `New`, in the arena where it wants the result:
 
 ```go
+var arena laze.Arena
+work := laze.Work{Memory: make([]byte, 64<<10)}
 c, err := catalog.NewCatalog(catalog.ImplementCatalog(shop{}))
 
 book, err := catalog.NewBook(&arena)
@@ -291,6 +293,20 @@ func (shop) Title(ctx context.Context, work *laze.Work, in catalog.Book, out cat
 	return nil
 }
 ```
+
+`work` holds the memory that you give the call and all that it calls. It never grows: a call that needs more
+fails with `laze.ErrTooLarge`. Host code that calls another func puts the result in a part of it:
+
+```go
+found, err := work.Arena(4 << 10)
+if err != nil {
+	return err
+}
+book, err := catalog.NewBook(found)
+err = s.library.Find(ctx, work, in, book)
+```
+
+It is given back when the host code returns.
 
 `ImplementCatalog` checks the arguments before it calls host code. `NewCatalog` finds each member by name, and
 fails if a func hash differs. Goroutines may share a `Catalog`, each with a `laze.Work` and an arena for

@@ -379,7 +379,7 @@ func (x packerHost) Call(ctx context.Context, work *laze.Work, member uint32, ar
 	if member >= 1 {
 		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
-	if err := InterfacePacker.CheckArgs(member, args, work); err != nil {
+	if err := InterfacePacker.CheckArgs(work, member, args); err != nil {
 		return err
 	}
 	switch member {
