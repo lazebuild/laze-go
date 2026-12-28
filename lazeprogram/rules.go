@@ -166,12 +166,12 @@ func (r *Rules) run(m *machine, off uint32, yield func(Violation, error) bool) b
 		}
 		q := &m.paused
 		x := &m.r.p.rules[q.rule]
-		l := m.lend(m.unused())
+		l := m.work.Lend(m.unused(), m.remaining())
 		if !yield(Violation{x.id, x.message, q.failed, r.b, m.trail(), m.mems[0]}, nil) {
 			m.stop = stopRefused
 			return false
 		}
-		if !m.take(l) {
+		if !m.charge(m.work.Return(l)) {
 			return false
 		}
 		sp, pc = q.sp, q.pc

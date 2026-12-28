@@ -58,7 +58,7 @@ func (m *machine) flush(o *render, all bool) bool {
 	}
 	out := m.region(regOut)
 	at := 0
-	l := m.lend(m.unused())
+	l := m.work.Lend(m.unused(), m.remaining())
 	for used-at >= Chunk || all && at < used {
 		end := min(at+Chunk, used)
 		if _, err := o.sink.Write(out[at:end:end]); err != nil {
@@ -69,7 +69,7 @@ func (m *machine) flush(o *render, all bool) bool {
 	}
 	copy(out, out[at:used])
 	m.setOut(used - at)
-	return m.take(l)
+	return m.charge(m.work.Return(l))
 }
 
 // setOut sets the bytes of the output stack. It gives back the room that a long write took past maxOut.
@@ -206,12 +206,12 @@ func (m *machine) emit(o *render, esc program.Escaper, v slot, pc int) bool {
 	}
 	if filtered && o.reports.Values != nil {
 		k, _ := slices.BinarySearchFunc(o.holes, uint64(m.fn)<<32|uint64(pc), func(h hole, at uint64) int { return cmp.Compare(h.at, at) })
-		l := m.lend(m.unused())
+		l := m.work.Lend(m.unused(), m.remaining())
 		if err := o.reports.Put(o.holes[k].report); err != nil {
 			m.stop, m.err = stopRefused, err
 			return false
 		}
-		if !m.take(l) {
+		if !m.charge(m.work.Return(l)) {
 			return false
 		}
 	}

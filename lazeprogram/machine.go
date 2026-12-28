@@ -93,15 +93,14 @@ func (m *machine) spend(work *laze.Work) {
 	work.Spent.Bytes += spent.Bytes
 }
 
-// lend gives the work to code that the run calls while it waits, with memory and what is left of the limits.
-func (m *machine) lend(memory []byte) laze.Loan {
-	return m.work.Lend(memory, laze.Limits{Steps: m.limits.Steps - m.steps, Bytes: m.limits.Bytes - m.bytes, Output: math.MaxUint32, Depth: 64})
+// remaining returns the limits of the code that the run calls while it waits: what the run has left of its own.
+func (m *machine) remaining() laze.Limits {
+	return laze.Limits{Steps: m.limits.Steps - m.steps, Bytes: m.limits.Bytes - m.bytes, Output: math.MaxUint32, Depth: 64}
 }
 
-// take ends a loan. What the code spent counts as the run's, also if it failed. It stops a run that is then
-// past its limits.
-func (m *machine) take(l laze.Loan) bool {
-	spent := m.work.Return(l)
+// charge counts what the code that the run called spent as the run's, also if it failed, and not twice in the
+// work's. It stops a run that is then past its limits.
+func (m *machine) charge(spent laze.Spent) bool {
 	m.work.Spent.Steps -= spent.Steps
 	m.work.Spent.Bytes -= spent.Bytes
 	m.steps += spent.Steps

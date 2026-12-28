@@ -202,8 +202,11 @@ func (m *machine) callHost(ctx context.Context, args []laze.Arg, callees []calle
 			n++
 		}
 	}
-	l := m.lend(m.buf[half+int(in.written.Len()) : end])
+	// Call gives back what the callee takes of the work, and the call of this render gives back the work.
+	spent := m.work.Spent
+	m.work.Memory, m.work.Limits = m.buf[half+int(in.written.Len()):end:end], m.remaining()
 	err := laze.Call(ctx, c.impl, m.work, c.member, args[:n], to)
+	spent = laze.Spent{Steps: m.work.Spent.Steps - spent.Steps, Bytes: m.work.Spent.Bytes - spent.Bytes}
 	var refused error
 	if renders {
 		out = args[q.args].Sink
@@ -221,7 +224,7 @@ func (m *machine) callHost(ctx context.Context, args []laze.Arg, callees []calle
 		}
 	}
 	switch {
-	case !m.take(l):
+	case !m.charge(spent):
 		return slot{}, false
 	case stream && own && out.Err == laze.OutputLimit:
 		m.stop, m.msg, m.err = stopAt, o.larger(), laze.OutputLimit
@@ -463,6 +466,9 @@ func (m *machine) scalarBits(s slot, d uint32) (bits uint64, code, msg string) {
 // isScalar reports whether a value of kind k is its bits, with no memory of its own.
 func isScalar(k layout.NodeKind) bool { return k <= layout.NodeKindChar || k == layout.NodeKindEnum }
 
+// isNumeric reports whether a value of kind k is an integer or a float, which any bits are.
+func isNumeric(k layout.NodeKind) bool { return k > layout.NodeKindBool && k < layout.NodeKindChar }
+
 // result returns the slot of the result of a call of c, the value at at, which it validates first. A value
 // in memory is given in place, and is then one of the built values. A scalar's or text's value is given as
 // itself, a string copied in (laze spec/template.md Calls).
@@ -470,6 +476,9 @@ func (m *machine) result(c *callee, at laze.View) (slot, bool) {
 	b := m.r.b
 	d := b.data[c.result]
 	n := &b.nodes[d]
+	if isNumeric(n.kind) {
+		return decode(at.Arena.Bytes(), 0, n.load, n.loadTy, at.Offset), m.given(0)
+	}
 	ty := b.typeOf(c.result)
 	// Flags are an object, which is read in memory.
 	if isScalar(n.kind) {
@@ -480,9 +489,8 @@ func (m *machine) result(c *callee, at laze.View) (slot, bool) {
 		return s, m.given(0)
 	}
 	// The arguments are done with, so all that is past the result holds the claims.
-	l := m.lend(m.buf[at.Arena.Len():m.floor()])
+	m.work.Memory = m.buf[at.Arena.Len():m.floor()]
 	x, err := ty.ValidateArg(m.work, laze.Arg{Kind: laze.ArgValue, Value: at})
-	m.work.Return(l)
 	switch {
 	case errors.Is(err, laze.ErrTooLarge):
 		m.stop = stopArena

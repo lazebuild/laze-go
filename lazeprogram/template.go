@@ -509,7 +509,7 @@ func (e *Export) run(ctx context.Context, m *machine, work *laze.Work, member ui
 func scalarSlot(b *bundles, t uint32, bits uint64) (slot, bool) {
 	n := &b.nodes[t]
 	switch {
-	case b.typeOf(t).CheckScalar(bits) != nil:
+	case !isNumeric(n.kind) && b.typeOf(t).CheckScalar(bits) != nil:
 		return slot{}, false
 	case n.kind == layout.NodeKindEnum:
 		return b.name(t, uint32(bits)), true
