@@ -792,9 +792,9 @@ func (x generatorHost) Call(ctx context.Context, work *laze.Work, member uint32,
 	}
 	switch member {
 	case 0:
-		return x.host.Path(ctx, work, args[0].Sink)
+		return x.host.Path(ctx, work, &args[0].Sink)
 	case 1:
-		return x.host.Main(ctx, work, args[0].Sink)
+		return x.host.Main(ctx, work, &args[0].Sink)
 	}
 	return nil
 }
@@ -819,14 +819,14 @@ type generatorCaller struct {
 
 func (c *generatorCaller) Path(ctx context.Context, work *laze.Work, out io.Writer) error {
 	args := []laze.Arg{
-		{Kind: laze.ArgSink, Sink: out},
+		{Kind: laze.ArgSink, Sink: laze.MakeSink(out)},
 	}
 	return laze.Call(ctx, c.impl, work, c.members[0], args, laze.View{})
 }
 
 func (c *generatorCaller) Main(ctx context.Context, work *laze.Work, out io.Writer) error {
 	args := []laze.Arg{
-		{Kind: laze.ArgSink, Sink: out},
+		{Kind: laze.ArgSink, Sink: laze.MakeSink(out)},
 	}
 	return laze.Call(ctx, c.impl, work, c.members[1], args, laze.View{})
 }

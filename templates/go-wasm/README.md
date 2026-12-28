@@ -13,13 +13,15 @@ For a world that exports `bookstore` and imports `shelf`, it writes:
 
 | Go | Is |
 | --- | --- |
-| `exportGuest(bookstoreHost bookstore.Bookstore)` | sets the host code of each interface the world exports. Call it from an `init` func. |
+| `exportGuest(memory []byte, bookstoreHost bookstore.Bookstore)` | sets the memory that calls run in and the host code of each interface the world exports. Call it from an `init` func. |
 | `importShelf` | a `*lazeguest.Import`, the `laze.Implementation` of an import, which `bookstore.NewShelf` takes |
 | `//go:wasmexport` funcs | each func of each export, and `laze:guest/info#funcs`, the guest's link info |
 | `//go:wasmimport` funcs | each func of each import |
 
 ```go
-func init() { exportGuest(store{}) }
+var memory [1 << 20]byte
+
+func init() { exportGuest(memory[:], store{}) }
 
 func main() {}
 
@@ -31,7 +33,7 @@ GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o guest.wasm ./cmd/guest
 ```
 
 The guest exports `cabi_realloc` from the package `lazeguest`. A call traps on what breaks the ABI, on
-an error of host code and on a result that does not fit in its arena, and a host drops a guest that
-traps. `names.tmpl` is `templates/go`'s, and `defs.tmpl` defines `gpkg`, `ginput` and `glink` as
+an error of host code and on one that needs more than `memory`, and a host drops a guest that traps. Calls
+allocate nothing else. `names.tmpl` is `templates/go`'s, and `defs.tmpl` defines `gpkg`, `ginput` and `glink` as
 `templates/go` does, which `internal/gencheck` checks. `testdata` is the golden output for laze's
 bookstore example, which `internal/lazegen`'s tests check.

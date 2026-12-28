@@ -1,10 +1,10 @@
 package laze
 
 import (
+	"errors"
 	"unicode/utf8"
 
 	"laze.build/laze/internal/arena"
-	"laze.build/laze/internal/valid"
 )
 
 // Reserved is the size of the region at the start of every arena that never holds a value, which
@@ -12,10 +12,10 @@ import (
 const Reserved = 8
 
 // ErrTooLarge is the error of an allocation with no room in its arena, or of a list or string of
-// 2^28 bytes or more. It is also the error of an operation that needs more than its Work.Max, which says
-// nothing about the value. errors.Is finds it in a *CallError and in a *lazejson.Error with the code
+// 2^28 bytes or more. It is also the error of an operation that needs more than its Work.Memory, which
+// says nothing about the value. errors.Is finds it in a *CallError and in a *lazejson.Error with the code
 // "too_large".
-var ErrTooLarge = valid.ErrArena
+var ErrTooLarge = errors.New("laze: too large")
 
 // MaxSize is the most bytes an arena can hold.
 const MaxSize uint32 = 1<<32 - 1
@@ -75,6 +75,16 @@ func (a *Arena) NewString(s string) (String, error) {
 // NewBytes allocates a copy of b as a list of u8, the handle a field of a generated list of u8
 // wraps.
 func (a *Arena) NewBytes(b []byte) (List, error) { return newBytes(a, b) }
+
+// Write appends b to the arena, as an io.Writer. An arena that only Write has added to holds what was
+// written from Reserved to Len. It fails with ErrTooLarge if b doesn't fit.
+func (a *Arena) Write(b []byte) (int, error) {
+	at, ok := a.in().Alloc(uint32(min(uint64(len(b)), uint64(MaxSize))), 1)
+	if !ok {
+		return 0, ErrTooLarge
+	}
+	return copy(a.in().Bytes()[at:], b), nil
+}
 
 // newBytes allocates a copy of s, at pointer 1 when empty.
 func newBytes[S string | []byte](a *Arena, s S) (List, error) {

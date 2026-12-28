@@ -25,10 +25,12 @@ func traps(t *testing.T, want string, f func()) {
 	f()
 }
 
+func init() { Start(make([]byte, 1<<20)) }
+
 func TestRealloc(t *testing.T) {
 	traps(t, "only allocates and frees", func() { Realloc(1, 0, 1, 4) })
 	traps(t, "alignment", func() { Realloc(0, 0, 4, 4) })
-	traps(t, "2^28", func() { Realloc(0, 0, 1, lazewasm.MaxLen) })
+	traps(t, "no room", func() { Realloc(0, 0, 1, 1<<20) })
 	var at [MaxBuffers]uint32
 	for i := range at {
 		at[i] = Realloc(0, 0, 1, uint32(i))
@@ -84,21 +86,38 @@ func TestExport(t *testing.T) {
 	p := Realloc(0, 0, 1, uint32(len(in)))
 	copy(find(p, 2).b, in)
 	Export(fill{probe, 2}, 0, []uint64{uint64(p), uint64(len(in))})
-	// The guest holds the argument, then the result, whose pair ends its bytes.
+	// The guest holds the argument, then the result, which the pair points to.
 	r := state.held[1]
-	pair := r.b[len(r.b)-8:]
-	if at := binary.LittleEndian.Uint32(pair); r.n != 2 || at != r.at || string(r.b[at-addr(r.b):][:2]) != "hi" {
-		t.Errorf("a result of %d bytes at %d, with the pair %v", r.n, r.at, pair)
+	if at, n := binary.LittleEndian.Uint32(state.pair[:]), binary.LittleEndian.Uint32(state.pair[4:]); n != 2 || at != r.at || string(r.b) != "hi" {
+		t.Errorf("a result of %q at %d, with the pair %d, %d", r.b, r.at, at, n)
 	}
-	Realloc(r.at, r.n, 1, 0)
+	Realloc(r.at, 2, 1, 0)
 	Export(fill{x: probe}, 1, nil)
 	r = state.held[1]
-	if want := []byte{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0}; !bytes.Equal(r.b[:r.n], want) {
-		t.Errorf("a point of the bytes %v, want %v", r.b[:r.n], want)
+	if want := []byte{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0}; !bytes.Equal(r.b, want) {
+		t.Errorf("a point of the bytes %v, want %v", r.b, want)
 	}
-	Realloc(r.at, r.n, 1, 0)
+	Realloc(r.at, uint32(len(r.b)), 1, 0)
 	traps(t, "no room", func() { Export(fill{probe, lazewasm.MaxLen}, 0, []uint64{uint64(p), uint64(len(in))}) })
 	Realloc(p, uint32(len(in)), 1, 0)
+}
+
+// A call of an export allocates nothing, and leaves all of the guest's memory free.
+func TestExportAllocs(t *testing.T) {
+	doc := `{"$schema":"laze:schema","$package":"example:abi","probe":{"$type":"interface","echo":{"$type":"func","params":{"text":"string"},"result":"string"}}}`
+	probe, _ := lazetest.Must(lazetest.Build(doc, lazetest.NoDocuments)).Interface("probe")
+	var impl laze.Implementation = fill{probe, 2}
+	raw := make([]uint64, 2)
+	if n := testing.AllocsPerRun(10, func() {
+		p := Realloc(0, 0, 1, 2)
+		copy(find(p, 2).b, "hi")
+		raw[0], raw[1] = uint64(p), 2
+		Export(impl, 0, raw)
+		Realloc(p, 2, 1, 0)
+		Realloc(binary.LittleEndian.Uint32(state.pair[:]), 2, 1, 0)
+	}); n != 0 || len(state.work.Memory) != len(state.memory) {
+		t.Errorf("%v allocations, and %d of %d bytes free", n, len(state.work.Memory), len(state.memory))
+	}
 }
 
 // broken is host code of the interface probe that leaves the box of its result unset, after the host
@@ -124,10 +143,10 @@ func TestExportInvalidResult(t *testing.T) {
 	traps(t, "the result is not valid: null_box", func() { Export(broken{fill{x: probe}, false}, 0, nil) })
 	Export(broken{fill{x: probe}, true}, 0, nil)
 	r := state.held[0]
-	if r.n != 0 {
-		t.Errorf("a result of %d bytes after a refusal", r.n)
+	if len(r.b) != 0 {
+		t.Errorf("a result of %d bytes after a refusal", len(r.b))
 	}
-	Realloc(r.at, r.n, 1, 0)
+	Realloc(r.at, 0, 1, 0)
 	state.refused = false
 }
 
@@ -157,7 +176,7 @@ func TestImportArgumentStays(t *testing.T) {
 		}
 		return 0
 	})
-	if err := f.Call(context.Background(), new(laze.Work), 0, args, laze.View{}); err != nil || !called {
+	if err := laze.Call(context.Background(), f, &laze.Work{Memory: make([]byte, 1<<20)}, 0, args, laze.View{}); err != nil || !called {
 		t.Errorf("called %v, %v", called, err)
 	}
 }

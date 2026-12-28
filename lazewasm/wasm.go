@@ -20,8 +20,6 @@ import (
 	"unicode/utf8"
 
 	"laze.build/laze"
-	"laze.build/laze/internal/arena"
-	"laze.build/laze/internal/valid"
 )
 
 // MaxLen bounds the bytes that cross a call, which are fewer.
@@ -198,10 +196,10 @@ var (
 
 // Lower returns the bytes that arg, of type t in memory, passes as: the text, the bytes of a list
 // of u8, or a contained value's arena. It validates a value, and copies one that is not contained, or
-// that shares memory, into cp, which it empties first. The copy shares nothing.
+// that shares memory, into the start of work.Memory, which it takes. cp becomes the arena of the copy.
 //
-// It fails too_large if the bytes are MaxLen or more, or work or cp has no room, and call_failed if
-// arg is not valid. Text must be UTF-8.
+// It fails too_large if the bytes are MaxLen or more, or work has no room, and call_failed if arg is not
+// valid. Text must be UTF-8.
 func Lower(t laze.Type, arg laze.Arg, work *laze.Work, cp *laze.Arena) ([]byte, error) {
 	return lower(t, arg, work, cp, "an argument")
 }
@@ -219,12 +217,7 @@ func lower(t laze.Type, arg laze.Arg, work *laze.Work, cp *laze.Arena, name stri
 		}
 	case laze.ArgBytes:
 	default:
-		v := arg.Value
-		if arg.Kind == laze.ArgList {
-			v = arg.List.View()
-		}
-		a, err := valid.Contained(t.Linked, t.Index, uint8(arg.Kind), (*arena.Arena)(v.Arena), v.Offset, arg.List.Len(),
-			valid.Work(work), (*arena.Arena)(cp))
+		a, err := t.ContainArg(work, arg, cp)
 		if err == laze.ErrTooLarge {
 			return nil, errTooLarge
 		}

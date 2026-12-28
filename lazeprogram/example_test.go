@@ -20,7 +20,7 @@ func ExampleRules_Check() {
 		panic(err)
 	}
 	var in laze.Arena
-	var work laze.Work
+	work := laze.Work{Memory: make([]byte, 1<<20)}
 	user, err := hello.NewUser(&in)
 	if err != nil {
 		panic(err)
@@ -49,7 +49,7 @@ func ExampleInstantiate() {
 		panic(err)
 	}
 	ctx := context.Background()
-	instance, err := lazeprogram.Instantiate(ctx, set)
+	instance, err := lazeprogram.Instantiate(ctx, &laze.Work{Memory: make([]byte, 1<<20)}, set)
 	if err != nil {
 		panic(err)
 	}
@@ -60,7 +60,7 @@ func ExampleInstantiate() {
 	}
 
 	var in laze.Arena
-	var work laze.Work
+	work := laze.Work{Memory: make([]byte, 1<<20)}
 	reply, err := hello.NewReply(&in)
 	if err != nil {
 		panic(err)

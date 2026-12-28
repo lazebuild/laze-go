@@ -45,7 +45,7 @@ func TestValuesSuite(t *testing.T) {
 	for i, c := range cases {
 		src := laze.Value{Type: lookup(t, models[c.Schema], c.Type), View: view(lazetest.Unhex(t, c.Arena), c.Root)}
 		got, want := "ok", "ok"
-		if _, err := laze.Validate(new(laze.Work), src); err != nil {
+		if _, err := laze.Validate(&laze.Work{Memory: make([]byte, 1<<20)}, src); err != nil {
 			got = err.Error()
 		}
 		if c.Invalid != nil {
@@ -77,7 +77,7 @@ func BenchmarkValidate(b *testing.B) {
 		}
 	}
 	b.Run("validate", func(b *testing.B) {
-		var work laze.Work
+		work := laze.Work{Memory: make([]byte, 1<<20)}
 		for b.Loop() {
 			for _, v := range vs {
 				if _, err := laze.Validate(&work, v); err != nil {

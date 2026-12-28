@@ -72,7 +72,7 @@ func (x pagesHost) Call(ctx context.Context, work *laze.Work, member uint32, arg
 	}
 	switch member {
 	case 0:
-		return x.host.Home(ctx, work, hello.Reply{VIEW: args[0].Value}, PagesHomeOutput{Out: args[1].Sink, Reports: args[2].Values})
+		return x.host.Home(ctx, work, hello.Reply{VIEW: args[0].Value}, PagesHomeOutput{Out: &args[1].Sink, Reports: &args[2].Sink})
 	}
 	return nil
 }
@@ -98,8 +98,8 @@ type pagesCaller struct {
 func (c *pagesCaller) Home(ctx context.Context, work *laze.Work, in hello.Reply, out PagesHomeOutput) error {
 	args := []laze.Arg{
 		{Kind: laze.ArgValue, Value: in.VIEW},
-		{Kind: laze.ArgSink, Sink: out.Out},
-		{Kind: laze.ArgValues, Values: out.Reports},
+		{Kind: laze.ArgSink, Sink: laze.MakeSink(out.Out)},
+		{Kind: laze.ArgValues, Sink: laze.Sink{Values: out.Reports}},
 	}
 	return laze.Call(ctx, c.impl, work, c.members[0], args, laze.View{})
 }

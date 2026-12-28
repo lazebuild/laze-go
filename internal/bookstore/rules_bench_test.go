@@ -28,7 +28,7 @@ func BenchmarkRulesCheck(b *testing.B) {
 		x.SetGivenName(str(a, "Terry"))
 	}
 	bk.SetAuthor(au)
-	var work laze.Work
+	work := laze.Work{Memory: make([]byte, 1<<20)}
 	for b.Loop() {
 		for _, err := range r.Check(&work, bk.VALUE()) {
 			if err != nil {

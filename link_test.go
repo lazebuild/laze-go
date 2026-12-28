@@ -35,11 +35,15 @@ func (c countdown) Call(ctx context.Context, work *laze.Work, member uint32, arg
 
 func TestCallsNestInOneWork(t *testing.T) {
 	var a laze.Arena
-	var work laze.Work
+	work := laze.Work{Memory: make([]byte, 1<<20)}
 	for range 2 {
 		out := lazetest.Must(a.New(8, 8))
-		if err := laze.Call(context.Background(), countdown{}, &work, 0, []laze.Arg{{Bits: 100}}, out); out.U64(0) != 100 || err != nil {
+		if err := laze.Call(context.Background(), countdown{}, &work, 0, []laze.Arg{{Bits: 63}}, out); out.U64(0) != 63 || err != nil {
 			t.Fatalf("%d calls, %v", out.U64(0), err)
+		}
+		// One more has an argument past the 64 that a Work holds.
+		if err := laze.Call(context.Background(), countdown{}, &work, 0, []laze.Arg{{Bits: 64}}, out); err != laze.ErrTooLarge {
+			t.Fatalf("65 arguments: %v", err)
 		}
 	}
 }
@@ -81,7 +85,7 @@ func TestEmptyListArgument(t *testing.T) {
 		"i":{"$type":"interface","f":{"$type":"func","params":{"l":"l","m":"m"}}}}`, lazetest.NoDocuments)).Interface("i")
 	var a laze.Arena
 	arg := laze.Arg{Kind: laze.ArgList, List: lazetest.Must(a.NewList(0, 8, 4))}
-	if err := x.CheckArgs(0, []laze.Arg{arg, arg}, new(laze.Work)); err != nil {
+	if err := x.CheckArgs(0, []laze.Arg{arg, arg}, &laze.Work{Memory: make([]byte, 1<<20)}); err != nil {
 		t.Error(err)
 	}
 }

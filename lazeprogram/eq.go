@@ -175,7 +175,7 @@ func (m *machine) nextPair(last int) (x, y slot, done, unequal, ok bool) {
 			ft, o = b.field(f.t, i)
 		}
 	case i == 0:
-		ft, o = b.caseOf(f.t, disc(n, m.r.mems[ma], a)), n.align
+		ft, o = b.caseOf(f.t, disc(n, m.mems[ma], a)), n.align
 	}
 	if ft == noNode {
 		return slot{}, slot{}, true, false, true
@@ -225,11 +225,11 @@ func (m *machine) compare(x, y slot) (eq, enter bool, f frame, ok bool) {
 		n := &m.r.b.nodes[t]
 		switch n.kind {
 		case layout.NodeKindFlags:
-			return le(m.r.mems[ma], a, n.size) == le(m.r.mems[mb], b, n.size), false, f, true
+			return le(m.mems[ma], a, n.size) == le(m.mems[mb], b, n.size), false, f, true
 		case layout.NodeKindVariant, layout.NodeKindResult:
-			d := disc(n, m.r.mems[ma], a)
+			d := disc(n, m.mems[ma], a)
 			switch {
-			case d != disc(n, m.r.mems[mb], b):
+			case d != disc(n, m.mems[mb], b):
 				return false, false, f, true
 			case m.r.b.caseOf(t, d) == noNode:
 				return true, false, f, true

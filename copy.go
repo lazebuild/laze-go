@@ -24,9 +24,8 @@ func Copy(dst *Arena, v Value) (Value, error) {
 // allocates them. If dst's arena has no room, it fails with ErrTooLarge, and dst is part of a value to
 // discard.
 func CopyAt(dst View, v Value) error {
-	var stack copyStack
 	c := copier{dst: (*arena.Arena)(dst.Arena), src: v.View.Arena.Bytes()}
-	c.run(append(stack[:0], copyWork{t: v.Type.Deref(), off: v.View.Offset, at: dst.Offset}))
+	c.value(v.Type.Deref(), v.View.Offset, dst.Offset)
 	if c.full {
 		return ErrTooLarge
 	}
@@ -37,11 +36,10 @@ func CopyAt(dst View, v Value) error {
 // room, it fails with ErrTooLarge and leaves dst as it was.
 func copyTo(t Type, dst *arena.Arena, src []byte, off uint32) (uint32, error) {
 	n := dst.Len()
-	var stack copyStack
 	c := copier{dst: dst, src: src}
-	work, at := c.region(stack[:0], t.Deref(), off)
-	c.run(work)
-	if c.full {
+	t = t.Deref()
+	at := c.region(t)
+	if c.value(t, off, at); c.full {
 		dst.Rewind(n)
 		return 0, ErrTooLarge
 	}
@@ -57,30 +55,28 @@ func (t Type) copyArg(dst *Arena, a Arg) bool {
 	if !ok {
 		return false
 	}
-	var stack copyStack
-	work := stack[:0]
 	c := copier{dst: dst.in()}
 	switch a.Kind {
 	case ArgList:
 		c.src = a.List.arena.Bytes()
-		work = c.list(work, t.child(n.elem()), a.List.ptr, a.List.n, at)
+		c.run(c.list(t.child(n.elem()), a.List.ptr, a.List.n, at))
 	case ArgBox:
 		c.src = a.Value.Arena.Bytes()
-		work, a.Value.Offset = c.region(work, t.child(n.elem()), a.Value.Offset)
-		c.putU32(at, a.Value.Offset)
+		elem := t.child(n.elem())
+		to := c.region(elem)
+		c.putU32(at, to)
+		c.value(elem, a.Value.Offset, to)
 	default:
 		c.src = a.Value.Arena.Bytes()
-		work = append(work, copyWork{t: t, off: a.Value.Offset, at: at})
+		c.value(t, a.Value.Offset, at)
 	}
-	c.run(work)
 	return !c.full
 }
 
 // copier allocates each region zeroed and copies only the bytes of the values in it, so padding
 // and unused payload bytes are never written.
 //
-// Its methods take the copies left to do, last first, and return them with those they add. So a value
-// can nest deeper than the native stack, and regions stay in depth-first order.
+// It keeps the lists and records it is in on a stack as deep as a value nests, and not on the native one.
 type copier struct {
 	dst *arena.Arena
 	src []byte
@@ -88,29 +84,56 @@ type copier struct {
 	full bool
 }
 
-// copyWork is a deferred fill(t, off, at), or with elems the fills of n elements from there. t is
-// dereferenced.
-type copyWork struct {
-	t          Type
-	off, at, n uint32
-	elems      bool
+// parts are the parts left of a value to copy from off to at, zeroed bytes: parts i to n - 1, which are
+// the elements of a list or the entries of a map, each of type t, or with fields those of a record or tuple
+// of type t. t is dereferenced.
+type parts struct {
+	t       Type
+	off, at uint32
+	i, n    uint32
+	fields  bool
 }
 
-// copyStack is room for the copies left to do of most values.
-type copyStack [32]copyWork
+// value copies the value at off of type t, dereferenced, to the zeroed bytes at at, and what it points to
+// to regions of their own, in depth-first order.
+func (c *copier) value(t Type, off, at uint32) {
+	if !c.full {
+		c.run(c.fill(t, off, at))
+	}
+}
 
-func (c *copier) run(work []copyWork) {
-	for len(work) > 0 && !c.full {
-		w := work[len(work)-1]
-		work = work[:len(work)-1]
-		if !w.elems {
-			work = c.fill(work, w.t, w.off, w.at)
-			continue
+// run copies the parts of w, and of each value they open.
+func (c *copier) run(w parts) {
+	if w.n == 0 {
+		return
+	}
+	// The values that w is in, each of which has parts left and is a level deeper than the one before.
+	var stack [maxDepth]parts
+	depth := 0
+	for !c.full {
+		t, off, at := w.t, w.off, w.at
+		if n := t.node(); w.fields {
+			fo, ft := n.field(w.i)
+			t, off, at = t.child(ft), off+fo, at+fo
+		} else {
+			w.off, w.at = off+n.size(), at+n.size()
 		}
-		if w.n > 0 {
-			size := w.t.node().size()
-			work = append(work, copyWork{w.t, w.off + size, w.at + size, w.n - 1, true})
-			work = c.fill(work, w.t, w.off, w.at)
+		w.i++
+		open := c.fill(t, off, at)
+		// A value closes before its last part opens, so a chain of last parts keeps nothing.
+		switch done := w.i == w.n; {
+		case open.n > 0:
+			if !done {
+				stack[depth] = w
+				depth++
+			}
+			w = open
+		case done:
+			if depth == 0 {
+				return
+			}
+			depth--
+			w = stack[depth]
 		}
 	}
 }
@@ -126,59 +149,64 @@ func (c *copier) bytes(off, n, align uint32) (uint32, bool) {
 	return at, ok
 }
 
-// region allocates a zeroed value behind a pointer, leaving its fill in work, and returns its
-// offset, or 0 if dst has no room.
-func (c *copier) region(work []copyWork, t Type, off uint32) ([]copyWork, uint32) {
+// region allocates a zeroed value of type t, and returns its offset, or 0 if dst has no room.
+func (c *copier) region(t Type) uint32 {
 	n := t.node()
 	at, ok := c.dst.Alloc(n.size(), n.align())
-	if !ok {
-		c.full = true
-		return work, 0
-	}
-	return append(work, copyWork{t: t, off: off, at: at}), at
+	c.full = c.full || !ok
+	return at
 }
 
-// fill writes the value at off to the zeroed bytes at `at`, copying what its pointers refer to and
-// leaving their fills in work.
-func (c *copier) fill(work []copyWork, t Type, off, at uint32) []copyWork {
-	n := t.node()
-	switch k := n.kind(); {
-	case isText(k):
-		c.str(c.u32(off), c.u32(off+4), at)
-	case k == kindList && n.length() > 0:
-		if elem := t.child(n.elem()); !flat(elem.node().kind()) {
-			return append(work, copyWork{elem, off, at, n.length(), true})
-		}
-		c.move(off, at, n.size())
-	case k == kindList || k == kindMap:
-		return c.list(work, t.child(n.elem()), c.u32(off), c.u32(off+4), at)
-	case k == kindRecord || k == kindTuple:
-		for i := n.fieldCount(); i > 0; i-- {
-			fo, ft := n.field(i - 1)
-			work = append(work, copyWork{t: t.child(ft), off: off + fo, at: at + fo})
-		}
-	case k == kindBox:
-		work, ptr := c.region(work, t.child(n.elem()), c.u32(off))
-		c.putU32(at, ptr)
-		return work
-	case k == kindOption:
-		if some := c.src[off]; some != 0 {
-			p := n.payloadOffset()
+// fill copies the value at off to the zeroed bytes at at, following boxes, options and payloads up to a
+// value with parts, and returns those, or none.
+func (c *copier) fill(t Type, off, at uint32) parts {
+	for {
+		n := t.node()
+		switch k := n.kind(); {
+		case isText(k):
+			c.str(c.u32(off), c.u32(off+4), at)
+			return parts{}
+		case k == kindList && n.length() > 0:
+			if elem := t.child(n.elem()); !flat(elem.node().kind()) {
+				return parts{t: elem, off: off, at: at, n: n.length()}
+			}
+			c.move(off, at, n.size())
+			return parts{}
+		case k == kindList || k == kindMap:
+			return c.list(t.child(n.elem()), c.u32(off), c.u32(off+4), at)
+		case k == kindRecord || k == kindTuple:
+			return parts{t: t, off: off, at: at, n: n.fieldCount(), fields: true}
+		case k == kindBox:
+			t, off = t.child(n.elem()), c.u32(off)
+			to := c.region(t)
+			if c.full {
+				return parts{}
+			}
+			c.putU32(at, to)
+			at = to
+		case k == kindOption:
+			some := c.src[off]
+			if some == 0 {
+				return parts{}
+			}
 			c.dst.Mem(at)[0] = some
-			return append(work, copyWork{t: t.child(n.elem()), off: off + p, at: at + p})
-		}
-	case k == kindVariant || k == kindResult:
-		c.move(off, at, n.discSize())
-		var disc [4]byte
-		copy(disc[:], c.src[off:off+n.discSize()])
-		if ct, ok := n.caseTy(binary.LittleEndian.Uint32(disc[:])); ok {
 			p := n.payloadOffset()
-			return append(work, copyWork{t: t.child(ct), off: off + p, at: at + p})
+			t, off, at = t.child(n.elem()), off+p, at+p
+		case k == kindVariant || k == kindResult:
+			c.move(off, at, n.discSize())
+			var disc [4]byte
+			copy(disc[:], c.src[off:off+n.discSize()])
+			ct, ok := n.caseTy(binary.LittleEndian.Uint32(disc[:]))
+			if !ok {
+				return parts{}
+			}
+			p := n.payloadOffset()
+			t, off, at = t.child(ct), off+p, at+p
+		default:
+			c.move(off, at, n.size())
+			return parts{}
 		}
-	default:
-		c.move(off, at, n.size())
 	}
-	return work
 }
 
 // str copies the n bytes of a string at ptr, and writes their new offset and length at `at`, or
@@ -193,25 +221,26 @@ func (c *copier) str(ptr, n, at uint32) {
 	}
 }
 
-// list copies the count elements or entries at ptr of type elem, leaving their fills in work, and
-// writes their new offset and count at `at`, or nothing if dst has no room. Elements without pointers
-// or padding are copied whole.
-func (c *copier) list(work []copyWork, elem Type, ptr, count, at uint32) []copyWork {
+// list allocates the count elements or entries at ptr of type elem, writes their new offset and count at
+// at, and returns them to copy. Elements without pointers or padding are copied here. It writes nothing if
+// dst has no room.
+func (c *copier) list(elem Type, ptr, count, at uint32) parts {
 	e := elem.node()
 	moved, ok := e.align(), true
+	var left parts
 	switch {
 	case count == 0:
 	case flat(e.kind()):
 		moved, ok = c.bytes(ptr, count*e.size(), e.align())
 	default:
 		moved, ok = c.dst.Alloc(count*e.size(), e.align())
-		work = append(work, copyWork{elem, ptr, moved, count, true})
+		left = parts{t: elem, off: ptr, at: moved, n: count}
 	}
-	if ok {
-		c.putPair(at, moved, count)
+	if c.full = !ok; c.full {
+		return parts{}
 	}
-	c.full = !ok
-	return work
+	c.putPair(at, moved, count)
+	return left
 }
 
 // move copies n bytes from src at off to dst at `at`.

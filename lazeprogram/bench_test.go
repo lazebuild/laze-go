@@ -136,7 +136,7 @@ func BenchmarkCheck(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
-			var work laze.Work
+			work := laze.Work{Memory: make([]byte, 1<<20)}
 			b.ReportAllocs()
 			for b.Loop() {
 				if n, err := violations(r, &work, w.v); err != nil || n != w.violations {
@@ -283,7 +283,7 @@ func loadPage(tb testing.TB, mode lazeschema.Mode, types, body, name string, dat
 		tb.Fatal(err)
 	}
 	site, _ := l.Interface("site")
-	in, err := lazeprogram.Instantiate(context.Background(), set, &host{site, map[string]json.RawMessage{"site." + name: v}})
+	in, err := lazeprogram.Instantiate(context.Background(), &laze.Work{Memory: make([]byte, 1<<20)}, set, &host{site, map[string]json.RawMessage{"site." + name: v}})
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -303,7 +303,7 @@ func newRender(e *lazeprogram.Export, out io.Writer) *pageRender {
 }
 
 func (r *pageRender) render(work *laze.Work) error {
-	return r.e.Call(context.Background(), work, 0, r.args, laze.View{})
+	return laze.Call(context.Background(), r.e, work, 0, r.args, laze.View{})
 }
 
 func TestBenchPages(t *testing.T) {
@@ -322,7 +322,7 @@ func TestBenchPages(t *testing.T) {
 			strings.NewReplacer("%20&amp;%20", "%20%26%20", "#ZgotmplZ", "about:invalid#laze")},
 	} {
 		var l bytes.Buffer
-		if err := newRender(c.laze, &l).render(new(laze.Work)); err != nil {
+		if err := newRender(c.laze, &l).render(&laze.Work{Memory: make([]byte, 1<<20)}); err != nil {
 			t.Fatal(err)
 		}
 		var g bytes.Buffer
@@ -343,7 +343,7 @@ func TestBenchPages(t *testing.T) {
 // Work of its own.
 func bench(b *testing.B, name string, f func(work *laze.Work) error) {
 	b.Run(name, func(b *testing.B) {
-		var work laze.Work
+		work := laze.Work{Memory: make([]byte, 1<<20)}
 		b.ReportAllocs()
 		for b.Loop() {
 			if err := f(&work); err != nil {
@@ -354,7 +354,7 @@ func bench(b *testing.B, name string, f func(work *laze.Work) error) {
 	b.Run(name+"/parallel", func(b *testing.B) {
 		b.ReportAllocs()
 		b.RunParallel(func(pb *testing.PB) {
-			var work laze.Work
+			work := laze.Work{Memory: make([]byte, 1<<20)}
 			for pb.Next() {
 				if err := f(&work); err != nil {
 					b.Error(err)
@@ -396,7 +396,7 @@ func BenchmarkMixedPage(b *testing.B) {
 	d := mixedData()
 	e := loadPage(b, lazeschema.HTML, mixedTypes, mixedPage, "page", d)
 	b.Run("native-html-view", func(b *testing.B) {
-		var work laze.Work
+		work := laze.Work{Memory: make([]byte, 1<<20)}
 		r := newRender(e, io.Discard)
 		b.ReportAllocs()
 		for b.Loop() {
@@ -433,9 +433,9 @@ func BenchmarkHostCall(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		args := []laze.Arg{{Kind: laze.ArgSink, Sink: io.Discard}}
+		args := []laze.Arg{{Kind: laze.ArgSink, Sink: laze.MakeSink(io.Discard)}}
 		bench(b, c.name, func(work *laze.Work) error {
-			return e.Call(b.Context(), work, 0, args, laze.View{})
+			return laze.Call(b.Context(), e, work, 0, args, laze.View{})
 		})
 	}
 }

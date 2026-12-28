@@ -13,7 +13,6 @@ import (
 	"laze.build/laze/internal/arena"
 	"laze.build/laze/internal/layout"
 	"laze.build/laze/internal/program"
-	"laze.build/laze/internal/valid"
 	"laze.build/laze/lazehtml"
 )
 
@@ -38,7 +37,7 @@ func LoadSet(file []byte, packages ...*laze.Linked) (*Set, error) {
 		return nil, errors.New("the file is not a program's .laze file of this laze: bad_header at offset 0")
 	}
 	p := program.Program{VIEW: laze.View{Arena: (*laze.Arena)(arena.Static(file, len(file))), Offset: laze.Reserved}}
-	var work laze.Work
+	work := laze.Work{Memory: make([]byte, len(file)/2)}
 	if _, err := laze.Validate(&work, p.VALUE()); err != nil {
 		return nil, fmt.Errorf("the set's program is not valid for version %d, %v: compile the set again, with a laze compile or library that writes version %d", Version, err, Version)
 	}
@@ -143,9 +142,9 @@ type Instance struct {
 }
 
 // Instantiate links s to impls, one for each interface it imports and uses, in any order. Then it
-// reads each value the set uses, in ctx, and validates it. It fails with a *laze.BindError if
+// reads each value the set uses, in ctx and work, and validates it. It fails with a *laze.BindError if
 // impls do not match the imports, and with the error of a value that fails or is not valid.
-func Instantiate(ctx context.Context, s *Set, impls ...laze.Implementation) (*Instance, error) {
+func Instantiate(ctx context.Context, work *laze.Work, s *Set, impls ...laze.Implementation) (*Instance, error) {
 	p := s.p
 	b := s.b
 	imports := p.Imports()
@@ -192,7 +191,6 @@ func Instantiate(ctx context.Context, s *Set, impls ...laze.Implementation) (*In
 	}
 	// Each value as it is in the arena, then its slot.
 	var out laze.Arena
-	var work laze.Work
 	offs := make([]uint32, 0, len(values))
 	for j, v := range p.Values().All() {
 		k := v.Import()
@@ -203,12 +201,12 @@ func Instantiate(ctx context.Context, s *Set, impls ...laze.Implementation) (*In
 		x := laze.Value{Type: t}
 		var err error
 		if x.View, err = t.New(&out); err == nil {
-			err = bound[k].Implementation.Call(ctx, &work, bound[k].Members[values[j]], nil, x.View)
+			err = laze.Call(ctx, bound[k].Implementation, work, bound[k].Members[values[j]], nil, x.View)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("the value %s: %w", name, err)
 		}
-		if _, err := laze.Validate(&work, x); err != nil {
+		if _, err := laze.Validate(work, x); err != nil {
 			return nil, fmt.Errorf("the value %s: it is not valid: %w", name, err)
 		}
 		c, err := laze.Copy(&in.values, x)
@@ -219,7 +217,7 @@ func Instantiate(ctx context.Context, s *Set, impls ...laze.Implementation) (*In
 	}
 	var m machine
 	m.r = run{b: b, p: &s.bound}
-	m.r.arenas[0], m.r.mems[0] = &in.values, in.values.Bytes()
+	m.arenas[0], m.mems[0] = &in.values, in.values.Bytes()
 	m.limits.Steps = math.MaxUint64
 	for j, v := range p.Values().All() {
 		sl, _ := m.read(0, s.bound.types[v.Type()], offs[j], false)
@@ -273,53 +271,50 @@ func (e *Export) Height() uint32 { return e.in.height }
 //
 //	args := []laze.Arg{
 //		{Kind: laze.ArgValue, Value: order.VIEW},
-//		{Kind: laze.ArgSink, Sink: w},
-//		{Kind: laze.ArgValues, Values: laze.ValuesFunc(func(v laze.View) error {
+//		{Kind: laze.ArgSink, Sink: laze.MakeSink(w)},
+//		{Kind: laze.ArgValues, Sink: laze.Sink{Values: laze.ValuesFunc(func(v laze.View) error {
 //			log.Print(lazehtml.Report{VIEW: v})
 //			return nil
-//		})},
+//		})}},
 //	}
-//	err := export.Call(ctx, &work, member, args, laze.View{})
+//	err := laze.Call(ctx, export, &work, member, args, laze.View{})
 //
 // The output arrives in writes of at most Chunk bytes. A render that fails has written part of it,
 // which the caller discards. An error is a *laze.CallError. In it, errors.As finds the *RenderError of
 // a limit, a value with no text, a failed call or arguments the export does not take, and errors.Is
 // finds the error of a sink that failed, and laze.ErrTooLarge if work can't hold what the render needs.
 //
-// The calls that a render makes run in ctx, and in a laze.Work of the render's, with the limits and
-// the memory that the render has left. What they spend there counts as the render's. A render in a work
-// that has rendered as much allocates nothing but an error, unless its buffers are so much larger than
-// what they hold that it gives some back. It panics if work.Limits gives a depth of more than MaxDepth.
+// The calls that a render makes run in ctx and in work, with the limits and the memory that the render has
+// left. What they spend there counts as the render's. A render allocates nothing but an error. It panics
+// if work.Limits gives a depth of more than MaxDepth.
 func (e *Export) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, _ laze.View) error {
-	st, w := begin(work)
-	defer st.end(work, w)
-	err := e.run(ctx, st, w, member, args, work.Limits)
+	var m machine
+	defer m.spend(work)
+	err := e.run(ctx, &m, work, member, args)
 	if err == nil {
 		return nil
 	}
 	code, message := "call_failed", err.Error()
 	var limit laze.Limit
 	switch {
-	case st.m.stop == stopRefused:
+	case m.stop == stopRefused:
 		code, message = "refused", ""
 	case errors.Is(err, laze.ErrTooLarge):
 		code, message = "too_large", ""
-	case errors.As(err, &limit):
+	case errors.As(err, &limit) && limit != laze.OutputLimit:
 		code, message = string(limit), ""
 	}
 	return &laze.CallError{Code: code, Message: message, Err: err}
 }
 
 // run renders, in the order of laze spec/template.md Cost: the arguments, which it validates and whose
-// size fixes the limits if l is nil, then the program.
-func (e *Export) run(ctx context.Context, st *state, work *arena.Work, member uint32, args []laze.Arg, l *laze.Limits) error {
+// size fixes the limits if work has none, then the program. The sinks of args are afterwards as the render
+// left them.
+func (e *Export) run(ctx context.Context, m *machine, work *laze.Work, member uint32, args []laze.Arg) error {
 	in := e.in
 	s := in.set
 	p := s.p
 	i := e.iface
-	// A render that fails before it runs spends nothing.
-	st.m.limit(laze.Limits{})
-	st.m.stop = stopNone
 	if member >= uint32(len(e.funcs)) || e.funcs[member] == noNode {
 		return &RenderError{Message: i.Name() + " has no func " + strconv.FormatUint(uint64(member), 10) + " that the set exports"}
 	}
@@ -343,28 +338,26 @@ func (e *Export) run(ctx context.Context, st *state, work *arena.Work, member ui
 			return &RenderError{Message: what(j) + " is not of its type"}
 		}
 	}
-	st.out = render{sink: args[values].Sink, holes: s.holes}
+	m.render = render{sink: args[values].Sink, holes: s.holes}
+	defer func() { args[values].Sink = m.render.sink }()
 	if n > values+1 {
-		st.out.reports = args[values+1].Values
+		m.render.reports = args[values+1].Sink
 	}
-	args = args[:values]
-	m := &st.m
-	m.r = run{b: s.b, p: &s.bound, values: in.slots, enc: &st.enc, out: &st.out}
-	m.r.arenas[0], m.r.mems[0] = &in.values, in.values.Bytes()
-	plan := runPlan(s.bound.sizes, len(args), [regions]int{}, [regions]int{regOut: 2 * Chunk})
-	if !m.ready(work, &plan, laze.Limits{}) {
-		return laze.ErrTooLarge
-	}
+	params := args[:values]
+	m.r = run{b: s.b, p: &s.bound, values: in.slots}
+	m.arenas[0], m.mems[0] = &in.values, in.values.Bytes()
+	limits := work.Limits
+	limited := limits != laze.Limits{}
 	most := uint64(laze.MaxLimitBytes)
-	if l != nil {
-		most = min(l.Bytes, laze.MaxLimitBytes)
+	if limited {
+		most = min(limits.Bytes, most)
 	}
 	// size is the size of the arguments, and counted what they count toward the bytes limit
 	// before any is bound: 8 each, and the bytes a string or bytes holds or a value in memory spans, with
 	// the pointer of a box and the pointer and length of a list.
 	var size, counted uint64
 	used := uint8(0)
-	for j, a := range args {
+	for j, a := range params {
 		t := i.ParamType(member, uint32(j))
 		kind := t.ArgKind()
 		if counted += 8; counted > most {
@@ -380,29 +373,24 @@ func (e *Export) run(ctx context.Context, st *state, work *arena.Work, member ui
 			if kind == laze.ArgText && !utf8.Valid(a.Bytes) {
 				return &RenderError{Message: what(uint32(j)) + ": text that is not UTF-8"}
 			}
-			m.r.arenas[used+1], m.r.mems[used+1] = nil, a.Bytes
+			m.arenas[used+1], m.mems[used+1] = nil, a.Bytes
 		default:
 			at, around := a.Value, uint64(0)
-			var err error
 			switch kind {
 			case laze.ArgList:
 				at, around = a.List.View(), 8
-				n, span, err = valid.List(t.Linked, t.Index, at.Arena.Bytes(), at.Offset, a.List.Len(), m.work, &m.memory)
 			case laze.ArgBox:
 				around = 4
-				t = s.b.typeOf(s.b.elem(s.b.data[s.b.id(t)]))
-				fallthrough
-			default:
-				n, span, err = valid.In(t.Linked, t.Index, at.Arena.Bytes(), at.Offset, m.work, &m.memory)
 			}
+			x, err := t.ValidateArg(work, a)
 			switch {
-			case errors.Is(err, valid.ErrArena):
+			case errors.Is(err, laze.ErrTooLarge):
 				return laze.ErrTooLarge
 			case err != nil:
 				return &RenderError{Message: what(uint32(j)) + ": " + err.Error()}
 			}
-			n, span = n+around, span+around
-			m.r.arenas[used+1], m.r.mems[used+1] = at.Arena, at.Arena.Bytes()
+			n, span = x.Size+around, x.Span+around
+			m.arenas[used+1], m.mems[used+1] = at.Arena, at.Arena.Bytes()
 		}
 		size += 8 + n
 		if counted += span; counted > most {
@@ -412,16 +400,18 @@ func (e *Export) run(ctx context.Context, st *state, work *arena.Work, member ui
 			used++
 		}
 	}
-	limits := laze.UntrustedLimits(size)
-	if l != nil {
-		limits = *l
+	if !limited {
+		limits = laze.UntrustedLimits(size)
 	}
 	if limits.Depth > MaxDepth {
 		panic("lazeprogram: a depth limit of more than " + strconv.Itoa(MaxDepth))
 	}
-	m.limit(limits)
+	plan := runPlan(s.bound.sizes, len(params), [regions]int{}, [regions]int{regOut: 2 * Chunk})
+	if !m.ready(work, &plan, limits) {
+		return laze.ErrTooLarge
+	}
 	k := uint8(0)
-	for j, a := range args {
+	for j, a := range params {
 		t := i.ParamType(member, uint32(j))
 		g := s.b.id(t)
 		if !m.pay(1) || !m.alloc(8) {
@@ -473,14 +463,21 @@ func (e *Export) run(ctx context.Context, st *state, work *arena.Work, member ui
 	if limits.Depth == 0 {
 		return &RenderError{Message: "define calls nest more than 0 deep"}
 	}
-	st.out.output, st.out.depth = uint64(limits.Output), limits.Depth
+	m.render.output, m.render.depth = uint64(limits.Output), limits.Depth
 	// The results in memory are the last memory of the run, which only grows. A set that calls
 	// nothing has none.
-	kept := used + 1
+	var calls callArenas
 	if len(in.callees) > 0 {
-		st.calls[2].Reset()
-		m.r.arenas[kept], m.r.mems[kept] = &st.calls[2], st.calls[2].Bytes()
+		var err error
+		m.lend(0)
+		for _, a := range [...]**laze.Arena{&calls.written, &calls.result, &m.arenas[used+1]} {
+			if *a, err = work.Arena(0); err != nil {
+				return err
+			}
+		}
+		m.kept = used + 1
 	}
+	var callArgs [maxParams]laze.Arg
 	sp, pc := m.enter(f, 0)
 	if pc < 0 {
 		return laze.ErrTooLarge
@@ -492,7 +489,7 @@ func (e *Export) run(ctx context.Context, st *state, work *arena.Work, member ui
 		case exitStop:
 			return m.stopped(in, true)
 		}
-		r, ok := m.callHost(ctx, st, in.callees, kept)
+		r, ok := m.callHost(ctx, callArgs[:], in.callees, calls)
 		if !ok {
 			return m.stopped(in, true)
 		}
@@ -537,9 +534,9 @@ func (m *machine) stopped(in *Instance, ran bool) error {
 		}
 		at = m.stoppedAt(p)
 	case stopRender:
-		at, message = m.stoppedAt(p), m.msg
+		at, message, err = m.stoppedAt(p), m.msg, m.err
 	case stopAt:
-		at, message = m.pos, m.msg
+		at, message, err = m.pos, m.msg, m.err
 	default:
 		at, message, err = m.pos, m.code+": "+in.callees[m.host].name+": "+m.msg, m.err
 	}

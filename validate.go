@@ -10,7 +10,6 @@ import (
 
 	"laze.build/laze/internal/arena"
 	"laze.build/laze/internal/offsets"
-	"laze.build/laze/internal/valid"
 )
 
 // maxDepth is how many levels deep a value nests, counting the records, tuples, lists, maps,
@@ -37,7 +36,7 @@ func (e *ValidateError) Error() string {
 // A failure is a *ValidateError, or ErrTooLarge if work has no room. It never panics on bad bytes.
 // It trusts v.Type, as Linked says, and may panic if a layout or a link there is wrong.
 func Validate(work *Work, v Value) (uint64, error) {
-	x := validatorOf(work.start(), nil)
+	x := work.walk()
 	x.validate(v.Type, v.View.Arena.Bytes(), v.View.Offset)
 	if x.err != nil {
 		return 0, x.err
@@ -45,64 +44,11 @@ func Validate(work *Work, v Value) (uint64, error) {
 	return x.size, nil
 }
 
-func init() {
-	valid.In = func(l any, index uint32, mem []byte, off uint32, work *arena.Work, claims valid.Claims) (uint64, uint64, error) {
-		x := validatorOf(work, claims)
-		x.validate(Type{l.(*Linked), index}, mem, off)
-		return x.result()
-	}
-	valid.List = func(l any, index uint32, mem []byte, ptr, n uint32, work *arena.Work, claims valid.Claims) (uint64, uint64, error) {
-		x := validatorOf(work, claims)
-		x.list(Type{l.(*Linked), index}, mem, ptr, n)
-		return x.result()
-	}
-	valid.Measure = func(l any, index uint32, mem []byte, off uint32, work *arena.Work) (uint64, uint64) {
-		x := validatorOf(work, nil)
-		x.measure = true
-		x.validate(Type{l.(*Linked), index}, mem, off)
-		return x.measured()
-	}
-	valid.MeasureList = func(l any, index uint32, mem []byte, ptr, n uint32, work *arena.Work) (uint64, uint64) {
-		x := validatorOf(work, nil)
-		x.measure = true
-		x.list(Type{l.(*Linked), index}, mem, ptr, n)
-		return x.measured()
-	}
-	valid.IsContained = isContained
-	valid.Contained = func(l any, index uint32, kind uint8, from *arena.Arena, ptr, n uint32, work *arena.Work, dst *arena.Arena) (*arena.Arena, error) {
-		a := Arg{Kind: ArgKind(kind), Value: View{(*Arena)(from), ptr}, List: List{(*Arena)(from), ptr, n}}
-		c, err := Type{l.(*Linked), index}.contained(a, work, (*Arena)(dst))
-		return (*arena.Arena)(c), err
-	}
-}
-
-// isContained is valid.IsContained.
-func isContained(l any, index uint32, mem []byte, off uint32, work *arena.Work) (bool, error) {
-	x := validatorOf(work, nil)
-	x.validate(Type{l.(*Linked), index}, mem, off)
-	if x.err != nil {
-		return false, x.err
-	}
-	return off == Reserved && x.zeroElsewhere(mem), nil
-}
-
-// free is the free space of a work, as the memory a validation claims in.
-type free struct{ work *arena.Work }
-
-func (f *free) Grow(n int) ([]byte, bool) {
-	if !f.work.GrowFree(uint64(n)) {
-		return nil, false
-	}
-	return f.work.Free(), true
-}
-
 type validator struct {
 	buf    []byte
-	space  valid.Claims // where the claims are
-	free   free         // the space of a validation that claims in its work's free space
-	claims []byte       // the claim words: bit j%64 of byte offset j is bit j%64 of word j/64 - lo
-	lo     uint32       // the word of buf that claims start at
-	words  uint32       // the words claims span
+	claims []byte // the claim words: bit j%64 of byte offset j is bit j%64 of word j/64 - lo
+	lo     uint32 // the word of buf that claims start at
+	words  uint32 // the words claimed so far span, from the start of claims
 	// The regions claimed: their bytes, the start of the lowest and the end of the highest.
 	size      uint64
 	low, high uint32
@@ -117,34 +63,13 @@ type validator struct {
 	home, away nodes
 }
 
-// validatorOf returns the validator of work, ready for a walk that claims in claims, or in work's free
-// space if claims is nil.
-func validatorOf(work *arena.Work, claims valid.Claims) *validator {
-	v, _ := work.Validator.(*validator)
-	if v == nil {
-		v = new(validator)
-		work.Validator = v
-	}
-	v.free.work, v.space = work, claims
-	if claims == nil {
-		v.space = &v.free
-	}
-	v.claims, v.lo, v.words, v.err, v.depth = nil, 0, 0, nil, 0
+// walk returns w's validator, ready for a walk that claims in w.Memory.
+func (w *Work) walk() *validator {
+	v := &w.validator
+	v.claims, v.lo, v.words, v.err, v.depth = w.Memory, 0, 0, nil, 0
 	v.size, v.low, v.high, v.measure, v.shares = 0, math.MaxUint32, 0, false, false
 	return v
 }
-
-// result returns the value's size and span, or the error that ended the walk.
-func (v *validator) result() (size, span uint64, err error) {
-	if v.err != nil {
-		return 0, 0, v.err
-	}
-	size, span = v.measured()
-	return size, span, nil
-}
-
-// measured returns the size and span of a valid value.
-func (v *validator) measured() (size, span uint64) { return v.size, uint64(max(v.high, v.low) - v.low) }
 
 // frame is the parts left of n values of one type, size bytes apart from off: a record, the
 // elements of a list or the entries of a map. Value i is next, and its part at at.
@@ -225,6 +150,9 @@ func (v *validator) finish(f frame, e *ValidateError) {
 	}
 	v.buf = nil
 }
+
+// extent returns the extent of the value that v walked.
+func (v *validator) extent() Extent { return Extent{v.size, uint64(max(v.high, v.low) - v.low)} }
 
 func verr(code string, off uint32) *ValidateError { return &ValidateError{code, off} }
 
@@ -527,7 +455,7 @@ func (v *validator) claim(off, n uint32) *ValidateError {
 	// Words outside the window, below it too as the subtraction wraps, grow it.
 	if first-v.lo >= v.words || last-v.lo > v.words {
 		if !v.cover(first, last) {
-			v.err = valid.ErrArena
+			v.err = ErrTooLarge
 			return errArena
 		}
 	}
@@ -576,12 +504,8 @@ func (v *validator) cover(first, last uint32) bool {
 		lo = min(first, lo-min(lo, old))
 	}
 	shift, words := v.lo-lo, hi-lo
-	if 8*int(words) > len(v.claims) {
-		claims, ok := v.space.Grow(8 * int(words))
-		if !ok {
-			return false
-		}
-		v.claims = claims
+	if 8*uint64(words) > uint64(len(v.claims)) {
+		return false
 	}
 	// So a value laid out upward grows the window a few times, not once a word.
 	if shift == 0 {

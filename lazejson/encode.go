@@ -8,7 +8,6 @@ import (
 	"unicode/utf8"
 
 	"laze.build/laze"
-	"laze.build/laze/internal/arena"
 	htmlescape "laze.build/laze/internal/escape"
 	"laze.build/laze/internal/jsonnum"
 	"laze.build/laze/internal/layout"
@@ -50,45 +49,52 @@ type encoder struct {
 	// out is given up once it holds hold bytes: to w, or if w is nil to n, which counts it.
 	hold int
 	w    io.Writer
-	// err is w's error, and piece the buffer that out is when w is not nil.
-	err   error
-	piece []byte
+	err  error // w's error
 	// html writes strings through the script escapes (Encoder). count, with it, writes each string
 	// as "" and counts the strings' text in n.
 	html, count bool
-	n           uint64
-	// free is where an entries list's keys sort, and work, if not nil, the memory whose free space
-	// free is, grown when it is short.
-	free   []byte
-	work   *arena.Work
-	frames [maxDepth]encFrame
-	depth  uint32
+	n           uint64 // the bytes written or counted
+	free        []byte // where an entries list's keys sort
+	frames      [maxDepth]encFrame
+	depth       uint32
 }
 
 // countAt and pieceAt are the output held before it is given up, when it is counted and when it is
-// written.
+// written. countSize and pieceSize are the sizes of the buffers that hold it.
 const (
-	countAt = 64
-	pieceAt = 4 << 10
+	countAt   = 64
+	countSize = 512
+	pieceAt   = 4 << 10
+	pieceSize = 8 << 10
 )
 
 // chunk is how much of a string or of base64 bytes is written at a time, a multiple of 3 so that
 // base64 pads only its end.
 const chunk = 3 << 8
 
-// write encodes the value at v of type t to w, sorting in work's free space. It returns a failure's
-// code, or w's error.
-func (e *encoder) write(t laze.Type, v laze.View, w io.Writer, work *arena.Work) (code, error) {
-	work.Begin()
-	defer work.End()
-	e.w, e.err = w, nil
-	out, c := e.encode(t, v, e.piece[:0], nil, work)
+// tokens is more than the bytes that one step writes beside strings and base64: numbers and punctuation.
+const tokens = 256
+
+// A piece's buffer holds a chunk with each byte escaped, which this checks as it compiles.
+const _ = uint(pieceSize - 6*chunk - 2*tokens)
+
+// write encodes the value at v of type t to w, gathering pieces at the start of work's memory and sorting
+// in the rest, which w may use while it writes. It returns a failure's code, or w's error.
+func (e *encoder) write(t laze.Type, v laze.View, w io.Writer, work *laze.Work) (code, error) {
+	memory := work.Memory
+	if len(memory) < pieceSize {
+		e.n = 0
+		return codeTooLarge, nil
+	}
+	work.Memory = memory[pieceSize:]
+	e.w, e.n = w, 0
+	defer func() { work.Memory, e.w, e.err = memory, nil, nil }()
+	out, c := e.encode(t, v, memory[:0:pieceSize], work.Memory)
+	e.n += uint64(len(out))
 	if c == 0 {
 		e.give(out)
 	}
-	err := e.err
-	e.piece, e.w, e.err = out[:0], nil, nil
-	return c, err
+	return c, e.err
 }
 
 // give writes b to w, unless w has failed.
@@ -104,10 +110,10 @@ func (e *encoder) give(b []byte) {
 }
 
 // encode appends the value at v of type t to out, and returns out as far as it got and a failure's
-// code. It sorts in free, and grows work's free space when free is short if work is not nil.
-func (e *encoder) encode(t laze.Type, v laze.View, out, free []byte, work *arena.Work) ([]byte, code) {
+// code. It sorts in free.
+func (e *encoder) encode(t laze.Type, v laze.View, out, free []byte) ([]byte, code) {
 	e.t.reset(t.Linked)
-	e.mem, e.out, e.free, e.work, e.depth = v.Arena.Bytes(), out, free, work, 0
+	e.mem, e.out, e.free, e.depth = v.Arena.Bytes(), out, free, 0
 	switch {
 	case e.w != nil:
 		e.hold = pieceAt
@@ -118,7 +124,7 @@ func (e *encoder) encode(t laze.Type, v laze.View, out, free []byte, work *arena
 	}
 	c := e.run(e.t.chase(t.Index), v.Offset)
 	out = e.out
-	e.mem, e.out, e.free, e.work = nil, nil, nil, nil
+	e.mem, e.out, e.free = nil, nil, nil
 	return out, c
 }
 
@@ -156,14 +162,20 @@ func (e *encoder) run(ty, off uint32) code {
 // has failed.
 func (e *encoder) drop() bool {
 	n := len(e.out) - 1
+	e.n += uint64(n)
 	if e.w != nil {
 		e.give(e.out[:n])
-	} else {
-		e.n += uint64(n)
 	}
 	e.out[0] = e.out[n]
 	e.out = e.out[:1]
 	return e.err == nil
+}
+
+// room gives up what out holds if it is written, and has no room for n more bytes and the tokens of a step.
+func (e *encoder) room(n int) {
+	if e.w != nil && cap(e.out)-len(e.out) < n+tokens {
+		e.drop()
+	}
 }
 
 func (e *encoder) node(t uint32) node { return e.t.at(t) }
@@ -284,7 +296,7 @@ func (e *encoder) value(n node, off uint32) code {
 	}
 	switch k := n.kind(); k {
 	case meta.KindFlags:
-		e.flags(n, off)
+		return e.flags(n, off)
 	case meta.KindList, meta.KindMap:
 		if k == meta.KindMap || n.entries() {
 			return e.openMap(n, t, off)
@@ -299,6 +311,7 @@ func (e *encoder) value(n node, off uint32) code {
 				e.out = append(e.out, '"', '"')
 				return 0
 			}
+			e.room(2 * chunk)
 			e.out = append(e.out, '"')
 			b := e.mem[ptr : ptr+length]
 			for e.w != nil && len(b) > chunk {
@@ -369,6 +382,7 @@ func (e *encoder) key(k []byte) {
 		e.out = append(e.out, ':')
 		return
 	}
+	e.room(len(k))
 	out := e.out
 	if last := out[len(out)-1]; last != '[' && last != '{' {
 		out = append(out, ',')
@@ -459,9 +473,6 @@ func (e *encoder) entriesUnique(el, ptr, n, size uint32) code {
 	}
 	if ascending {
 		return 0
-	}
-	if uint64(len(e.free)) < 4*uint64(n) && e.work != nil && e.work.GrowFree(4*uint64(n)) {
-		e.free = e.work.Free()
 	}
 	if uint64(len(e.free)) < 4*uint64(n) {
 		return codeTooLarge
@@ -651,16 +662,20 @@ func (e *encoder) untagged(n node, off uint32) code {
 	return e.begin(e.node(p), po)
 }
 
-func (e *encoder) flags(n node, off uint32) {
+func (e *encoder) flags(n node, off uint32) code {
 	bits := e.uint(off, n.size())
 	e.out = append(e.out, '[')
 	for i := range n.nameCount() {
 		if bits>>i&1 == 1 {
 			e.comma()
 			e.string(n.name(i))
+			if len(e.out) >= e.hold && !e.drop() {
+				return codeRefused
+			}
 		}
 	}
 	e.out = append(e.out, ']')
+	return 0
 }
 
 // string writes s, which is UTF-8, quoted as spec/json.md says, with plain runs copied whole and
@@ -675,10 +690,12 @@ func (e *encoder) string(s []byte) {
 		e.out = htmlescape.AppendJSONString(e.out, s)
 		return
 	}
+	e.room(6 * min(len(s), chunk))
 	e.out = append(e.out, '"')
 	for e.w != nil && len(s) > chunk {
 		e.out = appendEscaped(e.out, s[:chunk])
-		if s = s[chunk:]; len(e.out) >= e.hold && !e.drop() {
+		s = s[chunk:]
+		if e.room(6 * chunk); e.err != nil {
 			return
 		}
 	}

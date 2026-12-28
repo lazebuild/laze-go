@@ -103,7 +103,7 @@ func CompileSet(mode Mode, pkg *laze.Linked, sources []Source) ([]byte, []Diagno
 	if err != nil {
 		return nil, nil, err
 	}
-	err = wasmlib.New().Templates.Compile(context.Background(), new(laze.Work),
+	err = wasmlib.New().Templates.Compile(context.Background(), wasmlib.Work(in.Len()),
 		lib.TemplatesCompileInput{Schemas: schemas, Package: uint32(len(packages) - 1), Mode: lib.Mode(mode), Sources: list},
 		lib.TemplatesCompileOutput{Diagnostics: report, RESULT: res})
 	if err != nil {

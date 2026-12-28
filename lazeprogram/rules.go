@@ -105,8 +105,7 @@ func (e *CheckError) Unwrap() error { return e.Limit }
 // always the last item, after the violations found before it. Each violation costs a step per byte of
 // its path, whether or not the loop reads it.
 //
-// The loop can't use work, which the check uses until the loop ends. A check in a work that has checked
-// a value as large allocates nothing but the path of a *CheckError. It panics if v is not of the rules'
+// The loop may use work, whose Memory is what the check leaves of it. It panics if v is not of the rules'
 // type.
 func (r *Rules) Check(work *laze.Work, v laze.Value) iter.Seq2[Violation, error] {
 	return func(yield func(Violation, error) bool) {
@@ -118,29 +117,25 @@ func (r *Rules) Check(work *laze.Work, v laze.Value) iter.Seq2[Violation, error]
 			yield(Violation{}, err)
 			return
 		}
-		st, w := begin(work)
-		defer st.end(work, w)
-		m := &st.m
+		limits := work.Limits
+		if limits == (laze.Limits{}) {
+			limits = laze.UntrustedLimits(n)
+		}
+		memory := work.Memory
+		var m machine
+		defer func() {
+			m.spend(work)
+			work.Memory = memory
+		}()
 		m.r = run{b: r.b}
-		m.r.arenas[0], m.r.mems[0] = v.View.Arena, v.View.Arena.Bytes()
-		limits := laze.UntrustedLimits(n)
-		if work.Limits != nil {
-			limits = *work.Limits
-		}
-		if m.relay(w, &r.plan) {
-			m.limit(limits)
-			m.stop = stopNone
-			m.setUsed(regRegex, 16*m.regs[regRegex].cap)
-		} else if m.ready(w, &r.plan, limits) {
-			m.laid = &r.plan
-		}
-		ok := m.stop == stopNone && r.run(m, v.View.Offset, yield)
+		m.arenas[0], m.mems[0] = v.View.Arena, v.View.Arena.Bytes()
+		ok := m.ready(work, &r.plan, limits) && r.run(&m, v.View.Offset, yield)
 		switch {
 		case ok:
 		case m.stop == stopArena:
 			yield(Violation{}, laze.ErrTooLarge)
 		case m.stop != stopRefused:
-			yield(Violation{}, &CheckError{string(r.b.appendPath(nil, m.trail(), m.r.mems[0])), m.limited()})
+			yield(Violation{}, &CheckError{string(r.b.appendPath(nil, m.trail(), m.mems[0])), m.limited()})
 		}
 	}
 }
@@ -171,7 +166,8 @@ func (r *Rules) run(m *machine, off uint32, yield func(Violation, error) bool) b
 		}
 		q := &m.paused
 		x := &m.r.p.rules[q.rule]
-		if !yield(Violation{x.id, x.message, q.failed, r.b, m.trail(), m.r.mems[0]}, nil) {
+		m.lend(0)
+		if !yield(Violation{x.id, x.message, q.failed, r.b, m.trail(), m.mems[0]}, nil) {
 			m.stop = stopRefused
 			return false
 		}
@@ -280,7 +276,7 @@ func (m *machine) checkBelow() *checkFrame {
 // nextElement makes c, the frame of an element or entry of the list or map of f, the frame of the next
 // one, whose check is x. It reports false if there is none.
 func (m *machine) nextElement(f, c *checkFrame, x *check) bool {
-	ptr, count := span(&m.r.b.nodes[f.get(checkNode)], m.r.mems[0], f.get(checkOff))
+	ptr, count := span(&m.r.b.nodes[f.get(checkNode)], m.mems[0], f.get(checkOff))
 	i := f.get(checkNext)
 	if i == count {
 		return false
@@ -406,7 +402,7 @@ func (m *machine) pathBytes() uint64 {
 	var n uint64
 	for trail := m.trail(); len(trail) > 0; trail = trail[16*checkCells:] {
 		f := (*checkFrame)(trail)
-		if token, ok := m.r.b.token(above, f, m.r.mems[0], &buf); ok {
+		if token, ok := m.r.b.token(above, f, m.mems[0], &buf); ok {
 			n += 1 + uint64(len(token))
 		}
 		above = f

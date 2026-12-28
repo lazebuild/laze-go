@@ -11,12 +11,8 @@ import (
 // scanner keeps none of its own, except skip's counter. Every error is at the first byte that
 // breaks the grammar, or at the end of the text when it ends early.
 
-// windowSize is the size of a new window, and maxEmptyReads how many times in a row a reader may give
-// no bytes and no error.
-const (
-	windowSize    = 1 << 14
-	maxEmptyReads = 100
-)
+// maxEmptyReads is how many times in a row a reader may give no bytes and no error.
+const maxEmptyReads = 100
 
 // fill reads more of the text into the window, keeping it from the least of keep, d.look and d.key on.
 // It reports false at the end of the text, or if reading fails, which d.failed then says.
@@ -27,26 +23,22 @@ func (d *decoder) fill(keep uint32) bool {
 	return d.refill(min(keep, d.look, d.key))
 }
 
-// refill is fill of a text that has not ended. It moves what the window keeps to its start only when
-// the window is full, and grows the window when that fills more than half of it. So each byte moves a
-// bounded number of times, however little each read gives.
+// refill is fill of a text that has not ended. It moves what the window keeps to its start only when the
+// window is full, so each byte moves a bounded number of times, however little each read gives.
 func (d *decoder) refill(keep uint32) bool {
-	free, n := d.work.Free(), len(d.in)
-	if n == len(free) {
-		n = copy(free, d.in[keep-d.base:])
+	n := len(d.in)
+	if n == len(d.window) {
+		n = copy(d.window, d.in[keep-d.base:])
 		d.base = keep
-		if n > len(free)/2 && d.work.GrowFree(uint64(len(free))+1) {
-			free = d.work.Free()
-		}
 	}
-	d.in = free[:n]
-	room := free[n:max(uint64(n), min(uint64(len(free)), maxBytes-uint64(d.base)))]
+	d.in = d.window[:n]
+	room := d.window[n:max(uint64(n), min(uint64(len(d.window)), maxBytes-uint64(d.base)))]
 	if len(room) == 0 {
 		return d.fail(codeTooLarge, nil)
 	}
 	for range maxEmptyReads {
 		k, err := d.src.Read(room)
-		d.in = free[:n+k]
+		d.in = d.window[:n+k]
 		switch {
 		case err == io.EOF:
 			d.src = nil

@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"laze.build/laze"
-	"laze.build/laze/internal/valid"
 )
 
 // maxDepth is how many levels deep a value nests (spec layout.md Validation), and so how deeply
@@ -63,8 +62,8 @@ const maxBytes = math.MaxUint32
 
 // Error is a value the codec rejects. Code is the failure as laze's JSON mapping names it, such as
 // "wrong_type". Offset and Pointer are the byte offset and RFC 6901 pointer of the value at fault,
-// in the input when unmarshalling and in the output when marshalling. UnmarshalRead keeps no text to
-// find a pointer in, and leaves it empty.
+// in the input when unmarshalling and in the output when marshalling. UnmarshalRead and MarshalWrite
+// keep no text to find a pointer in, and leave it empty.
 type Error struct {
 	Code    string
 	Offset  int64
@@ -110,11 +109,11 @@ func (c *Codec) Unmarshal(t laze.Type, in []byte, a *laze.Arena) (laze.Value, er
 // memory: it gives the same value, or an error of the same code and offset. An error of r is returned
 // as it is.
 //
-// It reads through a window in work. The window is 16 KiB at first, and holds only what the decoder reads again: the string or number in progress, and the object
-// a tagged variant is in while it looks for the tag. So the maxes of a and work bound a call, whatever
-// r gives. If work can't hold the window, UnmarshalRead fails with too_large.
+// It reads through a window, which is work.Memory. The window need only hold what the decoder reads again:
+// the string or number in progress, and the object a tagged variant is in while it looks for the tag. If
+// it can't, UnmarshalRead fails with too_large.
 func (c *Codec) UnmarshalRead(t laze.Type, r io.Reader, work *laze.Work, a *laze.Arena) (laze.Value, error) {
-	off, f, err := c.d.decodeFrom(t, r, valid.Work(work), a)
+	off, f, err := c.d.decodeFrom(t, r, work, a)
 	if err != nil {
 		return laze.Value{}, err
 	}
@@ -130,28 +129,30 @@ func (c *Codec) UnmarshalRead(t laze.Type, r io.Reader, work *laze.Work, a *laze
 // A value that no JSON text decodes to, such as one of a trusted type, fails with unrepresentable.
 //
 // An entries list whose keys are not in ascending order is checked for a repeated key in work,
-// 4 bytes for each entry. If work can't hold them, MarshalAppend fails with too_large. With a dst and a
-// work that have held the value, it allocates nothing.
+// 4 bytes for each entry. If work can't hold them, MarshalAppend fails with too_large. It allocates only to
+// grow dst.
 func (c *Codec) MarshalAppend(dst []byte, work *laze.Work, v laze.Value) ([]byte, error) {
 	start := len(dst)
-	out, code := c.e.encode(v.Type, v.View, dst, nil, valid.Work(work))
+	out, code := c.e.encode(v.Type, v.View, dst, work.Memory)
 	if code != 0 {
 		return out[:start], &Error{code.String(), int64(len(out) - start), pointer(out[start:])}
 	}
 	return out, nil
 }
 
-// MarshalWrite writes v to w as MarshalAppend gives it, in pieces of about 4 KiB, which the Codec
-// gathers. On failure, what it wrote is the start of the text, which the caller discards. An error of
-// w is returned as it is, and nothing is written after it.
+// MarshalWrite writes v to w as MarshalAppend gives it, in pieces of about 4 KiB. It gathers them in 8 KiB
+// of work, and fails with too_large if work has less. w may use the rest of work. On failure, what it wrote
+// is the start of the text, which the caller discards. An error of w is returned as it is, and nothing is
+// written after it.
 func (c *Codec) MarshalWrite(w io.Writer, work *laze.Work, v laze.Value) error {
-	code, err := c.e.write(v.Type, v.View, w, valid.Work(work))
-	if err != nil || code == 0 {
+	code, err := c.e.write(v.Type, v.View, w, work)
+	switch {
+	case err != nil:
 		return err
+	case code != 0:
+		return &Error{Code: code.String(), Offset: int64(c.e.n)}
 	}
-	// The error's pointer is found in the text, which only a failure encodes again.
-	_, err = c.MarshalAppend(nil, work, v)
-	return err
+	return nil
 }
 
 // segKind is what a pointer segment names.

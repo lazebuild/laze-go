@@ -208,7 +208,7 @@ func run(t *testing.T, s *compiled, c *templateCase) rendered {
 		impls = append(impls, &host{i, c.Answers})
 	}
 	ctx := context.Background()
-	in, err := lazeprogram.Instantiate(ctx, set, impls...)
+	in, err := lazeprogram.Instantiate(ctx, &laze.Work{Memory: make([]byte, 1<<20)}, set, impls...)
 	if err != nil {
 		return failed(err)
 	}
@@ -226,7 +226,7 @@ func run(t *testing.T, s *compiled, c *templateCase) rendered {
 	if err != nil {
 		return failed(err)
 	}
-	var work laze.Work
+	work := laze.Work{Memory: make([]byte, 1<<20)}
 	if c.Limits != nil {
 		var n uint64
 		_, hasSteps := c.Limits["steps"]
@@ -250,7 +250,7 @@ func run(t *testing.T, s *compiled, c *templateCase) rendered {
 				l.Depth = uint32(v)
 			}
 		}
-		work.Limits = &l
+		work.Limits = l
 	}
 	var got rendered
 	var out bytes.Buffer
@@ -258,10 +258,10 @@ func run(t *testing.T, s *compiled, c *templateCase) rendered {
 		got.Filtered = append(got.Filtered, lazehtml.Report{VIEW: v}.String())
 		return nil
 	})...)
-	err = export.Call(ctx, &work, member, args, laze.View{})
+	err = laze.Call(ctx, export, &work, member, args, laze.View{})
 	switch {
 	case errors.Is(err, laze.ErrTooLarge):
-		t.Fatal("the Work is unbounded")
+		t.Fatal("the Work is too small")
 	case err != nil:
 		got = rendered{Error: errors.Unwrap(err).Error()}
 	default:
@@ -274,9 +274,9 @@ func run(t *testing.T, s *compiled, c *templateCase) rendered {
 // sinks returns the arguments of the sinks that member of i takes after the first n: one of its output,
 // out, and for a set that writes HTML one of its reports.
 func sinks(i laze.Interface, member uint32, n int, out io.Writer, reports laze.ValuesFunc) []laze.Arg {
-	args := []laze.Arg{{Kind: laze.ArgSink, Sink: out}}
+	args := []laze.Arg{{Kind: laze.ArgSink, Sink: laze.MakeSink(out)}}
 	if p := i.Params(member); p > 0 && i.ParamType(member, p-1).ArgKind() == laze.ArgValues {
-		args = append(args, laze.Arg{Kind: laze.ArgValues, Values: reports})
+		args = append(args, laze.Arg{Kind: laze.ArgValues, Sink: laze.Sink{Values: reports}})
 	}
 	return args
 }
@@ -293,7 +293,7 @@ func size(t *testing.T, a laze.Arg, pt laze.Type) uint64 {
 			at = a.List.View()
 		}
 		at.Offset = laze.Reserved
-		var work laze.Work
+		work := laze.Work{Memory: make([]byte, 1<<20)}
 		n, err := laze.Validate(&work, laze.Value{Type: pt, View: at})
 		if err != nil {
 			t.Fatal(err)

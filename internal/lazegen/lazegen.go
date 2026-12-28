@@ -216,7 +216,7 @@ type run struct {
 	arena    laze.Arena // holds in
 	in       lib.TemplatesGenerateInput
 	out      laze.Arena // the result of the last run
-	work     laze.Work
+	work     *laze.Work
 }
 
 // newRun returns the runs of the generator whose .laze file is file. packages holds its packages and
@@ -253,6 +253,7 @@ func newRun(file []byte, packages []*laze.Linked, in *Input) (*run, error) {
 		x.SetName(name)
 		x.SetValue(value)
 	}
+	g.work = wasmlib.Work(uint32(len(file)) + g.arena.Len())
 	return g, nil
 }
 
@@ -276,7 +277,7 @@ func (g *run) generate(i uint32) ([]File, error) {
 		return nil, err
 	}
 	g.in.Target = i
-	err = g.core.Templates.Generate(context.Background(), &g.work, g.in, lib.TemplatesGenerateOutput{Code: &code, RESULT: res})
+	err = g.core.Templates.Generate(context.Background(), g.work, g.in, lib.TemplatesGenerateOutput{Code: &code, RESULT: res})
 	if err != nil {
 		return nil, err
 	}

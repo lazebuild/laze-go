@@ -35,10 +35,10 @@ func TestBuilders(t *testing.T) {
 	e.SetFormat(api.FormatEbook)
 	s.SetByIsbn(lazetest.Must(m.Finish()))
 	s.SetShort(str("sf"))
-	if _, err := laze.Validate(new(laze.Work), s.VALUE()); err != nil {
+	if _, err := laze.Validate(&laze.Work{Memory: make([]byte, 1<<20)}, s.VALUE()); err != nil {
 		t.Fatal(err)
 	}
-	out, err := new(lazejson.Codec).MarshalAppend(nil, new(laze.Work), s.VALUE())
+	out, err := new(lazejson.Codec).MarshalAppend(nil, &laze.Work{Memory: make([]byte, 1<<20)}, s.VALUE())
 	if err != nil {
 		t.Fatal(err)
 	}

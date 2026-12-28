@@ -8,84 +8,6 @@ import (
 	"laze.build/laze/internal/program"
 )
 
-// handler runs one instruction, whose word is w, with the stack pointer sp and pc past the word. It
-// returns the stack pointer and the pc of the next instruction, or one of the exits as the pc.
-//
-// A handler is a func of the package and not a closure, and reads its operands from the code. So a load
-// makes nothing for an instruction, and a run allocates nothing.
-type handler func(m *machine, w uint32, sp, pc int) (int, int)
-
-// handlers holds the handler of each opcode. An index of one byte needs no bounds check.
-var handlers = [256]handler{
-	program.OpcodeRet:             opRet,
-	program.OpcodeJump:            opJump,
-	program.OpcodeJumpUnlessTrue:  opJumpUnlessTrue,
-	program.OpcodeJumpUnlessFalse: opJumpUnlessFalse,
-	program.OpcodeBranch:          opBranch,
-	program.OpcodeAndLeft:         opAndLeft,
-	program.OpcodeOrLeft:          opOrLeft,
-	program.OpcodeAndJoin:         opAndJoin,
-	program.OpcodeOrJoin:          opOrJoin,
-	program.OpcodeOptOr:           opOptOr,
-	program.OpcodeOptOrValue:      opOptOr,
-	program.OpcodeLoad:            opLoad,
-	program.OpcodeStore:           opStore,
-	program.OpcodeConst:           opConst,
-	program.OpcodeNone:            opNone,
-	program.OpcodeSel:             opSel,
-	program.OpcodeIndex:           opIndex,
-	program.OpcodeHasSel:          opHasSel,
-	program.OpcodeChainEnd:        opChainEnd,
-	program.OpcodeNoneFalse:       opNoneFalse,
-	program.OpcodeEq:              opEq,
-	program.OpcodeNe:              opNe,
-	program.OpcodeLt:              opLt,
-	program.OpcodeLe:              opLe,
-	program.OpcodeGt:              opGt,
-	program.OpcodeGe:              opGe,
-	program.OpcodeAdd:             opAdd,
-	program.OpcodeSub:             opSub,
-	program.OpcodeMul:             opMul,
-	program.OpcodeDiv:             opBinary,
-	program.OpcodeMod:             opBinary,
-	program.OpcodeNeg:             opNeg,
-	program.OpcodeNot:             opNot,
-	program.OpcodeIn:              opBinary,
-	program.OpcodeIterInit:        opIterInit,
-	program.OpcodeIterNext:        opIterNext,
-	program.OpcodeIterList:        opIterList,
-	program.OpcodeIterLists:       opIterLists,
-	program.OpcodeAllJoin:         opLoopJoin,
-	program.OpcodeExistsJoin:      opLoopJoin,
-	program.OpcodePushAcc:         opPushAcc,
-	program.OpcodeListNew:         opListNew,
-	program.OpcodeListPush:        opListPush,
-	program.OpcodeListPushOpt:     opListPush,
-	program.OpcodeMapNew:          opMapNew,
-	program.OpcodeMapPut:          opMapPut,
-	program.OpcodeMapPutOpt:       opMapPut,
-	program.OpcodeMapPutAt:        opMapPutAt,
-	program.OpcodeMapSeal:         opMapSeal,
-	program.OpcodeCall:            opCall,
-	program.OpcodeMatches:         opMatches,
-	program.OpcodeCallHost:        opCallHost,
-	program.OpcodeCallDefine:      opCallDefine,
-	program.OpcodeExitIfError:     opExitIfError,
-	program.OpcodeText:            opText,
-	program.OpcodeEmit:            opEmit,
-	program.OpcodeTest:            opTest,
-	program.OpcodeBind:            opBind,
-	program.OpcodeValue:           opValue,
-	program.OpcodeForInit:         opForInit,
-	program.OpcodeForNext:         opForNext,
-	program.OpcodeEnd:             opEnd,
-	program.OpcodeRule:            opRule,
-	program.OpcodeCheck:           opCheck,
-	program.OpcodeCheckCase:       opCheckCase,
-	program.OpcodeEach:            opEach,
-	program.OpcodeCheckEnd:        opCheckEnd,
-}
-
 // opRet returns from a rule's func, the only one that returns. What it built goes with it.
 func opRet(m *machine, _ uint32, sp, _ int) (int, int) {
 	c := m.topCheck()
@@ -651,7 +573,7 @@ func opCallHost(m *machine, w uint32, sp, pc int) (int, int) {
 }
 
 func opCallDefine(m *machine, w uint32, sp, pc int) (int, int) {
-	a, o := w>>8, m.r.out
+	a, o := w>>8, &m.render
 	f, stream := a&^flag, a&flag != 0
 	n := int(m.r.p.funcs[f].params)
 	sp -= n
@@ -690,7 +612,7 @@ func opExitIfError(m *machine, w uint32, sp, pc int) (int, int) {
 }
 
 func opText(m *machine, w uint32, sp, pc int) (int, int) {
-	if !m.textOp(m.r.out, w>>8) {
+	if !m.textOp(&m.render, w>>8) {
 		return sp, exitStop
 	}
 	return sp, pc
@@ -698,7 +620,7 @@ func opText(m *machine, w uint32, sp, pc int) (int, int) {
 
 func opEmit(m *machine, w uint32, sp, pc int) (int, int) {
 	sp--
-	if !m.emit(m.r.out, program.Escaper(w>>8), m.get(sp), pc-1) {
+	if !m.emit(&m.render, program.Escaper(w>>8), m.get(sp), pc-1) {
 		return sp, exitStop
 	}
 	return sp, pc
@@ -766,10 +688,10 @@ func (m *machine) failRender(v slot) int {
 
 // opEnd ends a define call, or the render.
 func opEnd(m *machine, _ uint32, sp, _ int) (int, int) {
-	o := m.r.out
+	o := &m.render
 	last := m.records(regCalls, callCells) - 1
 	if last < 0 {
-		if !m.cut(o, true) {
+		if !m.flush(o, true) {
 			return sp, exitStop
 		}
 		return sp, exitDone
@@ -845,18 +767,18 @@ func opCheck(m *machine, w uint32, sp, pc int) (int, int) {
 	case 1:
 		return m.enterCheck(c, off+b.fields[n.fields+j].offset, stepIndex|j, sp, pc)
 	case 2:
-		if disc(n, m.r.mems[0], off) != 1 {
+		if disc(n, m.mems[0], off) != 1 {
 			return sp, pc
 		}
 		return m.replaceCheck(top, c, off+n.align, 1)
 	}
-	return m.replaceCheck(top, c, u32At(m.r.mems[0], off), 0)
+	return m.replaceCheck(top, c, u32At(m.mems[0], off), 0)
 }
 
 func opCheckCase(m *machine, w uint32, sp, pc int) (int, int) {
 	top := m.topCheck()
 	n, off := &m.r.b.nodes[top.get(checkNode)], top.get(checkOff)
-	i, k := disc(n, m.r.mems[0], off), w>>8&^flag
+	i, k := disc(n, m.mems[0], off), w>>8&^flag
 	to := 0
 	if i < k {
 		to = m.word(pc + int(i))
@@ -876,7 +798,7 @@ func opCheckCase(m *machine, w uint32, sp, pc int) (int, int) {
 // check returns to is that of the each.
 func opEach(m *machine, w uint32, sp, pc int) (int, int) {
 	top := m.topCheck()
-	ptr, count := span(&m.r.b.nodes[top.get(checkNode)], m.r.mems[0], top.get(checkOff))
+	ptr, count := span(&m.r.b.nodes[top.get(checkNode)], m.mems[0], top.get(checkOff))
 	if count == 0 {
 		return sp, pc + 1
 	}

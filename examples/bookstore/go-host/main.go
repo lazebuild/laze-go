@@ -55,8 +55,8 @@ func main() {
 		log.Fatal(err)
 	}
 
-	// A limit on the memory that a hostile request can take.
-	work := laze.Work{Max: 1 << 20}
+	// All the memory that a request can take, also a hostile one.
+	work := laze.Work{Memory: make([]byte, 1<<20)}
 	var out laze.Arena
 	var c lazejson.Codec
 	var text []byte

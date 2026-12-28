@@ -8,11 +8,8 @@ import (
 	"strconv"
 
 	"laze.build/laze"
-	"laze.build/laze/internal/arena"
 	"laze.build/laze/internal/layout"
 	"laze.build/laze/internal/program"
-	"laze.build/laze/internal/valid"
-	"laze.build/laze/lazejson"
 )
 
 // maxCompareDepth is the most frames an equality walk or an argument's walk enters: lists, maps, objects
@@ -41,22 +38,22 @@ const remove = 0x40
 type run struct {
 	b      *bundles
 	p      *bound
-	arenas [spaceMems]*laze.Arena // the arena of each memory
-	mems   [spaceMems][]byte      // the bytes of each memory's arena
-	values []slot                 // the slots of a template instance's values, in memory 0, which value reads
-	enc    *lazejson.Encoder      // writes an object of a render's JSON hole
-	out    *render                // where a render writes
+	values []slot // the slots of a template instance's values, in memory 0, which value reads
 }
 
 // machine is the state of one run: its memory in the caller's laze.Work, its counters, and the func running.
 //
 // Memory holds everything a run keeps in proportion to its program and its values: the slot stack,
 // the values it builds, the scratch of its operations and validations, a render's output stack and
-// define calls, a check's frames, and the frames of the walks of equality, arguments and JSON. A run
-// that needs more than the work's max stops with stopArena.
+// define calls, a check's frames, the frames of the walks of equality, arguments and JSON, and the results
+// of calls. A run that needs more than the work has stops with stopArena.
+//
+// A machine is a local variable of the run. Nothing that the run calls gets its address, so it stays on the
+// stack.
 type machine struct {
 	memory
 	r      run
+	render render // where a render writes
 	limits laze.Limits
 	steps  uint64
 	bytes  uint64 // the bytes since the machine was last reset
@@ -90,67 +87,16 @@ type paused struct {
 	failed       bool
 }
 
-// state is what a laze.Work keeps for lazeprogram from one run to the next, in its Program: the
-// machine, a render's JSON encoder and what it writes to, and what its calls use.
-type state struct {
-	m   machine
-	enc lazejson.Encoder
-	out render
-	// calls are the arenas of a call: its result, the arguments the render writes, the results in
-	// memory, which only grow during a render, and the output of a call that is a value.
-	calls  [4]laze.Arena
-	work   laze.Work   // what the callee works in
-	limits laze.Limits // of work
-	args   [maxParams]laze.Arg
-	// These are the sinks a call writes to.
-	through through
-	collect collect
-	passed  passed
-	inline  [maxParams][4]byte // the bytes of each argument that is a string inline
-}
-
-// begin returns the state of work, made by its first run, for a check or render that ends with
-// end. Its machine is that of the last run.
-func begin(w *laze.Work) (*state, *arena.Work) {
-	work := valid.Work(w)
-	work.Begin()
-	s, _ := work.Program.(*state)
-	if s == nil {
-		s = new(state)
-		work.Program = s
-	}
-	return s, work
-}
-
-// end ends the run in work that begin began, and adds what it spent to w. It keeps the memory of calls
-// for the next run, unless their buffers, and those of the calls of the sets they called, are larger
-// than the work's max together.
-func (s *state) end(w *laze.Work, work *arena.Work) {
-	held := uint64(0)
-	for c := s; c != nil; {
-		for i := range c.calls {
-			held += uint64(cap((*arena.Arena)(&c.calls[i]).Buf()))
-		}
-		callee := valid.Work(&c.work)
-		held += uint64(cap(callee.Buf()))
-		c, _ = callee.Program.(*state)
-	}
-	// A callee that panicked has spent what is left in its work.
-	spent, callee := s.m.spent(), s.work.Spent
-	w.Spent.Steps += spent.Steps + callee.Steps
-	w.Spent.Bytes += spent.Bytes + callee.Bytes
-	s.work.Spent = laze.Spent{}
-	if held > 0 && held > work.Max() {
-		s.calls, s.work = [4]laze.Arena{}, laze.Work{}
-	}
-	// The next run may be far off, so the values and the sinks of this one are let go.
-	s.m.r, s.m.err, s.out, s.through, s.collect, s.passed = run{}, nil, render{}, through{}, collect{}, passed{}
-	work.End()
+// spend adds what the run spent to the work's.
+func (m *machine) spend(work *laze.Work) {
+	spent := m.spent()
+	work.Spent.Steps += spent.Steps
+	work.Spent.Bytes += spent.Bytes
 }
 
 // runPlan returns the plan of a run of programs of at most s: room on the stack for args
 // arguments and a frame of the largest func, scratch for the largest regex, and room for the bytes
-// need gives each other region, and for those want gives if the work's max allows.
+// need gives each other region, and for those want gives if they fit.
 func runPlan(s sizes, args int, need, want [regions]int) plan {
 	need[regStack] = 16 * (args + int(s.stack+s.locals))
 	need[regRegex] = reScratch(s.regex)
@@ -159,13 +105,10 @@ func runPlan(s sizes, args int, need, want [regions]int) plan {
 
 // ready readies the run in work to run within l, its memory laid out as p gives it,
 // with the regex scratch in use. It reports false with stopArena if work can't hold what the
-// plan needs, before any value is read.
-func (m *machine) ready(work *arena.Work, p *plan, l laze.Limits) bool {
+// plan needs.
+func (m *machine) ready(work *laze.Work, p *plan, l laze.Limits) bool {
 	m.limit(l)
-	m.stop, m.err = stopNone, nil
-	m.open(work)
-	if !m.layOut(p) {
-		m.stop = stopArena
+	if !m.fail(m.open(work, p)) {
 		return false
 	}
 	m.setUsed(regRegex, 16*m.regs[regRegex].cap)
@@ -267,9 +210,11 @@ func extraWords(op program.Opcode, a uint32) uint32 {
 // native stack. It returns an exit. On a stop or a host call, m.at holds the func and pc of the
 // instruction.
 //
-// The loop only pays and calls the handler of each instruction, so that the compiler gives each handler
-// the registers for its own values. One func with a case for each instruction has more values
-// than registers, and stores them at each instruction.
+// A handler runs one instruction, whose word is w, with the stack pointer sp and pc past the word. It
+// returns the stack pointer and the pc of the next instruction, or one of the exits as the pc. The loop
+// only pays and calls the handler of each instruction, so that the compiler gives each handler the
+// registers for its own values. It calls them by name, as a call through a table of funcs would move the
+// machine to the heap.
 func (m *machine) exec(sp, pc int) int {
 	for {
 		w := m.words[pc]
@@ -283,7 +228,132 @@ func (m *machine) exec(sp, pc int) int {
 			m.steps++
 		}
 		here := pc
-		if sp, pc = handlers[uint8(w)](m, w, sp, pc+1); pc < 0 {
+		pc++
+		switch program.Opcode(uint8(w)) {
+		case program.OpcodeRet:
+			sp, pc = opRet(m, w, sp, pc)
+		case program.OpcodeJump:
+			sp, pc = opJump(m, w, sp, pc)
+		case program.OpcodeJumpUnlessTrue:
+			sp, pc = opJumpUnlessTrue(m, w, sp, pc)
+		case program.OpcodeJumpUnlessFalse:
+			sp, pc = opJumpUnlessFalse(m, w, sp, pc)
+		case program.OpcodeBranch:
+			sp, pc = opBranch(m, w, sp, pc)
+		case program.OpcodeAndLeft:
+			sp, pc = opAndLeft(m, w, sp, pc)
+		case program.OpcodeOrLeft:
+			sp, pc = opOrLeft(m, w, sp, pc)
+		case program.OpcodeAndJoin:
+			sp, pc = opAndJoin(m, w, sp, pc)
+		case program.OpcodeOrJoin:
+			sp, pc = opOrJoin(m, w, sp, pc)
+		case program.OpcodeOptOr, program.OpcodeOptOrValue:
+			sp, pc = opOptOr(m, w, sp, pc)
+		case program.OpcodeLoad:
+			sp, pc = opLoad(m, w, sp, pc)
+		case program.OpcodeStore:
+			sp, pc = opStore(m, w, sp, pc)
+		case program.OpcodeConst:
+			sp, pc = opConst(m, w, sp, pc)
+		case program.OpcodeNone:
+			sp, pc = opNone(m, w, sp, pc)
+		case program.OpcodeSel:
+			sp, pc = opSel(m, w, sp, pc)
+		case program.OpcodeIndex:
+			sp, pc = opIndex(m, w, sp, pc)
+		case program.OpcodeHasSel:
+			sp, pc = opHasSel(m, w, sp, pc)
+		case program.OpcodeChainEnd:
+			sp, pc = opChainEnd(m, w, sp, pc)
+		case program.OpcodeNoneFalse:
+			sp, pc = opNoneFalse(m, w, sp, pc)
+		case program.OpcodeEq:
+			sp, pc = opEq(m, w, sp, pc)
+		case program.OpcodeNe:
+			sp, pc = opNe(m, w, sp, pc)
+		case program.OpcodeLt:
+			sp, pc = opLt(m, w, sp, pc)
+		case program.OpcodeLe:
+			sp, pc = opLe(m, w, sp, pc)
+		case program.OpcodeGt:
+			sp, pc = opGt(m, w, sp, pc)
+		case program.OpcodeGe:
+			sp, pc = opGe(m, w, sp, pc)
+		case program.OpcodeAdd:
+			sp, pc = opAdd(m, w, sp, pc)
+		case program.OpcodeSub:
+			sp, pc = opSub(m, w, sp, pc)
+		case program.OpcodeMul:
+			sp, pc = opMul(m, w, sp, pc)
+		case program.OpcodeDiv, program.OpcodeMod, program.OpcodeIn:
+			sp, pc = opBinary(m, w, sp, pc)
+		case program.OpcodeNeg:
+			sp, pc = opNeg(m, w, sp, pc)
+		case program.OpcodeNot:
+			sp, pc = opNot(m, w, sp, pc)
+		case program.OpcodeIterInit:
+			sp, pc = opIterInit(m, w, sp, pc)
+		case program.OpcodeIterNext:
+			sp, pc = opIterNext(m, w, sp, pc)
+		case program.OpcodeIterList:
+			sp, pc = opIterList(m, w, sp, pc)
+		case program.OpcodeIterLists:
+			sp, pc = opIterLists(m, w, sp, pc)
+		case program.OpcodeAllJoin, program.OpcodeExistsJoin:
+			sp, pc = opLoopJoin(m, w, sp, pc)
+		case program.OpcodePushAcc:
+			sp, pc = opPushAcc(m, w, sp, pc)
+		case program.OpcodeListNew:
+			sp, pc = opListNew(m, w, sp, pc)
+		case program.OpcodeListPush, program.OpcodeListPushOpt:
+			sp, pc = opListPush(m, w, sp, pc)
+		case program.OpcodeMapNew:
+			sp, pc = opMapNew(m, w, sp, pc)
+		case program.OpcodeMapPut, program.OpcodeMapPutOpt:
+			sp, pc = opMapPut(m, w, sp, pc)
+		case program.OpcodeMapPutAt:
+			sp, pc = opMapPutAt(m, w, sp, pc)
+		case program.OpcodeMapSeal:
+			sp, pc = opMapSeal(m, w, sp, pc)
+		case program.OpcodeCall:
+			sp, pc = opCall(m, w, sp, pc)
+		case program.OpcodeMatches:
+			sp, pc = opMatches(m, w, sp, pc)
+		case program.OpcodeCallHost:
+			sp, pc = opCallHost(m, w, sp, pc)
+		case program.OpcodeCallDefine:
+			sp, pc = opCallDefine(m, w, sp, pc)
+		case program.OpcodeExitIfError:
+			sp, pc = opExitIfError(m, w, sp, pc)
+		case program.OpcodeText:
+			sp, pc = opText(m, w, sp, pc)
+		case program.OpcodeEmit:
+			sp, pc = opEmit(m, w, sp, pc)
+		case program.OpcodeTest:
+			sp, pc = opTest(m, w, sp, pc)
+		case program.OpcodeBind:
+			sp, pc = opBind(m, w, sp, pc)
+		case program.OpcodeValue:
+			sp, pc = opValue(m, w, sp, pc)
+		case program.OpcodeForInit:
+			sp, pc = opForInit(m, w, sp, pc)
+		case program.OpcodeForNext:
+			sp, pc = opForNext(m, w, sp, pc)
+		case program.OpcodeEnd:
+			sp, pc = opEnd(m, w, sp, pc)
+		case program.OpcodeRule:
+			sp, pc = opRule(m, w, sp, pc)
+		case program.OpcodeCheck:
+			sp, pc = opCheck(m, w, sp, pc)
+		case program.OpcodeCheckCase:
+			sp, pc = opCheckCase(m, w, sp, pc)
+		case program.OpcodeEach:
+			sp, pc = opEach(m, w, sp, pc)
+		case program.OpcodeCheckEnd:
+			sp, pc = opCheckEnd(m, w, sp, pc)
+		}
+		if pc < 0 {
 			m.at = [2]uint32{m.fn, uint32(here)}
 			return pc
 		}
@@ -437,7 +507,7 @@ func (m *machine) hasSel(v slot, s *site) (slot, bool) {
 		// A field or flag is always there, and a case only if it is the one set.
 		n := &m.r.b.nodes[v.a()]
 		cases := n.kind == layout.NodeKindVariant || n.kind == layout.NodeKindResult
-		return boolSlot(!cases || disc(n, m.r.mems[v.mem()], uint32(v.b)) == s.field), true
+		return boolSlot(!cases || disc(n, m.mems[v.mem()], uint32(v.b)) == s.field), true
 	}
 	name := m.r.p.consts[s.name]
 	if !m.payBytes(uint64(name.a())) {
@@ -457,7 +527,7 @@ func (m *machine) field(v slot, i uint32, opt bool) (slot, uint8, bool) {
 		f, ok := m.read(k, ft, off+fo, false)
 		return f, found, ok
 	case layout.NodeKindVariant, layout.NodeKindResult:
-		d := disc(n, m.r.mems[k], off)
+		d := disc(n, m.mems[k], off)
 		switch {
 		case d != i && !opt:
 			return errAt(program.ErrorCaseUnset, 0, i, uint64(t)<<32|uint64(d)), fail, true
@@ -467,7 +537,7 @@ func (m *machine) field(v slot, i uint32, opt bool) (slot, uint8, bool) {
 		f, ok := m.read(k, b.caseOf(t, i), off+n.align, false)
 		return f, found, ok
 	}
-	flags := le(m.r.mems[k], off, n.size)
+	flags := le(m.mems[k], off, n.size)
 	return boolSlot(flags&(1<<i) != 0), found, true
 }
 

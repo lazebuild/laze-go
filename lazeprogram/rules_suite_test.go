@@ -59,7 +59,7 @@ func (c *rulesSuiteCase) run() string {
 	if err != nil {
 		return err.Error()
 	}
-	var work laze.Work
+	work := laze.Work{Memory: make([]byte, 1<<20)}
 	got, err := runCheck(r, &work, v)
 	if err != nil {
 		return fmt.Sprintf("check: %v", err)

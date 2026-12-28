@@ -150,7 +150,7 @@ func runCase(t *testing.T, l *laze.Linked, c *programCase) string {
 	raw := lazetest.Unhex(t, c.Arena)
 	a := laze.MakeArena(raw, uint32(len(raw)))
 	v := laze.Value{Type: ty, View: laze.View{Arena: &a, Offset: c.Root}}
-	var work laze.Work
+	work := laze.Work{Memory: make([]byte, 1<<20)}
 	r, err := NewRules(ty)
 	if err != nil {
 		t.Fatal(err)

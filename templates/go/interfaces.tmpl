@@ -181,8 +181,10 @@ func (c *{{ keys[i] }}Caller) {{ method(m.name) }}({{ sig(n, m) }}) error {
     ? trust(i, "") + "(" + a + ".Bytes)"
     : g == "text" || g == "bytes"
     ? a + ".Bytes"
-    : g in ["sink", "values", "source"]
-    ? a + "." + g.substring(0, 1).upperAscii() + g.substring(1)
+    : g == "source"
+    ? a + ".Source"
+    : g in ["sink", "values"]
+    ? "&" + a + ".Sink"
     : g == "value"
     ? {"list": gtype(i, gen.input.nodes[i].path) + "{L: " + a + ".List}"}[?wk(i,
         gen.input.nodes[i].path)].orValue(gtype(i, gen.input.nodes[i].path) + "{VIEW: " + a + ".Value}")
@@ -211,6 +213,10 @@ func (c *{{ keys[i] }}Caller) {{ method(m.name) }}({{ sig(n, m) }}) error {
     ? ", Bytes: " + v + (k == "string" ? "" : ".Bytes()")
     : g == "value"
     ? (w == "list" ? ", List: " + v + ".L" : ", Value: " + v + ".VIEW")
+    : g == "sink"
+    ? ", Sink: laze.MakeSink(" + v + ")"
+    : g == "values"
+    ? ", Sink: laze.Sink{Values: " + v + "}"
     : ", " + f + ": " + v }}{% end %}
 {# The arguments that Implement passes to the method of member m of interface n, from args and out. #}
 {% define hostargs(n: string, m: layout.member) %}{% let one = size(m.params.filter(p, issink(int(p.type)) == "")) == 1 %}{% let r = m.type.hasValue()

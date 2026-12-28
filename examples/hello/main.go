@@ -28,8 +28,8 @@ func main() {
 
 func greet(rules *lazeprogram.Rules, request []byte) ([]byte, error) {
 	// A server keeps these for each goroutine, and resets arena for each request.
-	var arena laze.Arena // the request and its reply
-	var work laze.Work   // what the check and the codec work in
+	var arena laze.Arena                            // the request and its reply
+	work := laze.Work{Memory: make([]byte, 64<<10)} // all that the check and the codec work in
 	var codec lazejson.Codec
 
 	// Decode the JSON into the arena.

@@ -98,13 +98,13 @@ func TestBuilders(t *testing.T) {
 		"set":         setRack(new(laze.Arena)),
 		"small arena": builtRack(func() *laze.Arena { a := laze.MakeArena(make([]byte, 0, 16), laze.MaxSize); return &a }()),
 	} {
-		if _, err := laze.Validate(new(laze.Work), s.VALUE()); err != nil {
+		if _, err := laze.Validate(&laze.Work{Memory: make([]byte, 1<<20)}, s.VALUE()); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		if got := lazetest.Must(laze.Copy(new(laze.Arena), s.VALUE())).View.Arena.Bytes(); !bytes.Equal(got, want) {
 			t.Errorf("%s: copy differs from decoding", name)
 		}
-		if out, err := new(lazejson.Codec).MarshalAppend(nil, new(laze.Work), s.VALUE()); err != nil || string(out) != rackText {
+		if out, err := new(lazejson.Codec).MarshalAppend(nil, &laze.Work{Memory: make([]byte, 1<<20)}, s.VALUE()); err != nil || string(out) != rackText {
 			t.Errorf("%s: marshals as %s, %v", name, out, err)
 		}
 	}
@@ -131,7 +131,7 @@ func TestBuildPastMaxSize(t *testing.T) {
 				continue
 			}
 			whole = true
-			if _, err := laze.Validate(new(laze.Work), v); err != nil || n < size {
+			if _, err := laze.Validate(&laze.Work{Memory: make([]byte, 1<<20)}, v); err != nil || n < size {
 				t.Fatalf("%s: max %d of %d: %v", name, n, size, err)
 			}
 		}
@@ -160,10 +160,10 @@ func TestUnmarshalDuringBuild(t *testing.T) {
 	}
 	lazetest.Must(au.Append()).SetFamilyName(str(&a, "B"))
 	b.SetAuthor(lazetest.Must(au.Finish()))
-	if _, err := laze.Validate(new(laze.Work), b.VALUE()); err != nil {
+	if _, err := laze.Validate(&laze.Work{Memory: make([]byte, 1<<20)}, b.VALUE()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := laze.Validate(new(laze.Work), v); err != nil {
+	if _, err := laze.Validate(&laze.Work{Memory: make([]byte, 1<<20)}, v); err != nil {
 		t.Fatal(err)
 	}
 	if got := authors(b); len(got) != 2 || got[0] != "A " || got[1] != " B" {
@@ -180,19 +180,21 @@ func TestStagedValue(t *testing.T) {
 	e := lazetest.Must(au.Append())
 	e.SetGivenName(str(a, "x"))
 	var ve *laze.ValidateError
-	if _, err := laze.Validate(new(laze.Work), e.VALUE()); !errors.As(err, &ve) || ve.Code != "out_of_bounds" {
+	if _, err := laze.Validate(&laze.Work{Memory: make([]byte, 1<<20)}, e.VALUE()); !errors.As(err, &ve) || ve.Code != "out_of_bounds" {
 		t.Errorf("Validate: %v", err)
 	}
 	if panicked(func() { laze.Copy(new(laze.Arena), e.VALUE()) }) == nil {
 		t.Error("Copy didn't panic")
 	}
-	if panicked(func() { _, _ = new(lazejson.Codec).MarshalAppend(nil, new(laze.Work), e.VALUE()) }) == nil {
+	if panicked(func() {
+		_, _ = new(lazejson.Codec).MarshalAppend(nil, &laze.Work{Memory: make([]byte, 1<<20)}, e.VALUE())
+	}) == nil {
 		t.Error("Marshal didn't panic")
 	}
 	b.SetAuthor(lazetest.Must(au.Finish()))
 	d := lazetest.Must(NewBook(a))
 	_ = BuildAuthorList(a)
-	if _, err := laze.Validate(new(laze.Work), d.VALUE()); err != nil {
+	if _, err := laze.Validate(&laze.Work{Memory: make([]byte, 1<<20)}, d.VALUE()); err != nil {
 		t.Errorf("book with a dropped empty builder: %v", err)
 	}
 }

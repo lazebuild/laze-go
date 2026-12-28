@@ -167,7 +167,7 @@ func TestJSONRoundTrip(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s %d: decode: %v", w.name, i, err)
 				}
-				if _, err := laze.Validate(new(laze.Work), x); err != nil {
+				if _, err := laze.Validate(&laze.Work{Memory: make([]byte, 1<<20)}, x); err != nil {
 					t.Fatalf("%s %d: %v", w.name, i, err)
 				}
 				if outs[k], err = v.c.Marshal(x); err != nil {

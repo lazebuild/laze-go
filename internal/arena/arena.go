@@ -53,6 +53,11 @@ func Static(raw []byte, n int) *Arena {
 	return &Arena{buf: raw, lo: uint32(n), hi: uint32(n), base: uint32(n), max: uint32(n)}
 }
 
+// Over returns an empty arena over b that does not grow.
+func Over(b []byte) Arena {
+	return Arena{buf: b[:0], max: uint32(min(max(len(b), 1), math.MaxUint32))}
+}
+
 func (a *Arena) limit() uint64 {
 	if a.max == 0 {
 		return math.MaxUint32
@@ -173,50 +178,9 @@ func (a *Arena) grow(n uint64) bool {
 	return true
 }
 
-// Free returns the free space, between the values and the top. Its bytes are stale.
-func (a *Arena) Free() []byte { return a.buf[a.lo:a.hi:a.hi] }
-
-// GrowFree grows the free space to at least n bytes, keeping the bytes it holds, and opens an
-// arena not yet opened. It reports false, the arena as it was, if values, top and free space would
-// pass the limit. Growth may move the buffer, so a slice from Free or Buf before it is stale.
-func (a *Arena) GrowFree(n uint64) bool {
-	if a.lo == 0 {
-		return a.open(Reserved + n)
-	}
-	return uint64(a.hi-a.lo) >= n || a.grow(n)
-}
-
-// FreeMax returns the most bytes the free space may grow to.
-func (a *Arena) FreeMax() uint64 {
-	used := uint64(max(a.lo, Reserved)) + uint64(a.TopLen())
-	return a.limit() - min(a.limit(), used)
-}
-
-// Max returns the most bytes values and top may add up to.
-func (a *Arena) Max() uint64 { return a.limit() }
-
-// SetMax sets the max of an arena with no top to n, or to its values' end if that is more, and
-// gives up the free space past it, so what fits does not depend on the buffer it had.
-func (a *Arena) SetMax(n uint64) {
-	if a.TopLen() != 0 {
-		panic("laze: SetMax with a top")
-	}
-	a.max = uint32(min(max(n, uint64(a.lo), 1), math.MaxUint32))
-	a.buf = a.buf[:min(uint64(len(a.buf)), uint64(a.max))]
-	a.hi = uint32(len(a.buf))
-}
-
-// Shrink moves the buffer to one that ends the free space at end, between the values and the top,
-// so the bytes past it are the garbage collector's.
-func (a *Arena) Shrink(end uint32) {
-	if end < a.lo || end > a.hi {
-		panic("laze: Shrink out of the free space")
-	}
-	top := a.TopLen()
-	buf := make([]byte, end+top)
-	copy(buf, a.buf[:end])
-	copy(buf[end:], a.buf[a.hi:])
-	a.buf, a.hi = buf, end
+// Seal ends an arena with no top at its last value: it takes no more of them.
+func (a *Arena) Seal() {
+	a.buf, a.hi, a.max = a.buf[:a.lo], a.lo, max(a.lo, 1)
 }
 
 // TopLen returns the bytes on the top.

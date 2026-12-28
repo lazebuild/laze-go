@@ -163,7 +163,7 @@ func (r *suiteRun) decode(ty uint32, in []byte, a *laze.Arena) (uint32, string) 
 	if v.Type != typ(r.m, ty) {
 		return 0, "decoded value's type isn't the codec's"
 	}
-	if _, err := laze.Validate(new(laze.Work), v); err != nil {
+	if _, err := laze.Validate(&laze.Work{Memory: make([]byte, 1<<20)}, v); err != nil {
 		return 0, "invalid value: " + err.Error()
 	}
 	return v.View.Offset, ""
@@ -193,7 +193,9 @@ func (r *suiteRun) encode(ty uint32, mem []byte, off uint32) string {
 		return fmt.Sprintf("Marshal: %v, MarshalAppend: %v", merr, err)
 	}
 	var w bytes.Buffer
-	if werr := c.MarshalWrite(&w, v); fmt.Sprint(werr) != fmt.Sprint(err) || err == nil && w.String() != string(m) {
+	werr := c.MarshalWrite(&w, v)
+	code, at := codeAt(err)
+	if wcode, wat := codeAt(werr); wcode != code || wat != at || err == nil && w.String() != string(m) {
 		return fmt.Sprintf("MarshalWrite: %v %s, MarshalAppend: %v %s", werr, &w, err, m)
 	}
 	var refuse refusing
@@ -224,7 +226,7 @@ func (r *suiteRun) run(c *suiteCase) string {
 	if c.in == nil {
 		mem := unhex(r.t, c.Arena)
 		a := laze.MakeArena(mem, uint32(len(mem)))
-		_, err := laze.Validate(new(laze.Work), laze.Value{Type: typ(c.m, ty), View: laze.View{Arena: &a, Offset: *c.Root}})
+		_, err := laze.Validate(&laze.Work{Memory: make([]byte, 1<<20)}, laze.Value{Type: typ(c.m, ty), View: laze.View{Arena: &a, Offset: *c.Root}})
 		if c.Invalid != nil {
 			if e, ok := err.(*laze.ValidateError); !ok || *e != (laze.ValidateError{Code: c.Invalid.Code, Offset: c.Invalid.Off}) {
 				return fmt.Sprintf("validate: got %v, want %v", err, c.Invalid)
@@ -364,7 +366,7 @@ func FuzzJSON(f *testing.F) {
 			}
 			return
 		}
-		if _, err := laze.Validate(new(laze.Work), v); err != nil {
+		if _, err := laze.Validate(&laze.Work{Memory: make([]byte, 1<<20)}, v); err != nil {
 			t.Fatal(err)
 		}
 		out, err := cc.Marshal(v)

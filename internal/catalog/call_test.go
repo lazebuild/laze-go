@@ -122,7 +122,7 @@ func callAll(c catalog.Catalog, work *laze.Work, out results) error {
 func TestCallsHostCode(t *testing.T) {
 	c := lazetest.Must(catalog.NewCatalog(catalog.ImplementCatalog(shop{})))
 	var a laze.Arena
-	var work laze.Work
+	work := laze.Work{Memory: make([]byte, 1<<20)}
 	out := newResults(&a)
 	for range 2 {
 		if err := callAll(c, &work, out); err != nil {
@@ -164,7 +164,7 @@ func TestCatalogWrapsAnother(t *testing.T) {
 	c = lazetest.Must(catalog.NewCatalog(catalog.ImplementCatalog(discount{c})))
 	var out laze.Arena
 	r := newResults(&out)
-	if err := callAll(c, new(laze.Work), r); err != nil || r.price.Get() != 800 || r.title.Get().String() != "Dune" {
+	if err := callAll(c, &laze.Work{Memory: make([]byte, 1<<20)}, r); err != nil || r.price.Get() != 800 || r.title.Get().String() != "Dune" {
 		t.Errorf("a price of %d and the title %q, %v", r.price.Get(), r.title.Get(), err)
 	}
 }
@@ -172,7 +172,7 @@ func TestCatalogWrapsAnother(t *testing.T) {
 func TestWarmCallAllocatesNothing(t *testing.T) {
 	c := lazetest.Must(catalog.NewCatalog(catalog.ImplementCatalog(discount{shop{}})))
 	var out laze.Arena
-	var work laze.Work
+	work := laze.Work{Memory: make([]byte, 1<<20)}
 	if n := testing.AllocsPerRun(10, func() {
 		out.Reset()
 		if err := callAll(c, &work, newResults(&out)); err != nil {

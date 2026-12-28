@@ -25,7 +25,7 @@
 //
 //	rules, err := lazeprogram.NewRules(userType)
 //	...
-//	var work laze.Work
+//	work := laze.Work{Memory: make([]byte, 64<<10)}
 //	for v, err := range rules.Check(&work, user) {
 //		if err != nil {
 //			return err
@@ -42,14 +42,15 @@
 //
 //	set, err := lazeprogram.LoadSet(file, &shop.Compiled)
 //	...
-//	in, err := lazeprogram.Instantiate(ctx, set, site)
+//	in, err := lazeprogram.Instantiate(ctx, &work, set, site)
 //	...
 //	export, _ := in.Export("pages")
 //	pages, err := shop.NewPages(export)
 //	...
 //	err = pages.Order(ctx, &work, order, w)
 //
-// Without generated code, Export.Call renders a func by its index, with its arguments as laze.Args.
+// Without generated code, laze.Call renders a func of an Export by its index, with its arguments as
+// laze.Args.
 //
 // A set compiled in lazeschema.HTML mode writes HTML, with each hole escaped for its context. Its
 // funcs take one more sink, a laze.ArgValues of a lazehtml.Report for each value that a filter
@@ -68,9 +69,9 @@
 // # Memory
 //
 // NewRules, LoadSet and Instantiate allocate their tables once, and Rules, Set and Instance are
-// safe for concurrent use, each goroutine with a laze.Work of its own. A run in a Work that has run as
-// much allocates nothing but an error. The bytes and the values that a sink gets are valid until it
-// returns.
+// safe for concurrent use, each goroutine with a laze.Work of its own. A check or render allocates nothing
+// but an error: all it needs is taken from laze.Work.Memory, and it fails with laze.ErrTooLarge if that is
+// too little. The bytes and the values that a sink gets are valid until it returns.
 //
 // A panic in an implementation, a sink or a loop body propagates unchanged and leaves the Work ready
 // for the next run.

@@ -4,28 +4,21 @@ import (
 	"math"
 
 	"laze.build/laze"
-	"laze.build/laze/internal/arena"
 )
 
-// A run's memory is the free space of the caller's laze.Work, as 16-byte cells counted from the
-// start of its arena, so a cell's index and a string's offset stay the same as the free space
-// grows.
+// A run's memory is what the caller's laze.Work has of Memory, as 16-byte cells counted from its start. It
+// never grows, and nothing a run keeps in proportion to its program or its values is anywhere else.
 //
 // Built values fill it from the start: list and map blocks, each at a cell, and the bytes of
 // strings. They never move. The regions fill it from the end, each packed against the next: the
-// slot stack, the output stack, the scratch of the program running, and the records of the walks.
-// Each is addressed from its own start, so it moves in one copy. Between the built values and the
-// first region is free space, which built values grow into, and which an operation uses as scratch
-// until the next region grows.
+// slot stack, the output stack, the scratch of the program running, the records of the walks, and the
+// results of calls. Each is addressed from its own start, so it moves in one copy. Between the built
+// values and the first region is free space, which built values grow into, which an operation uses as
+// scratch until the next region grows, and which a call that the run makes works in.
 //
-// Memory grows only when the free space or a region must, and the arena grows its free space to at
-// least twice its size and at most its max. When even that is too small, each region is packed to
-// the bytes it holds, and one that must grow takes half of what is left. Past that the run stops
-// with stopArena. So whether a run fits depends only on
-// the arena's max and the run, not on what ran in the arena before.
-//
-// A render shares the arena's max with the arenas of its calls. While they hold bytes, memory may
-// take only the rest (share).
+// When the free space or a region is too small, each region is packed to the bytes it holds, and one that
+// must grow takes half of what is left. Past that the run stops with stopArena. So whether a run fits
+// depends only on the length of its memory and the run, not on what ran there before.
 
 // These are the regions.
 const (
@@ -35,6 +28,7 @@ const (
 	regCalls         // the define calls a render has open, innermost last
 	regChecks        // the checks and the rule a check has open, innermost last
 	regFrames        // the frames of an equality walk, an argument's walk or a JSON hole's
+	regKept          // the arena of the results of calls that are in memory
 	regions
 )
 
@@ -43,7 +37,7 @@ const (
 type region struct{ at, cap, used, need int }
 
 // plan is the cells each region of a run takes, which layOut lays out at once: those it wants if
-// the work's max allows, else those it needs.
+// they fit, else those it needs.
 type plan struct {
 	need, want   [regions]int
 	needs, wants int
@@ -65,54 +59,48 @@ func newPlan(need, want [regions]int) plan {
 	return p
 }
 
-// memory is where everything is in a run's memory.
+// memory is where everything is in a run's memory, and the memories of the values it reads.
 type memory struct {
-	work *arena.Work
-	buf  []byte // its bytes
+	work *laze.Work
+	buf  []byte // its bytes, whole cells
 	regs [regions]region
 	// stack is the cells of regStack, kept as the regions move, so a slot of the stack is one
 	// index into it.
 	stack []byte
 	top   int // the end of the built values, a byte offset
-	base  int // the first whole cell of the free space, where the built values start
-	end   int // the cell after the free space's last
-	most  int // the most end may grow to
-	// budget is the bytes the arena's max gives memory and the arenas of its calls together.
-	budget int
-	// laid is the plan of the last check, whose layout the next check of its rules takes as it is
-	// if the work is as it was, or nil after a render.
-	laid *plan
+
+	arenas [spaceMems]*laze.Arena // the arena of each memory
+	mems   [spaceMems][]byte      // the bytes of each memory's arena
+	// kept is the memory whose arena is regKept, or 0 if the run makes no calls.
+	kept uint8
 }
 
-// budgetOf returns the budget of a run in work, which an int may not hold on a 32-bit platform.
-func budgetOf(work *arena.Work) int {
-	return int(min(uint64(work.Len())+work.FreeMax(), math.MaxInt))
-}
-
-// open makes memory the free space of work, empty, opening the arena if it is not yet.
-func (m *memory) open(work *arena.Work) {
-	if work.Len() == 0 {
-		work.GrowFree(0)
+// open makes memory that of work, empty, with the regions as p gives them, each empty. A run lays its
+// memory out once. It reports false if the work can't hold what the regions need.
+func (m *memory) open(work *laze.Work, p *plan) bool {
+	// An offset in memory fits a uint32.
+	b := work.Memory[:min(uint64(len(work.Memory)), math.MaxUint32)&^15]
+	m.work, m.buf = work, b
+	end := len(b) / 16
+	caps := &p.want
+	if p.wants > end {
+		if caps = &p.need; p.needs > end {
+			return false
+		}
 	}
-	lo := int(work.Len())
-	m.work, m.buf, m.laid = work, work.Buf(), nil
-	m.base = cells(lo)
-	m.end = max((lo+len(work.Free()))/16, m.base)
-	m.budget = budgetOf(work)
-	m.most = m.budget / 16
-	m.top = 16 * m.base
-	m.regs = [regions]region{}
-	for r := range m.regs {
-		m.regs[r].at = m.end
+	for r := regions - 1; r >= 0; r-- {
+		end -= caps[r]
+		m.regs[r] = region{at: end, cap: caps[r], need: p.need[r]}
 	}
-	m.stack = nil
+	m.stack = m.region(regStack)
+	return true
 }
 
 // floor returns the first byte of the first region: the end of the free space.
 func (m *memory) floor() int { return 16 * m.regs[0].at }
 
 // clear empties the built values. Every string and block in memory is no longer valid.
-func (m *memory) clear() { m.top = 16 * m.base }
+func (m *memory) clear() { m.top = 0 }
 
 // packed returns each region's cells packed to the data it holds, or to those it needs.
 func (m *memory) packed() (p [regions]int) {
@@ -130,102 +118,29 @@ func (m *memory) caps() (p [regions]int) {
 }
 
 // fit lays the regions out to hold free bytes free above the built values and want cells for each
-// region, or need cells if want doesn't fit the arena's max. It reports false if need doesn't fit
-// either.
+// region, or need cells if want doesn't fit. It reports false if need doesn't fit either.
 func (m *memory) fit(want, need [regions]int, free int) bool {
-	below := cells(m.top + free)
-	caps, sum := want, 0
-	for _, c := range want {
-		sum += c
-	}
-	if below+sum > m.most {
-		caps, sum = need, 0
-		for _, c := range need {
+	left := len(m.buf)/16 - cells(m.top+free)
+	for _, caps := range [2][regions]int{want, need} {
+		sum := 0
+		for _, c := range caps {
 			sum += c
 		}
-		if below+sum > m.most {
-			return false
+		if sum <= left {
+			m.place(caps)
+			return true
 		}
 	}
-	if !m.reach(below + sum) {
-		return false
-	}
-	m.place(caps)
-	return true
+	return false
 }
 
-// reach grows the work's free space so memory ends at cell end or later, keeping what it
-// holds, or reports false if the arena's max can't hold it.
-func (m *memory) reach(end int) bool {
-	if end <= m.end {
-		return true
-	}
-	lo := int(m.work.Len())
-	if !m.work.GrowFree(uint64(16*end - lo)) {
-		return false
-	}
-	m.buf = m.work.Buf()
-	m.end = min((lo+len(m.work.Free()))/16, m.most)
-	m.stack = m.region(regStack)
-	return true
-}
-
-// held returns the cells that hold data, or that a region needs.
-func (m *memory) held() int {
-	n := cells(m.top)
-	for r := range m.regs {
-		n += max(cells(m.regs[r].used), m.regs[r].need)
-	}
-	return n
-}
-
-// rest returns the bytes of the arena's max that neither memory nor the n bytes of the arenas of a
-// call hold, which those arenas share.
-func (m *memory) rest(n uint32) uint64 { return uint64(max(m.budget-16*m.held()-int(n), 0)) }
-
-// share leaves n bytes of the arena's max to the arenas of its calls, which hold them. It reports
-// false with stopArena if memory holds more than the rest.
-func (m *memory) share(n int) bool {
-	most := max(m.budget-n, 0) / 16
-	if m.end > most {
-		held := m.held()
-		if held > most {
-			return false
-		}
-		// Half of what is free, so calls that each leave a little less move memory few times.
-		m.end = held + (most-held)/2
+// lend makes the free space past the held bytes above the built values the memory of the work, for the code
+// that the run calls while it waits. It packs the regions if that is less than a quarter of memory.
+func (m *memory) lend(held int) {
+	if 4*(m.floor()-m.top-held) < len(m.buf) {
 		m.place(m.packed())
 	}
-	m.most = most
-	return true
-}
-
-// trim gives back the buffers of memory and calls past what they hold, if those are more than
-// twice that and a sixteenth of the arena's max. A render calls it before each of its calls, so the
-// buffers of the renders that wait for one stay within a few times the max at any height.
-func (m *memory) trim(calls []laze.Arena) {
-	size, used := cap(m.buf), 0
-	for i := range calls {
-		a := (*arena.Arena)(&calls[i])
-		size, used = size+cap(a.Buf()), used+int(a.Len())
-	}
-	spare := size - m.budget/16
-	if spare <= 0 {
-		return
-	}
-	held := m.held()
-	if spare <= 2*(16*held+used) {
-		return
-	}
-	m.end = held
-	m.place(m.packed())
-	m.work.Shrink(uint32(16 * m.end))
-	m.buf = m.work.Buf()
-	m.stack = m.region(regStack)
-	for i := range calls {
-		a := (*arena.Arena)(&calls[i])
-		a.Shrink(a.Len())
-	}
+	m.work.Memory = m.buf[m.top+held : m.floor()]
 }
 
 // place moves the regions to take caps cells each, packed against the end of memory, keeping
@@ -233,7 +148,7 @@ func (m *memory) trim(calls []laze.Arena) {
 // from the lowest, so none writes over data not yet moved.
 func (m *memory) place(caps [regions]int) {
 	var to [regions]int
-	at := m.end
+	at := len(m.buf) / 16
 	for r := regions - 1; r >= 0; r-- {
 		at -= caps[r]
 		to[r] = at
@@ -259,6 +174,17 @@ func (m *memory) place(caps [regions]int) {
 		m.regs[r].at, m.regs[r].cap = to[r], caps[r]
 	}
 	m.stack = m.region(regStack)
+	if m.kept != 0 {
+		m.keep()
+	}
+}
+
+// keep makes the arena of the results kept that of regKept, where it is now.
+func (m *memory) keep() {
+	if g := m.regs[regKept]; g.cap > 0 {
+		*m.arenas[m.kept] = laze.MakeArena(m.region(regKept)[:g.used], uint32(16*g.cap))
+	}
+	m.mems[m.kept] = m.arenas[m.kept].Bytes()
 }
 
 // free makes n bytes free above the built values, keeping what the free space holds.
@@ -323,58 +249,9 @@ func (m *memory) room(r, n, free int) bool {
 		for _, c := range need {
 			least += c
 		}
-		need[r] += max(m.most-least, 0) / 2
+		need[r] += max(len(m.buf)/16-least, 0) / 2
 	}
 	return m.fit(want, need, free)
-}
-
-// layOut lays out the regions of a new memory as p gives them, each empty, packed against the end
-// of memory. A run lays its memory out once, before it reads a value. It reports false if the work
-// arena's max can't hold what the regions need.
-func (m *memory) layOut(p *plan) bool {
-	below := cells(m.top)
-	caps, n := &p.want, p.wants
-	if below+n > m.most {
-		caps, n = &p.need, p.needs
-		if below+n > m.most {
-			return false
-		}
-	}
-	if !m.reach(below + n) {
-		return false
-	}
-	at := m.end
-	for r := regions - 1; r >= 0; r-- {
-		at -= caps[r]
-		m.regs[r] = region{at: at, cap: caps[r], need: p.need[r]}
-	}
-	m.stack = m.region(regStack)
-	return true
-}
-
-// relay empties memory and reports whether it is laid out as p gives it in the free space of work,
-// as the last check left it.
-func (m *memory) relay(work *arena.Work, p *plan) bool {
-	b, lo := work.Buf(), int(work.Len())
-	if m.laid != p || m.work != work || len(b) != len(m.buf) || len(b) == 0 || &b[0] != &m.buf[0] ||
-		m.base != cells(lo) || m.end > (lo+len(work.Free()))/16 || m.budget != budgetOf(work) {
-		return false
-	}
-	m.top = 16 * m.base
-	for r := range m.regs {
-		m.regs[r].used = 0
-	}
-	return true
-}
-
-// Grow makes memory the claims of a validation, from the first word of 8 bytes above the built
-// values to the first region, growing the free space as any operation does.
-func (m *memory) Grow(n int) ([]byte, bool) {
-	at := (m.top + 7) &^ 7
-	if at+n > m.floor() && !m.fit(m.caps(), m.packed(), at-m.top+n) {
-		return nil, false
-	}
-	return m.buf[at:m.floor()], true
 }
 
 // pushRecord makes room for a record of n cells on region r, holds it, and returns its first byte. A

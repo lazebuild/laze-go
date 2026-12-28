@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -133,7 +134,7 @@ func (x Interface) CheckArgs(i uint32, args []Arg, work *Work) error {
 				return errText
 			}
 		case ArgValue, ArgList, ArgBox:
-			err = t.validateArg(a, work.start(), false)
+			_, err = t.ValidateArg(work, a)
 		}
 		if err != nil {
 			return argError(err)
@@ -142,20 +143,43 @@ func (x Interface) CheckArgs(i uint32, args []Arg, work *Work) error {
 	return nil
 }
 
-// validateArg validates a, an argument of type t in memory, as Validate does. With shares, a may
-// share memory, and fails with ErrTooLarge if a copy, which shares none, would be too large to send.
-func (t Type) validateArg(a Arg, work *arena.Work, shares bool) error {
-	x := validatorOf(work, nil)
-	x.shares = shares
+// Extent is the memory that a valid value takes.
+type Extent struct {
+	// Size is the bytes of its regions, as Validate returns it.
+	Size uint64
+	// Span is the bytes from the start of its lowest region to the end of its highest.
+	Span uint64
+}
+
+// ValidateArg validates a, an argument of type t that is an ArgValue, an ArgList or an ArgBox, as Validate
+// does a value.
+func (t Type) ValidateArg(work *Work, a Arg) (Extent, error) {
+	x := work.walk()
+	x.arg(t, a)
+	if x.err != nil {
+		return Extent{}, x.err
+	}
+	return x.extent(), nil
+}
+
+// MeasureArg returns the extent of a, which ValidateArg took. It uses no memory of work.
+func (t Type) MeasureArg(work *Work, a Arg) Extent {
+	x := work.walk()
+	x.measure = true
+	x.arg(t, a)
+	return x.extent()
+}
+
+// arg walks a, an argument of type t in memory.
+func (v *validator) arg(t Type, a Arg) {
 	switch t = t.Deref(); a.Kind {
 	case ArgList:
-		x.list(t, a.List.arena.Bytes(), a.List.ptr, a.List.n)
+		v.list(t, a.List.arena.Bytes(), a.List.ptr, a.List.n)
 	case ArgBox:
-		x.validate(t.child(t.node().elem()), a.Value.Arena.Bytes(), a.Value.Offset)
+		v.validate(t.child(t.node().elem()), a.Value.Arena.Bytes(), a.Value.Offset)
 	default:
-		x.validate(t, a.Value.Arena.Bytes(), a.Value.Offset)
+		v.validate(t, a.Value.Arena.Bytes(), a.Value.Offset)
 	}
-	return x.err
 }
 
 // argError returns the *CallError of err, why the validation of an argument failed.
@@ -166,8 +190,12 @@ func argError(err error) error {
 	return &CallError{Code: "too_large", Err: err}
 }
 
-// contained is valid.Contained of a, an argument of type t of kind ArgValue, ArgList or ArgBox.
-func (t Type) contained(a Arg, work *arena.Work, dst *Arena) (*Arena, error) {
+// ContainArg validates a, as ValidateArg does, and returns an arena that holds a and nothing else: a
+// contained value (laze spec/layout.md Contained values), which can leave the process as its bytes. It is
+// a's own arena if that holds nothing else. Otherwise, or if a shares memory, it is to, which becomes the
+// arena of a copy at the start of work.Memory. ContainArg takes the bytes of the copy from Memory, and the
+// caller gives them back. It fails with ErrTooLarge if Memory has no room.
+func (t Type) ContainArg(work *Work, a Arg, to *Arena) (*Arena, error) {
 	from := a.Value.Arena
 	if a.Kind == ArgList {
 		from = a.List.arena
@@ -176,26 +204,33 @@ func (t Type) contained(a Arg, work *arena.Work, dst *Arena) (*Arena, error) {
 	whole := a.Kind == ArgValue && a.Value == at ||
 		a.Kind == ArgList && from.Len() >= Reserved+8 && at.List(0) == a.List ||
 		a.Kind == ArgBox && from.Len() >= Reserved+4 && at.Deref() == a.Value
-	var err error
+	x := work.walk()
 	if whole {
-		var contained bool
-		if contained, err = isContained(t.Linked, t.Index, from.Bytes(), Reserved, work); contained {
+		// The walk is of all that from holds: an argument that is a list or a box with its header.
+		x.validate(t, from.Bytes(), Reserved)
+		if x.err == nil && x.zeroElsewhere(from.Bytes()) {
 			return from, nil
 		}
 	} else {
-		err = t.validateArg(a, work, false)
+		x.arg(t, a)
 	}
-	if e, ok := err.(*ValidateError); ok && e.Code == "overlap" {
-		err = t.validateArg(a, work, true)
+	if e, ok := x.err.(*ValidateError); ok && e.Code == "overlap" {
+		// A copy of a value that shares memory shares none, and may be too large to send.
+		x = work.walk()
+		x.shares = true
+		x.arg(t, a)
 	}
-	if err != nil {
-		return nil, err
+	if x.err != nil {
+		return nil, x.err
 	}
-	dst.Reset()
-	if !t.copyArg(dst, a) {
+	*to = Arena(arena.Over(work.Memory))
+	if !t.copyArg(to, a) {
 		return nil, ErrTooLarge
 	}
-	return dst, nil
+	// The copy does not grow into what it left.
+	to.in().Seal()
+	work.Memory = work.Memory[to.Len():]
+	return to, nil
 }
 
 // errArgs is the error of arguments that are not those of the member.
@@ -220,10 +255,10 @@ type Implementation interface {
 	// member. Call writes the result to out, a zero value of the member's type that the caller made,
 	// and adds what it points to to out's arena. out is the zero View for a func without a result.
 	//
-	// Call checks args with Interface.CheckArgs, or as it does, and works in work. args are valid only
-	// during the call. A func stops at the first error of a sink or a source, and returns it. If a call
-	// fails, the caller discards what it wrote, also to out. An error that is not a *CallError,
-	// ErrTooLarge or a Limit is a call_failed with its text.
+	// It is called through the func Call. It checks args with Interface.CheckArgs, or as it does, and
+	// works in work. args are valid only during the call. A func stops at the first error of a sink or a
+	// source, and returns it. If a call fails, the caller discards what it wrote, also to out. An error
+	// that is not a *CallError, ErrTooLarge or a Limit is a call_failed with its text.
 	Call(ctx context.Context, work *Work, member uint32, args []Arg, out View) error
 }
 
@@ -358,12 +393,55 @@ type Arg struct {
 	Value View
 	// List holds an ArgList: a list's elements, or a map's entries.
 	List List
-	// Sink holds an ArgSink. A piece of text that is written may end inside a character.
-	Sink io.Writer
-	// Values holds an ArgValues.
-	Values Values
+	// Sink holds an ArgSink or an ArgValues. A func writes to its address, and passes that on, so that
+	// the sink counts every byte. A piece of text that is written may end inside a character.
+	Sink Sink
 	// Source holds an ArgSource. A piece of text that is read may end inside a character.
 	Source io.Reader
+}
+
+// Sink is where a func writes: bytes or text for an ArgSink, and values for an ArgValues. It takes nothing
+// after its first error.
+type Sink struct {
+	// Writer takes what Write writes, and Values what Put puts. The one of the argument's kind is set.
+	Writer io.Writer
+	Values Values
+	// Left is the most bytes that Write still takes.
+	Left uint64
+	// Err is the first error: that of Writer or Values, or OutputLimit.
+	Err error
+}
+
+// MakeSink returns a sink that writes to w, however many bytes.
+func MakeSink(w io.Writer) Sink { return Sink{Writer: w, Left: math.MaxUint64} }
+
+// maxWrite is the most bytes of one write to a Sink's Writer.
+const maxWrite = 16 << 10
+
+// Write writes b to s.Writer, in writes of at most 16 KiB. It fails with OutputLimit, writing nothing, if b
+// is longer than s.Left.
+func (s *Sink) Write(b []byte) (int, error) {
+	if s.Err == nil && uint64(len(b)) > s.Left {
+		s.Err = OutputLimit
+	}
+	done := 0
+	for s.Err == nil && done < len(b) {
+		piece := b[done:min(done+maxWrite, len(b))]
+		n, err := s.Writer.Write(piece)
+		if err == nil && n < len(piece) {
+			err = io.ErrShortWrite
+		}
+		done, s.Left, s.Err = done+n, s.Left-uint64(n), err
+	}
+	return done, s.Err
+}
+
+// Put puts v to s.Values.
+func (s *Sink) Put(v View) error {
+	if s.Err == nil {
+		s.Err = s.Values.Put(v)
+	}
+	return s.Err
 }
 
 // Values is a sink of values, where a func writes values of a data type.
@@ -378,33 +456,6 @@ type ValuesFunc func(v View) error
 
 // Put calls f.
 func (f ValuesFunc) Put(v View) error { return f(v) }
-
-// maxParams is the most params of a func, as each takes at least one of its 16 core params
-// (laze spec/abi.md Signature).
-const maxParams = 16
-
-// argFrame holds the arguments of a call in progress, or is free.
-type argFrame struct {
-	args [maxParams]Arg
-	next *argFrame // the next free frame
-}
-
-// Call calls member of impl, as impl.Call does. Generated code uses it, because it keeps args in work:
-// a slice that passes to a method of an interface would be allocated for each call.
-func Call(ctx context.Context, impl Implementation, work *Work, member uint32, args []Arg, out View) error {
-	f := work.args
-	if f == nil {
-		f = new(argFrame)
-	}
-	work.args = f.next // for the calls that this one makes
-	held := f.args[:len(args)]
-	copy(held, args)
-	defer func() {
-		clear(held)
-		f.next, work.args = work.args, f
-	}()
-	return impl.Call(ctx, work, member, held, out)
-}
 
 // CallError is why a call failed. Code is "call_failed", "too_large", "busy", "refused",
 // "cost_limit" or "memory_limit". Message says more of a call_failed. Err, if not nil, is the cause,

@@ -116,7 +116,7 @@ func (in *Instance) instantiate(ctx context.Context, wasmBytes []byte, imports [
 	if err != nil {
 		return err
 	}
-	if err := funcs.Funcs(ctx, new(laze.Work), out); err != nil {
+	if err := funcs.Funcs(ctx, &laze.Work{Memory: make([]byte, 1<<20)}, out); err != nil {
 		return err
 	}
 	in.info = out.Get()

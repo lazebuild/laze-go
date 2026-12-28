@@ -46,7 +46,7 @@ type validateCase struct {
 func checkValidate(t *testing.T, m *laze.Linked, cases []validateCase) {
 	t.Helper()
 	for i, c := range cases {
-		_, err := laze.Validate(new(laze.Work), laze.Value{Type: lookup(t, m, c.ty), View: view(c.mem, c.off)})
+		_, err := laze.Validate(&laze.Work{Memory: make([]byte, 1<<20)}, laze.Value{Type: lookup(t, m, c.ty), View: view(c.mem, c.off)})
 		if got := validateCode(t, err); got != c.want {
 			t.Errorf("case %d (%s): %s, want %s", i, c.ty, got, c.want)
 		}
@@ -237,11 +237,11 @@ func FuzzValidate(f *testing.F) {
 	f.Fuzz(func(t *testing.T, buf []byte, off uint32) {
 		for ty := range (layout.Layout{VIEW: m.Layout}).Types().Len() {
 			v := laze.Value{Type: typeAt(m, ty), View: view(buf, off)}
-			if _, err := laze.Validate(new(laze.Work), v); err != nil {
+			if _, err := laze.Validate(&laze.Work{Memory: make([]byte, 1<<20)}, v); err != nil {
 				continue
 			}
 			moved := lazetest.Must(laze.Copy(new(laze.Arena), v))
-			if _, err := laze.Validate(new(laze.Work), moved); err != nil {
+			if _, err := laze.Validate(&laze.Work{Memory: make([]byte, 1<<20)}, moved); err != nil {
 				t.Fatalf("copy of a valid %d is invalid: %v", ty, err)
 			}
 			if again := lazetest.Must(laze.Copy(new(laze.Arena), moved)); !bytes.Equal(again.View.Arena.Bytes(), moved.View.Arena.Bytes()) {
@@ -262,7 +262,7 @@ func BenchmarkValidatePad(b *testing.B) {
 				lazetest.Must(a.New(pad, 1))
 			}
 			v := lazetest.Must(laze.Copy(a, laze.Value{Type: lookup(b, m, "rich"), View: src}))
-			var work laze.Work
+			work := laze.Work{Memory: make([]byte, 1<<20)}
 			for b.Loop() {
 				if _, err := laze.Validate(&work, v); err != nil {
 					b.Fatal(err)
@@ -282,7 +282,7 @@ func BenchmarkValidateEmbedded(b *testing.B) {
 		{"layout", laze.Value{Type: layout.TypeLayout, View: layout.Compiled.Layout}},
 	} {
 		b.Run(c.name, func(b *testing.B) {
-			var work laze.Work
+			work := laze.Work{Memory: make([]byte, 1<<20)}
 			for b.Loop() {
 				if _, err := laze.Validate(&work, c.v); err != nil {
 					b.Fatal(err)
@@ -300,7 +300,7 @@ func TestValidateTwoBitsAByte(t *testing.T) {
 	for i, block := range []uint32{9, 10, 11, 15, 7} {
 		ws[8*16+2*i], ws[8*16+2*i+1] = 64*block, 64
 	}
-	work := laze.Work{Max: laze.Reserved + 9*64/4}
+	work := laze.Work{Memory: make([]byte, laze.Reserved+9*64/4)}
 	size, err := laze.Validate(&work, laze.Value{Type: lookup(t, m, "t"), View: view(words(ws...), 8*64)})
 	if err != nil || size != 40+5*64 {
 		t.Fatalf("Validate = %d, %v, want %d", size, err, 40+5*64)

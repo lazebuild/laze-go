@@ -188,6 +188,22 @@ func TestGrowthCapped(t *testing.T) {
 	}
 }
 
+func TestSeal(t *testing.T) {
+	b := make([]byte, 64)
+	a, empty := Over(b), Over(b)
+	a.Alloc(8, 8)
+	for _, x := range []*Arena{&a, &empty} {
+		n := x.Len()
+		x.Seal()
+		if _, ok := x.Alloc(0, 1); ok && n == 0 {
+			t.Error("a first value in a sealed arena")
+		}
+		if _, ok := x.Alloc(1, 1); ok || x.Len() != n || len(x.Bytes()) != int(n) {
+			t.Errorf("a sealed arena of %d bytes has %d", n, x.Len())
+		}
+	}
+}
+
 func TestRewind(t *testing.T) {
 	var a Arena
 	a.Alloc(8, 8)

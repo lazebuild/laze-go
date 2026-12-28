@@ -79,7 +79,7 @@ func ExampleBuilder() {
 // gives each field bytes of its own.
 func ExampleCopy() {
 	var a, out laze.Arena
-	var work laze.Work
+	work := laze.Work{Memory: make([]byte, 1<<20)}
 	author, err := books.NewAuthor(&a)
 	if err != nil {
 		panic(err)
@@ -138,7 +138,7 @@ func ExampleImplementation() {
 	if err != nil {
 		panic(err)
 	}
-	var work laze.Work
+	work := laze.Work{Memory: make([]byte, 1<<20)}
 	if err := g.Greet(context.Background(), &work, user, reply); err != nil {
 		panic(err)
 	}

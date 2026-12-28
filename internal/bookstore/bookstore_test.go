@@ -69,7 +69,7 @@ func TestBuildReadCopy(t *testing.T) {
 		t.Errorf("copied author %q", au.GivenName())
 	}
 
-	if _, err := laze.Validate(new(laze.Work), c.VALUE()); err != nil {
+	if _, err := laze.Validate(&laze.Work{Memory: make([]byte, 1<<20)}, c.VALUE()); err != nil {
 		t.Fatal(err)
 	}
 	r, err := lazeprogram.NewRules(TypeBook)
@@ -78,7 +78,7 @@ func TestBuildReadCopy(t *testing.T) {
 	}
 	c.SetPrice(-1)
 	var vs []string
-	for v, err := range r.Check(new(laze.Work), c.VALUE()) {
+	for v, err := range r.Check(&laze.Work{Memory: make([]byte, 1<<20)}, c.VALUE()) {
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -223,7 +223,7 @@ func TestContainers(t *testing.T) {
 	if _, ok := next.Next().Get(); ok {
 		t.Error("next has a next")
 	}
-	if _, err := laze.Validate(new(laze.Work), c.VALUE()); err != nil {
+	if _, err := laze.Validate(&laze.Work{Memory: make([]byte, 1<<20)}, c.VALUE()); err != nil {
 		t.Fatal(err)
 	}
 	c.Featured().Clear()
@@ -249,7 +249,7 @@ func TestCopySameArena(t *testing.T) {
 	s.SetCounts(lazetest.Must(b.Finish()))
 	c := Rack{VIEW: lazetest.Must(laze.Copy(&a, s.VALUE())).View}
 	for _, x := range []Rack{s, c} {
-		if _, err := laze.Validate(new(laze.Work), x.VALUE()); err != nil {
+		if _, err := laze.Validate(&laze.Work{Memory: make([]byte, 1<<20)}, x.VALUE()); err != nil {
 			t.Fatal(err)
 		}
 		nb, _ := x.Next().Get()
@@ -301,7 +301,7 @@ func TestMapGet(t *testing.T) {
 	if v, ok := m.Get("pratchetts"); ok || v != 0 {
 		t.Errorf("get pratchetts %d %v", v, ok)
 	}
-	if _, err := laze.Validate(new(laze.Work), s.VALUE()); err != nil {
+	if _, err := laze.Validate(&laze.Work{Memory: make([]byte, 1<<20)}, s.VALUE()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -317,7 +317,7 @@ func TestMapUnsorted(t *testing.T) {
 	}
 	s.SetCounts(lazetest.Must(b.Finish()))
 	m := s.Counts()
-	if _, err := laze.Validate(new(laze.Work), s.VALUE()); err != nil {
+	if _, err := laze.Validate(&laze.Work{Memory: make([]byte, 1<<20)}, s.VALUE()); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
@@ -328,7 +328,7 @@ func TestMapUnsorted(t *testing.T) {
 		e := m.At(c.i).VIEW
 		was := e.Str(0)
 		e.PutStr(0, str(a, c.key))
-		_, err := laze.Validate(new(laze.Work), s.VALUE())
+		_, err := laze.Validate(&laze.Work{Memory: make([]byte, 1<<20)}, s.VALUE())
 		if e, ok := err.(*laze.ValidateError); !ok || e.Code != "unsorted_map" || e.Offset != m.At(c.at).VIEW.Offset {
 			t.Errorf("key %d %q: %v", c.i, c.key, err)
 		}
@@ -338,7 +338,7 @@ func TestMapUnsorted(t *testing.T) {
 
 func TestJSON(t *testing.T) {
 	b := goodOmens(new(laze.Arena))
-	out, err := new(lazejson.Codec).MarshalAppend(nil, new(laze.Work), b.VALUE())
+	out, err := new(lazejson.Codec).MarshalAppend(nil, &laze.Work{Memory: make([]byte, 1<<20)}, b.VALUE())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +352,7 @@ func TestJSON(t *testing.T) {
 	if got := authors(Book{VIEW: v.View}); !slices.Equal(got, authors(b)) {
 		t.Fatalf("decoded authors %v", got)
 	}
-	if again, _ := new(lazejson.Codec).MarshalAppend(nil, new(laze.Work), v); string(again) != string(out) {
+	if again, _ := new(lazejson.Codec).MarshalAppend(nil, &laze.Work{Memory: make([]byte, 1<<20)}, v); string(again) != string(out) {
 		t.Fatalf("%s encodes as %s", out, again)
 	}
 }

@@ -10,7 +10,10 @@ import (
 	"laze.build/laze/examples/bookstore/gen/go/bookstore"
 )
 
-func init() { exportGuest(store{}) }
+// memory is all that a call runs in.
+var memory [1 << 20]byte
+
+func init() { exportGuest(memory[:], store{}) }
 
 func main() {}
 

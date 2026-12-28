@@ -56,8 +56,9 @@ type Spent struct {
 	Bytes uint64
 }
 
-// Limit is the limit that stopped a run: CostLimit for its steps, or MemoryLimit for its bytes. It is an
-// error, which errors.As finds in the error of a check, a render or a call:
+// Limit is the limit that stopped a run: CostLimit for its steps, MemoryLimit for its bytes, or
+// OutputLimit for its output. It is an error, which errors.As finds in the error of a check, a render or a
+// call:
 //
 //	var limit laze.Limit
 //	if errors.As(err, &limit) {
@@ -70,6 +71,8 @@ const (
 	CostLimit Limit = "cost_limit"
 	// MemoryLimit is Limits.Bytes.
 	MemoryLimit Limit = "memory_limit"
+	// OutputLimit is Limits.Output.
+	OutputLimit Limit = "output_limit"
 )
 
 // Error returns the limit's name in the specification, such as "cost_limit".

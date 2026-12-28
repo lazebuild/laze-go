@@ -1233,7 +1233,7 @@ func (x jsonHost) Call(ctx context.Context, work *laze.Work, member uint32, args
 	case 2:
 		return x.host.Encode(ctx, work, JsonEncodeInput{Schemas: LinkedList{L: args[0].List}, Type: TypeRef{VIEW: args[1].Value}, Memory: args[2].Bytes, Offset: uint32(args[3].Bits)}, JsonEncodeResult{VIEW: out})
 	case 3:
-		return x.host.EncodeTo(ctx, work, JsonEncodeToInput{Schemas: LinkedList{L: args[0].List}, Type: TypeRef{VIEW: args[1].Value}, Memory: args[2].Bytes, Offset: uint32(args[3].Bits)}, JsonEncodeToOutput{Text: args[4].Sink, RESULT: JsonEncodeToResult{VIEW: out}})
+		return x.host.EncodeTo(ctx, work, JsonEncodeToInput{Schemas: LinkedList{L: args[0].List}, Type: TypeRef{VIEW: args[1].Value}, Memory: args[2].Bytes, Offset: uint32(args[3].Bits)}, JsonEncodeToOutput{Text: &args[4].Sink, RESULT: JsonEncodeToResult{VIEW: out}})
 	}
 	return nil
 }
@@ -1294,7 +1294,7 @@ func (c *jsonCaller) EncodeTo(ctx context.Context, work *laze.Work, in JsonEncod
 		{Kind: laze.ArgValue, Value: in.Type.VIEW},
 		{Kind: laze.ArgBytes, Bytes: in.Memory},
 		{Kind: laze.ArgScalar, Bits: uint64(in.Offset)},
-		{Kind: laze.ArgSink, Sink: out.Text},
+		{Kind: laze.ArgSink, Sink: laze.MakeSink(out.Text)},
 	}
 	return laze.Call(ctx, c.impl, work, c.members[3], args, out.RESULT.VIEW)
 }
@@ -1345,7 +1345,7 @@ func (x schemasHost) Call(ctx context.Context, work *laze.Work, member uint32, a
 	}
 	switch member {
 	case 0:
-		return x.host.Build(ctx, work, SchemasBuildInput{Roots: MetaSchemaList{L: args[0].List}, Uses: MetaSchemaList{L: args[1].List}}, SchemasBuildOutput{Diagnostics: args[2].Values, RESULT: SchemasBuildResult{VIEW: out}})
+		return x.host.Build(ctx, work, SchemasBuildInput{Roots: MetaSchemaList{L: args[0].List}, Uses: MetaSchemaList{L: args[1].List}}, SchemasBuildOutput{Diagnostics: &args[2].Sink, RESULT: SchemasBuildResult{VIEW: out}})
 	}
 	return nil
 }
@@ -1372,7 +1372,7 @@ func (c *schemasCaller) Build(ctx context.Context, work *laze.Work, in SchemasBu
 	args := []laze.Arg{
 		{Kind: laze.ArgList, List: in.Roots.L},
 		{Kind: laze.ArgList, List: in.Uses.L},
-		{Kind: laze.ArgValues, Values: out.Diagnostics},
+		{Kind: laze.ArgValues, Sink: laze.Sink{Values: out.Diagnostics}},
 	}
 	return laze.Call(ctx, c.impl, work, c.members[0], args, out.RESULT.VIEW)
 }
@@ -1445,9 +1445,9 @@ func (x templatesHost) Call(ctx context.Context, work *laze.Work, member uint32,
 	}
 	switch member {
 	case 0:
-		return x.host.Compile(ctx, work, TemplatesCompileInput{Schemas: LinkedList{L: args[0].List}, Package: uint32(args[1].Bits), Mode: Mode(args[2].Bits), Sources: SourceFileList{L: args[3].List}}, TemplatesCompileOutput{Diagnostics: args[4].Values, RESULT: TemplatesCompileResult{VIEW: out}})
+		return x.host.Compile(ctx, work, TemplatesCompileInput{Schemas: LinkedList{L: args[0].List}, Package: uint32(args[1].Bits), Mode: Mode(args[2].Bits), Sources: SourceFileList{L: args[3].List}}, TemplatesCompileOutput{Diagnostics: &args[4].Sink, RESULT: TemplatesCompileResult{VIEW: out}})
 	case 1:
-		return x.host.Generate(ctx, work, TemplatesGenerateInput{Generator: program.Program{VIEW: args[0].Value}, Schemas: LinkedList{L: args[1].List}, Target: uint32(args[2].Bits), Links: LinkList{L: args[3].List}, Params: ParamList{L: args[4].List}}, TemplatesGenerateOutput{Code: args[5].Sink, RESULT: TemplatesGenerateResult{VIEW: out}})
+		return x.host.Generate(ctx, work, TemplatesGenerateInput{Generator: program.Program{VIEW: args[0].Value}, Schemas: LinkedList{L: args[1].List}, Target: uint32(args[2].Bits), Links: LinkList{L: args[3].List}, Params: ParamList{L: args[4].List}}, TemplatesGenerateOutput{Code: &args[5].Sink, RESULT: TemplatesGenerateResult{VIEW: out}})
 	}
 	return nil
 }
@@ -1476,7 +1476,7 @@ func (c *templatesCaller) Compile(ctx context.Context, work *laze.Work, in Templ
 		{Kind: laze.ArgScalar, Bits: uint64(in.Package)},
 		{Kind: laze.ArgScalar, Bits: uint64(in.Mode)},
 		{Kind: laze.ArgList, List: in.Sources.L},
-		{Kind: laze.ArgValues, Values: out.Diagnostics},
+		{Kind: laze.ArgValues, Sink: laze.Sink{Values: out.Diagnostics}},
 	}
 	return laze.Call(ctx, c.impl, work, c.members[0], args, out.RESULT.VIEW)
 }
@@ -1488,7 +1488,7 @@ func (c *templatesCaller) Generate(ctx context.Context, work *laze.Work, in Temp
 		{Kind: laze.ArgScalar, Bits: uint64(in.Target)},
 		{Kind: laze.ArgList, List: in.Links.L},
 		{Kind: laze.ArgList, List: in.Params.L},
-		{Kind: laze.ArgSink, Sink: out.Code},
+		{Kind: laze.ArgSink, Sink: laze.MakeSink(out.Code)},
 	}
 	return laze.Call(ctx, c.impl, work, c.members[1], args, out.RESULT.VIEW)
 }
@@ -1556,7 +1556,7 @@ func (x valuesHost) Call(ctx context.Context, work *laze.Work, member uint32, ar
 	case 0:
 		return x.host.Validate(ctx, work, ValuesValidateInput{Schemas: LinkedList{L: args[0].List}, Type: TypeRef{VIEW: args[1].Value}, Memory: args[2].Bytes, Offset: uint32(args[3].Bits)}, ValuesValidateResult{VIEW: out})
 	case 1:
-		return x.host.Check(ctx, work, ValuesCheckInput{Schemas: LinkedList{L: args[0].List}, Type: TypeRef{VIEW: args[1].Value}, Memory: args[2].Bytes, Offset: uint32(args[3].Bits)}, ValuesCheckOutput{Violations: args[4].Values, RESULT: ValuesCheckResult{VIEW: out}})
+		return x.host.Check(ctx, work, ValuesCheckInput{Schemas: LinkedList{L: args[0].List}, Type: TypeRef{VIEW: args[1].Value}, Memory: args[2].Bytes, Offset: uint32(args[3].Bits)}, ValuesCheckOutput{Violations: &args[4].Sink, RESULT: ValuesCheckResult{VIEW: out}})
 	}
 	return nil
 }
@@ -1595,7 +1595,7 @@ func (c *valuesCaller) Check(ctx context.Context, work *laze.Work, in ValuesChec
 		{Kind: laze.ArgValue, Value: in.Type.VIEW},
 		{Kind: laze.ArgBytes, Bytes: in.Memory},
 		{Kind: laze.ArgScalar, Bits: uint64(in.Offset)},
-		{Kind: laze.ArgValues, Values: out.Violations},
+		{Kind: laze.ArgValues, Sink: laze.Sink{Values: out.Violations}},
 	}
 	return laze.Call(ctx, c.impl, work, c.members[1], args, out.RESULT.VIEW)
 }

@@ -40,6 +40,10 @@ func New() *Lib {
 	return &Lib{schemas, templates}
 }
 
+// Work returns the work of a call whose arguments take n bytes: room for a copy of them and the claims of
+// their validation, and for the claims of a result of 4 MiB more than they take.
+func Work(n uint32) *laze.Work { return &laze.Work{Memory: make([]byte, 1<<20+2*uint64(n))} }
+
 // guest is the module as its host calls it, and the WASI that it imports.
 type guest struct {
 	m    *liblazec.Module

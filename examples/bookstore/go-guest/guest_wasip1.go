@@ -9,12 +9,13 @@ import (
 )
 
 // exportGuest serves the exports of the world "guest" of example:bookstore, for a guest built for
-// wasip1 (laze spec/abi.md), with the host code of each interface that the world exports. Call it
-// from an init func.
+// wasip1 (laze spec/abi.md), with the host code of each interface that the world exports. memory is all
+// the memory that a call of an export runs in, as lazeguest.Start says. Call it from an init func.
 //
 // Each interface that the world imports is a *lazeguest.Import, a laze.Implementation:
 // importShelf for example:bookstore/shelf.
-func exportGuest(bookstoreHost bookstore.Bookstore) {
+func exportGuest(memory []byte, bookstoreHost bookstore.Bookstore) {
+	lazeguest.Start(memory)
 	lazeExports[0] = bookstore.ImplementBookstore(bookstoreHost)
 }
 

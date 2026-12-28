@@ -83,8 +83,8 @@ func main() {
 
 func greet(rules *lazeprogram.Rules, request []byte) ([]byte, error) {
 	// A server keeps these for each goroutine, and resets arena for each request.
-	var arena laze.Arena // the request and its reply
-	var work laze.Work   // what the check and the codec work in
+	var arena laze.Arena                            // the request and its reply
+	work := laze.Work{Memory: make([]byte, 64<<10)} // all that the check and the codec work in
 	var codec lazejson.Codec
 
 	// Decode the JSON into the arena.
@@ -222,7 +222,7 @@ go tool laze compile --html -t templates -use schema.json -o pages.laze
 
 ```go
 set, err := lazeprogram.LoadSet(file, &pages.Compiled)
-instance, err := lazeprogram.Instantiate(ctx, set)
+instance, err := lazeprogram.Instantiate(ctx, &work, set)
 export, _ := instance.Export("pages")
 site, err := pages.NewPages(export)
 
@@ -244,7 +244,9 @@ go tool laze gen -t "$templates/go-wasm" -D importPath=example.com/hello/gen -D 
 ```
 
 ```go
-func init() { exportGuest(greeter{}) }
+var memory [1 << 20]byte // all that a call runs in
+
+func init() { exportGuest(memory[:], greeter{}) }
 
 func main() {}
 ```

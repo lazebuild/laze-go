@@ -11,7 +11,7 @@ import (
 
 func ExampleCodec() {
 	var in laze.Arena // one of each for each goroutine, reused
-	var work laze.Work
+	work := laze.Work{Memory: make([]byte, 1<<20)}
 	var codec lazejson.Codec
 	v, err := codec.Unmarshal(hello.TypeUser, []byte(`{ "name": "Ada" }`), &in)
 	if err != nil {

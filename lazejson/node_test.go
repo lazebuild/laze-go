@@ -136,7 +136,7 @@ type codec struct {
 }
 
 func newCodec(m *laze.Linked, ty uint32) codec {
-	return codec{typ(m, ty), new(lazejson.Codec), new(laze.Work)}
+	return codec{typ(m, ty), new(lazejson.Codec), &laze.Work{Memory: make([]byte, 1<<20)}}
 }
 
 func (c codec) Unmarshal(in []byte, a *laze.Arena) (laze.Value, error) {
@@ -157,7 +157,7 @@ func (c codec) MarshalAppend(dst []byte, v laze.Value) ([]byte, error) {
 
 // TestCodecConcurrent runs one schema on several goroutines, each with a Codec of its own.
 func TestCodecConcurrent(t *testing.T) {
-	c := codec{meta.TypeSchema, new(lazejson.Codec), new(laze.Work)}
+	c := codec{meta.TypeSchema, new(lazejson.Codec), &laze.Work{Memory: make([]byte, 1<<20)}}
 	v, err := c.Unmarshal(schemaJSON(t), new(laze.Arena))
 	if err != nil {
 		t.Fatal(err)
@@ -169,7 +169,7 @@ func TestCodecConcurrent(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			c := codec{meta.TypeSchema, new(lazejson.Codec), new(laze.Work)}
+			c := codec{meta.TypeSchema, new(lazejson.Codec), &laze.Work{Memory: make([]byte, 1<<20)}}
 			a := new(laze.Arena)
 			var out []byte
 			for range 20 {

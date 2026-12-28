@@ -2,7 +2,6 @@ package lazeprogram
 
 import (
 	"cmp"
-	"io"
 	"math"
 	"slices"
 	"strconv"
@@ -11,7 +10,7 @@ import (
 	htmlescape "laze.build/laze/internal/escape"
 	"laze.build/laze/internal/jsonnum"
 	"laze.build/laze/internal/program"
-	"laze.build/laze/internal/valid"
+	"laze.build/laze/lazejson"
 )
 
 // Chunk is the most bytes of one write of a render to its sink of output.
@@ -19,8 +18,8 @@ const Chunk = 16 << 10
 
 // render is where a render writes, and what it has written.
 type render struct {
-	sink    io.Writer
-	reports laze.Values // nil for a set of text
+	sink    laze.Sink
+	reports laze.Sink // whose Values are nil for a set of text
 	holes   []hole
 	// output is the most bytes of output, and depth how deeply define calls may nest.
 	output  uint64
@@ -39,12 +38,9 @@ type hole struct {
 	report laze.View
 }
 
-// cut writes the pending bytes of the output once there are Chunk of them, or with all in any case.
-func (m *machine) cut(o *render, all bool) bool {
-	if !all && m.regs[regOut].used < Chunk {
-		return true
-	}
-	return m.flush(o, all)
+// cut writes the pending bytes of the output once there are Chunk of them.
+func (m *machine) cut(o *render) bool {
+	return m.regs[regOut].used < Chunk || m.flush(o, false)
 }
 
 // flush writes the pending bytes of the output in writes of Chunk bytes, and with all the rest too,
@@ -54,6 +50,11 @@ func (m *machine) flush(o *render, all bool) bool {
 		return true
 	}
 	used := m.regs[regOut].used
+	if used < Chunk && (!all || used == 0) {
+		return true
+	}
+	// The sink runs in the free space.
+	m.lend(0)
 	out := m.region(regOut)
 	at := 0
 	for used-at >= Chunk || all && at < used {
@@ -64,10 +65,8 @@ func (m *machine) flush(o *render, all bool) bool {
 		}
 		at = end
 	}
-	if at > 0 {
-		copy(out, out[at:used])
-		m.setUsed(regOut, used-at)
-	}
+	copy(out, out[at:used])
+	m.setUsed(regOut, used-at)
 	return true
 }
 
@@ -138,7 +137,7 @@ func (m *machine) payOut(o *render, n uint64) bool {
 		return m.alloc(n)
 	}
 	if o.written+n > o.output {
-		m.stop, m.msg = stopRender, o.larger()
+		m.stop, m.msg, m.err = stopRender, o.larger(), laze.OutputLimit
 		return false
 	}
 	o.written += n
@@ -160,7 +159,7 @@ func (m *machine) textOp(o *render, a uint32) bool {
 	if _, ok := m.put(o, htmlescape.Verbatim, m.text(s, &buf)); !ok {
 		return false
 	}
-	return m.cut(o, false)
+	return m.cut(o)
 }
 
 // emit runs the emit esc at pc of the func running, where a report is. It writes v through escaper esc
@@ -193,14 +192,15 @@ func (m *machine) emit(o *render, esc program.Escaper, v slot, pc int) bool {
 	if !ok {
 		return false
 	}
-	if filtered && o.reports != nil {
+	if filtered && o.reports.Values != nil {
 		k, _ := slices.BinarySearchFunc(o.holes, uint64(m.fn)<<32|uint64(pc), func(h hole, at uint64) int { return cmp.Compare(h.at, at) })
+		m.lend(0)
 		if err := o.reports.Put(o.holes[k].report); err != nil {
 			m.stop, m.err = stopRefused, err
 			return false
 		}
 	}
-	return m.cut(o, false)
+	return m.cut(o)
 }
 
 // putJSON writes b, JSON text, through the script escapes, and writes the full pieces.
@@ -208,7 +208,7 @@ func (m *machine) putJSON(o *render, b []byte) bool {
 	if _, ok := m.put(o, writeScript, b); !ok {
 		return false
 	}
-	return m.cut(o, false)
+	return m.cut(o)
 }
 
 // putJSONString writes the string s as JSON through the script escapes, paying a step per 64 of
@@ -221,7 +221,7 @@ func (m *machine) putJSONString(o *render, s slot) bool {
 	if _, ok := m.put(o, writeJSONString, m.text(s, &buf)); !ok {
 		return false
 	}
-	return m.cut(o, false)
+	return m.cut(o)
 }
 
 // json writes a JSON hole: v, not an error, as compact JSON (laze spec/json.md) through the script
@@ -359,9 +359,10 @@ func (m *machine) jsonValue(o *render, s slot) bool {
 func (m *machine) jsonObject(o *render, s slot) bool {
 	ty := m.r.b.typeOf(s.a())
 	k := s.mem()
-	v := laze.View{Arena: m.r.arenas[k], Offset: uint32(s.b)}
+	v := laze.View{Arena: m.arenas[k], Offset: uint32(s.b)}
 	// Map keys sort in the free space, and a map that does not fit stops the render.
-	n, code := m.r.enc.Len(m.buf[m.top:m.floor()], ty, v)
+	var enc lazejson.Encoder
+	n, code := enc.Len(m.buf[m.top:m.floor()], ty, v)
 	switch code {
 	case "":
 	case "too_large":
@@ -371,15 +372,14 @@ func (m *machine) jsonObject(o *render, s slot) bool {
 		m.stop, m.msg = stopRender, "can't write JSON: "+code
 		return false
 	}
-	size, _ := valid.Measure(ty.Linked, ty.Index, m.r.mems[k], v.Offset, m.work)
-	if !m.payBytes(size) || !m.payOut(o, n) || !m.fail(m.room(regOut, int(n), 0)) {
+	if !m.payBytes(m.measure(s).Size) || !m.payOut(o, n) || !m.fail(m.room(regOut, int(n), 0)) {
 		return false
 	}
 	r := m.region(regOut)
 	used := m.regs[regOut].used
-	out, _ := m.r.enc.Append(r[used:used:len(r)], m.buf[m.top:m.floor()], ty, v)
+	out, _ := enc.Append(r[used:used:len(r)], m.buf[m.top:m.floor()], ty, v)
 	m.setUsed(regOut, used+len(out))
-	return m.cut(o, false)
+	return m.cut(o)
 }
 
 // stoppedAt returns the position in set p's sources of the instruction a render stopped at, by

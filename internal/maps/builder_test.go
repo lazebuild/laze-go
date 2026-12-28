@@ -124,7 +124,7 @@ func checkBuilt(t *testing.T, ops []op) {
 	if err != nil {
 		t.Fatalf("%s: %v", doc.Bytes(), err)
 	}
-	if _, err := laze.Validate(new(laze.Work), built.VALUE()); err != nil {
+	if _, err := laze.Validate(&laze.Work{Memory: make([]byte, 1<<20)}, built.VALUE()); err != nil {
 		t.Fatalf("built: %v", err)
 	}
 	want := lazetest.Must(laze.Copy(new(laze.Arena), decoded)).View.Arena.Bytes()

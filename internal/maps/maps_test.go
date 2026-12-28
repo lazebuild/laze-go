@@ -72,14 +72,14 @@ func TestMapKeys(t *testing.T) {
 				t.Errorf("r: get %q", k)
 			}
 		}
-		if _, err := laze.Validate(new(laze.Work), x.VALUE()); err != nil {
+		if _, err := laze.Validate(&laze.Work{Memory: make([]byte, 1<<20)}, x.VALUE()); err != nil {
 			t.Fatal(err)
 		}
 		c := lazetest.Must(laze.Copy(new(laze.Arena), x.VALUE()))
-		if _, err := laze.Validate(new(laze.Work), c); err != nil {
+		if _, err := laze.Validate(&laze.Work{Memory: make([]byte, 1<<20)}, c); err != nil {
 			t.Fatal(err)
 		}
-		out, err := new(lazejson.Codec).MarshalAppend(nil, new(laze.Work), x.VALUE())
+		out, err := new(lazejson.Codec).MarshalAppend(nil, &laze.Work{Memory: make([]byte, 1<<20)}, x.VALUE())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -87,7 +87,7 @@ func TestMapKeys(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if again, _ := new(lazejson.Codec).MarshalAppend(nil, new(laze.Work), v); string(again) != string(out) {
+		if again, _ := new(lazejson.Codec).MarshalAppend(nil, &laze.Work{Memory: make([]byte, 1<<20)}, v); string(again) != string(out) {
 			t.Fatalf("%s decodes and encodes as %s", out, again)
 		}
 	}

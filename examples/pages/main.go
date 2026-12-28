@@ -32,7 +32,8 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	instance, err := lazeprogram.Instantiate(ctx, set)
+	work := laze.Work{Memory: make([]byte, 64<<10)} // all that a render works in
+	instance, err := lazeprogram.Instantiate(ctx, &work, set)
 	if err != nil {
 		return err
 	}
@@ -42,9 +43,8 @@ func run(ctx context.Context) error {
 		return err
 	}
 
-	// For each request.
+	// For each request, whose goroutine has a work of its own.
 	var arena laze.Arena // the reply
-	var work laze.Work   // what the render works in
 	reply, err := hello.NewReply(&arena)
 	if err != nil {
 		return err

@@ -12,7 +12,6 @@ import (
 
 	"laze.build/laze"
 	"laze.build/laze/internal/lazetest"
-	"laze.build/laze/internal/valid"
 	"laze.build/laze/lazejson"
 	"laze.build/laze/lazewasm"
 )
@@ -39,7 +38,7 @@ func TestContained(t *testing.T) {
 	}
 	lazetest.ReadSuite(t, "abi/contained.json", &suite)
 	l := link(t, suite.Schema)
-	var work laze.Work
+	work := laze.Work{Memory: make([]byte, 1<<20)}
 	for _, c := range suite.Cases {
 		ty, ok := l.Lookup(c.Type)
 		if !ok {
@@ -60,7 +59,9 @@ func TestContained(t *testing.T) {
 			a := laze.MakeArena(b, uint32(len(b)))
 			v = laze.Value{Type: ty, View: laze.View{Arena: &a, Offset: c.Off}}
 		}
-		contained, err := valid.IsContained(ty.Linked, ty.Index, v.View.Arena.Bytes(), v.View.Offset, valid.Work(&work))
+		var copied laze.Arena
+		in, err := ty.ContainArg(&work, laze.Arg{Kind: laze.ArgValue, Value: v.View}, &copied)
+		contained := in == v.View.Arena
 		switch {
 		case c.Error != "":
 			if err == nil || err.Error() != c.Error {
@@ -160,7 +161,7 @@ func TestBadArguments(t *testing.T) {
 		{laze.Arg{Bits: 4}, laze.Arg{Bits: 3}},
 	} {
 		call := func(a laze.Arg) error {
-			return h.Export(x).Call(context.Background(), new(laze.Work), uint32(i), []laze.Arg{a}, laze.View{})
+			return laze.Call(context.Background(), h.Export(x), &laze.Work{Memory: make([]byte, 1<<20)}, uint32(i), []laze.Arg{a}, laze.View{})
 		}
 		if err := call(c.bad); err == nil || g.calls != i {
 			t.Errorf("%s: a bad argument: %v after %d calls", x.MemberName(uint32(i)), err, g.calls)
@@ -193,10 +194,48 @@ func TestCoreScalars(t *testing.T) {
 		h := lazewasm.NewHost(g)
 		ty, _ := x.MemberType(uint32(i))
 		out := lazetest.Must(ty.New(new(laze.Arena)))
-		err := h.Export(x).Call(context.Background(), new(laze.Work), uint32(i), []laze.Arg{{Bits: c.arg}}, out)
+		err := laze.Call(context.Background(), h.Export(x), &laze.Work{Memory: make([]byte, 1<<20)}, uint32(i), []laze.Arg{{Bits: c.arg}}, out)
 		if err != nil || g.core[0] != c.sent || ty.Bits(out) != c.want {
 			t.Errorf("%s: %v, sent %#x, want %#x, got %#x, want %#x", x.MemberName(uint32(i)), err, g.core, c.sent, ty.Bits(out), c.want)
 		}
+	}
+}
+
+// still is a guest of one func that gives back the length of its argument in memory, in a memory that does
+// not grow.
+type still struct{ mem [1 << 10]byte }
+
+func (g *still) Memory() []byte { return g.mem[:] }
+
+func (g *still) Realloc(context.Context, uint32, uint32, uint32, uint32) (uint32, error) {
+	return 8, nil
+}
+
+func (g *still) Func(_ context.Context, _ laze.Interface, _ uint32, params []uint64) (uint64, error) {
+	return params[1], nil
+}
+
+// A call allocates nothing, also when it copies an argument that is not contained.
+func TestCallAllocs(t *testing.T) {
+	l := link(t, `{"$schema":"laze:schema","$package":"example:case","names":{"$type":"list","of":"string"},
+		"i":{"$type":"interface","f":{"$type":"func","params":{"x":"names"},"result":"u32"}}}`)
+	x, _ := l.Interface("i")
+	names, _ := l.Lookup("names")
+	var a laze.Arena
+	lazetest.Must(a.NewString("before the list"))
+	v := lazetest.Must(new(lazejson.Codec).Unmarshal(names, []byte(`["a","b"]`), &a))
+	ty, _ := x.MemberType(0)
+	out := lazetest.Must(ty.New(&a))
+	export := lazewasm.NewHost(new(still)).Export(x)
+	args := []laze.Arg{{Kind: laze.ArgList, List: v.View.List(0)}}
+	memory, work := make([]byte, 1<<10), new(laze.Work)
+	if n := testing.AllocsPerRun(10, func() {
+		*work = laze.Work{Memory: memory}
+		if err := laze.Call(context.Background(), export, work, 0, args, out); err != nil {
+			t.Fatal(err)
+		}
+	}); n != 0 || out.U32(0) == 0 {
+		t.Errorf("%v allocations, and a result of %d", n, out.U32(0))
 	}
 }
 
@@ -221,22 +260,22 @@ func TestResults(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return out, h.Export(x).Call(context.Background(), work, 0, nil, out)
+		return out, laze.Call(context.Background(), h.Export(x), work, 0, nil, out)
 	}
 	small := laze.MakeArena(nil, 1000)
 	for _, c := range []struct {
 		what string
 		work laze.Work
 		a    *laze.Arena
-	}{{"a small Work", laze.Work{Max: 1000}, new(laze.Arena)}, {"a small arena", laze.Work{}, &small}} {
+	}{{"a small Work", laze.Work{Memory: make([]byte, 1000)}, new(laze.Arena)}, {"a small arena", laze.Work{Memory: make([]byte, 1<<20)}, &small}} {
 		if _, err := call(&c.work, c.a); !errors.Is(err, laze.ErrTooLarge) || err.Error() != "too_large" || g.held != 0 {
 			t.Errorf("%s: %v, and the guest holds %d regions", c.what, err, g.held)
 		}
-		out, err := call(new(laze.Work), new(laze.Arena))
+		out, err := call(&laze.Work{Memory: make([]byte, 1<<20)}, new(laze.Arena))
 		if err != nil {
 			t.Fatalf("after %s: %v", c.what, err)
 		}
-		got, err := new(lazejson.Codec).MarshalAppend(nil, new(laze.Work), laze.Value{Type: names, View: out})
+		got, err := new(lazejson.Codec).MarshalAppend(nil, &laze.Work{Memory: make([]byte, 1<<20)}, laze.Value{Type: names, View: out})
 		if string(got) != want || err != nil {
 			t.Errorf("after %s: %d bytes of JSON, want %d, %v", c.what, len(got), len(want), err)
 		}
@@ -245,7 +284,7 @@ func TestResults(t *testing.T) {
 	flags, _ := l.Lookup("f")
 	for range 2 {
 		out, _ := flags.New(new(laze.Arena))
-		if err := h.Export(x).Call(context.Background(), new(laze.Work), 1, nil, out); err == nil || out.U8(0) != 0 {
+		if err := laze.Call(context.Background(), h.Export(x), &laze.Work{Memory: make([]byte, 1<<20)}, 1, nil, out); err == nil || out.U8(0) != 0 {
 			t.Errorf("flags of 4: %v, and out is %d", err, out.U8(0))
 		}
 		g.r = 1 // The instance is broken, so good flags don't help.
@@ -270,9 +309,9 @@ func TestSharedArguments(t *testing.T) {
 	}
 	arg := laze.Arg{Kind: laze.ArgList, List: list}
 	two, _ := lists.Interface("i")
-	for most, want := range map[uint32]bool{70_000: false, 90_000: true} {
+	for most, want := range map[int]bool{70_000: false, 90_000: true} {
 		g := new(guest)
-		err := lazewasm.NewHost(g).Export(two).Call(context.Background(), &laze.Work{Max: most}, 0, []laze.Arg{arg, arg}, laze.View{})
+		err := laze.Call(context.Background(), lazewasm.NewHost(g).Export(two), &laze.Work{Memory: make([]byte, most)}, 0, []laze.Arg{arg, arg}, laze.View{})
 		if (err == nil) != want || err != nil && !errors.Is(err, laze.ErrTooLarge) {
 			t.Errorf("two copies of 40 KB in a Work of %d: %v after %d calls", most, err, g.calls)
 		}
@@ -318,7 +357,7 @@ func TestSharedArguments(t *testing.T) {
 		g := new(guest)
 		a := laze.MakeArena(c.mem, uint32(len(c.mem)))
 		arg := laze.Arg{Kind: laze.ArgValue, Value: laze.View{Arena: &a, Offset: laze.Reserved}}
-		err := lazewasm.NewHost(g).Export(x).Call(context.Background(), new(laze.Work), c.member, []laze.Arg{arg}, laze.View{})
+		err := laze.Call(context.Background(), lazewasm.NewHost(g).Export(x), &laze.Work{Memory: make([]byte, 1<<20)}, c.member, []laze.Arg{arg}, laze.View{})
 		if c.want != "" {
 			if err == nil || err.Error() != c.want || g.calls != 0 {
 				t.Errorf("%s: %v after %d calls, want %s", c.what, err, g.calls, c.want)
@@ -327,7 +366,7 @@ func TestSharedArguments(t *testing.T) {
 		}
 		sent := laze.MakeArena(g.sent, uint32(len(g.sent)))
 		v := laze.Value{Type: x.ParamType(c.member, 0), View: laze.View{Arena: &sent, Offset: laze.Reserved}}
-		if _, bad := laze.Validate(new(laze.Work), v); err != nil || bad != nil {
+		if _, bad := laze.Validate(&laze.Work{Memory: make([]byte, 1<<20)}, v); err != nil || bad != nil {
 			t.Errorf("%s: %v, and what is sent: %v", c.what, err, bad)
 		}
 	}
