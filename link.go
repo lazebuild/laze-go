@@ -212,13 +212,16 @@ type Implementation interface {
 	Height() uint32
 	// Call runs member of Interface with args, one for each of its params. A value member takes
 	// none. It validates each argument of kind ArgValue, ArgList or ArgBox that it reads. Callers use
-	// Call.Run, which calls it.
+	// the func Call, which calls it. args are valid only during the call.
 	//
 	// The result is a scalar, as Arg.Bits holds one, or 0 for a func without a result. Call adds a
-	// result in memory to call.Out, and returns its offset there. An error that is not a *CallError
-	// fails the call with its text, as call_failed. A func stops at the first error of a sink or a
-	// source, and returns it. The caller then discards what the func wrote.
-	Call(ctx context.Context, member uint32, args []Arg, call *Call) (uint64, error)
+	// result in memory to the arena, and returns its offset there. It may use the arena's free space
+	// while it runs, and the arena may hold the arguments. An error that is not a *CallError fails the
+	// call with its text, as call_failed. A func stops at the first error of a sink or a source, and
+	// returns it. The caller then discards what the func wrote.
+	//
+	// Host code may ignore o, whose Spent is already zero.
+	Call(ctx context.Context, a *Arena, member uint32, args []Arg, o CallOptions) (uint64, error)
 }
 
 // ArgKind is how a value of a type passes in a call.
@@ -332,57 +335,64 @@ type ValuesFunc func(v View) error
 // Put calls f.
 func (f ValuesFunc) Put(v View) error { return f(v) }
 
-// Call is what one call may use, and what it spent. Keep one for each goroutine, and reset its Out
-// before each call:
-//
-//	call.Out.Reset()
-//	reply, err := client.Greet(ctx, user, call)
-//
-// A call adds its result to Out, so earlier results stay until you reset it.
-type Call struct {
-	// Out is the arena that takes the result. The implementation may use its free space while it
-	// runs.
-	Out *Arena
-	// Limits, if not nil, are the limits of each call. Else they are UntrustedLimits of the size of
-	// its arguments. A template instance stops at them. Host code and wasm are not counted.
+// CallOptions are the options of a call. The zero value is what a generated client uses.
+type CallOptions struct {
+	// Limits, if not nil, are the limits of the call, at which a template instance stops. If nil, it
+	// stops at its own (lazeprogram.Export.Limits). Host code and wasm are not counted.
 	Limits *Limits
-	// Spent is what the call spent, also if it failed, which a template instance writes. It is zero
-	// when a call starts, and host code and wasm leave it.
-	Spent Spent
-	// args holds the arguments of a call that a client makes with this Call.
-	args [maxParams]Arg
+	// Spent, if not nil, is set to what a template instance spent on the call, also if it failed, and
+	// to zero for host code and wasm.
+	Spent *Spent
 }
 
 // maxParams is the most params of a func, as each takes at least one of its 16 core params
 // (laze spec/abi.md Signature).
 const maxParams = 16
 
-// Run calls member of impl with args, as a generated client does. It returns the scalar, or the
-// offset in Out of a result in memory. A call that fails adds nothing to Out.
-//
-// During the call, resetting Out panics, and so does truncating it below its Len at the start.
-func (c *Call) Run(ctx context.Context, impl Implementation, member uint32, args []Arg) (uint64, error) {
-	c.Spent = Spent{}
-	out := c.Out.in()
-	n, outer, ok := out.Len(), out.Hold(), false
-	defer func() {
-		out.Release(outer)
-		if !ok {
-			out.Rewind(n)
-		}
-	}()
-	r, err := impl.Call(ctx, member, args, c)
-	ok = err == nil
-	return r, err
+// argFrame holds the arguments of a call in progress, or is free.
+type argFrame struct {
+	args [maxParams]Arg
+	of   *Arena    // the arena whose calls use it
+	next *argFrame // the next free frame
 }
 
-// Args returns n zero arguments that c holds, for a client to fill and pass to Run, so that the call
-// allocates nothing. They stay until the next call of Args. It panics if n is more than 16, the most
-// params of a func.
-func (c *Call) Args(n int) []Arg {
-	a := c.args[:n]
-	clear(a)
-	return a
+// Call calls member of impl with args, as a generated client does. It returns the scalar, or the offset
+// of a result in memory, which it adds to the arena. A call that fails adds nothing.
+//
+// Earlier results stay until the caller resets the arena. The implementation may make calls of its own
+// in the same arena. During the call, resetting the arena panics, and so does truncating it below its
+// Len at the start. Call panics if args are more than 16, the most params of a func.
+//
+// The first call in an arena allocates room for its arguments, which later calls use again.
+func Call(ctx context.Context, impl Implementation, a *Arena, member uint32, args []Arg, o CallOptions) (uint64, error) {
+	if o.Spent != nil {
+		*o.Spent = Spent{}
+	}
+	in := a.in()
+	// An argument of an interface's method escapes, so args would be allocated for each call. They are
+	// copied to a frame that the arena keeps. A call that this one makes in the arena takes another, and
+	// so does one in a copy of the arena.
+	f, _ := in.Frame.(*argFrame)
+	if f == nil || f.of != a {
+		f = &argFrame{of: a}
+	}
+	in.Frame = f.next
+	held := f.args[:len(args)]
+	copy(held, args)
+	n, top, outer, ok := in.Len(), in.TopLen(), in.Hold(), false
+	defer func() {
+		clear(held)
+		f.next, _ = in.Frame.(*argFrame)
+		in.Frame = f
+		in.Release(outer)
+		if !ok {
+			in.TruncateTop(top) // the elements of a builder that impl left open
+			in.Rewind(n)
+		}
+	}()
+	r, err := impl.Call(ctx, a, member, held, o)
+	ok = err == nil
+	return r, err
 }
 
 // CallError is why a call failed. Code is "call_failed", "too_large", "busy", "refused",

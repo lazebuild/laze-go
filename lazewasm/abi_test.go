@@ -138,7 +138,7 @@ func TestBadText(t *testing.T) {
 	g := new(guest)
 	h := lazewasm.NewHost(g)
 	call := func(text string) error {
-		_, err := h.Call(context.Background(), x, 0, []laze.Arg{{Kind: laze.ArgText, Bytes: []byte(text)}}, &laze.Call{Out: new(laze.Arena)})
+		_, err := h.Call(context.Background(), x, new(laze.Arena), 0, []laze.Arg{{Kind: laze.ArgText, Bytes: []byte(text)}})
 		return err
 	}
 	if err := call("a\xff"); err == nil || g.calls != 0 {

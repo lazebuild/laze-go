@@ -37,6 +37,8 @@ type Arena struct {
 	// Program is the state lazeprogram keeps in a work arena from one check or render to the
 	// next: its machine, its JSON encoder and the arenas of a render's calls, made by the first.
 	Program any
+	// Frame is the first free frame of arguments that laze.Call keeps for the next call in the arena.
+	Frame any
 }
 
 // Hold protects the values below n while a call that adds to the arena runs.

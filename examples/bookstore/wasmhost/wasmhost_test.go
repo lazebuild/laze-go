@@ -64,16 +64,16 @@ func (e echo) Interface() laze.Interface { return e.x }
 
 func (echo) Height() uint32 { return 0 }
 
-func (e echo) Call(_ context.Context, member uint32, args []laze.Arg, call *laze.Call) (uint64, error) {
+func (e echo) Call(_ context.Context, a *laze.Arena, member uint32, args []laze.Arg, _ laze.CallOptions) (uint64, error) {
 	if e.x.MemberName(member) == "say" {
 		_, err := args[1].Sink.Write(args[0].Bytes)
 		return 0, err
 	}
-	h, err := call.Out.New(8, 4)
+	h, err := a.New(8, 4)
 	if err != nil {
 		return 0, err
 	}
-	s, err := call.Out.NewString(string(args[0].Bytes))
+	s, err := a.NewString(string(args[0].Bytes))
 	if err != nil {
 		return 0, err
 	}
@@ -221,8 +221,7 @@ func TestSuites(t *testing.T) {
 							took = append(took, f)
 						}
 					}
-					run := laze.Call{Out: &out}
-					bits, err := run.Run(ctx, export, j, args)
+					bits, err := laze.Call(ctx, export, &out, j, args, laze.CallOptions{})
 					switch {
 					case call.Error == "refused":
 						if e := (*laze.CallError)(nil); !errors.As(err, &e) || e.Code != "refused" || !errors.Is(err, errGone) {
@@ -269,7 +268,7 @@ func result(x laze.Interface, j uint32, bits uint64, out *laze.Arena) string {
 // books is the host's shelf of one book.
 type books struct{ book bookstore.Book }
 
-func (b books) Find(_ context.Context, path []byte, out bookstore.BookOption) error {
+func (b books) Find(_ context.Context, _ *laze.Arena, path []byte, out bookstore.BookOption) error {
 	if bytes.Equal(b.book.Path().Bytes(), path) {
 		return laze.CopyAt(out.Init().VIEW, b.book.VALUE())
 	}
@@ -347,13 +346,15 @@ func TestGuests(t *testing.T) {
 				req := must(bookstore.NewGetBookRequest(&a))
 				req.SetPath(must(a.NewString("a path that the request no longer has")))
 				req.SetPath(must(a.NewString(w[0])))
-				res, err := client.GetBook(ctx, req, &laze.Call{Out: &out})
-				if err != nil {
-					t.Fatalf("%s: %v", name, err)
-				}
-				got, err := new(lazejson.Codec).MarshalAppend(nil, new(laze.Arena), res.VALUE())
-				if err != nil || string(got) != w[1] {
-					t.Errorf("%s, %s, after %d bytes: %s, %v", name, w[0], garbage, got, err)
+				for _, to := range []*laze.Arena{&out, &a} {
+					res, err := client.GetBook(ctx, to, req)
+					if err != nil {
+						t.Fatalf("%s: %v", name, err)
+					}
+					got, err := new(lazejson.Codec).MarshalAppend(nil, new(laze.Arena), res.VALUE())
+					if err != nil || string(got) != w[1] {
+						t.Errorf("%s, %s, after %d bytes: %s, %v", name, w[0], garbage, got, err)
+					}
 				}
 			}
 		}
@@ -386,8 +387,8 @@ func (b *back) Interface() laze.Interface { return probe }
 
 func (b *back) Height() uint32 { return 0 }
 
-func (b *back) Call(ctx context.Context, member uint32, args []laze.Arg, call *laze.Call) (uint64, error) {
-	return b.export.Call(ctx, member, args, call)
+func (b *back) Call(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg, o laze.CallOptions) (uint64, error) {
+	return b.export.Call(ctx, a, member, args, o)
 }
 
 var probeInfo = []funcInfo{{"example:abi/probe#echo", "echo", false}, {"example:abi/probe#point", "point", false}}
@@ -414,7 +415,7 @@ func TestBusy(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out laze.Arena
-	_, err = b.export.Call(ctx, 0, []laze.Arg{{Kind: laze.ArgText, Bytes: []byte("hi")}}, &laze.Call{Out: &out})
+	_, err = b.export.Call(ctx, &out, 0, []laze.Arg{{Kind: laze.ArgText, Bytes: []byte("hi")}}, laze.CallOptions{})
 	if err == nil || !strings.Contains(err.Error(), "busy") {
 		t.Errorf("%v, want busy", err)
 	}
@@ -442,7 +443,7 @@ func TestBusyInRealloc(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out laze.Arena
-	if _, err := export.Call(ctx, 1, nil, &laze.Call{Out: &out}); err == nil || !strings.Contains(err.Error(), "busy") {
+	if _, err := export.Call(ctx, &out, 1, nil, laze.CallOptions{}); err == nil || !strings.Contains(err.Error(), "busy") {
 		t.Errorf("%v, want busy", err)
 	}
 }
@@ -480,7 +481,7 @@ func TestRefusedArgumentsLeaveNoBuffer(t *testing.T) {
 	call := func(on byte) error {
 		mem := laze.MakeArena([]byte{0, 0, 0, 0, 0, 0, 0, 0, on}, 9)
 		args := []laze.Arg{{Kind: laze.ArgText, Bytes: []byte("hi")}, {Kind: laze.ArgValue, Value: laze.View{Arena: &mem, Offset: laze.Reserved}}}
-		_, err := export.Call(ctx, 0, args, &laze.Call{Out: &out})
+		_, err := export.Call(ctx, &out, 0, args, laze.CallOptions{})
 		return err
 	}
 	for range 3 {

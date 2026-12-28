@@ -238,49 +238,51 @@ For each interface `catalog` of the package:
 | `ImplementCatalog(host Catalog) laze.Implementation` | an implementation that calls `host` |
 | `CatalogClient`, `NewCatalogClient(impl)` | a typed client over any `laze.Implementation` of the interface |
 
-Each method takes a `context.Context` first. A param is its scalar's Go type, `[]byte` for a
-`string` or a `list` of `u8`, its own type for a trusted type, as `lazehtml.Html`, and its view or handle
-for any other type. A call fails if a string is not UTF-8. A `sink` of `u8` is an `io.Writer`, any
-other `sink` a `laze.Values`, which takes each value as a view, and a `source` an `io.Reader`. A host
-method returns a scalar result with its error. A struct result is written through its last param,
-`out`, a view in the call's `Out`, whose arena holds what it points to, and the method returns only an
-error. A string, list, map or box result is allocated in its last param, `a`, the call's `Out`, and
-returned. A method that resets `Out` panics. A value member is a method without params. A param named
-as a param or local of the code, or as a Go keyword, gets `_` after it.
+Each method takes a `context.Context` first, then the call's arena, `a`. A host method without a
+result in memory takes no arena. A param is its scalar's Go type, `[]byte` for a `string` or a `list`
+of `u8`, its own type for a trusted type, as `lazehtml.Html`, and its view or handle for any other
+type. A call fails if a string is not UTF-8. A `sink` of `u8` is an `io.Writer`, any other `sink` a
+`laze.Values`, which takes each value as a view, and a `source` an `io.Reader`. A host method returns
+a scalar result with its error. A struct result is written through its last param, `out`, a view in
+`a`, and what it points to is allocated in `a`. The method returns only an error. A string, list, map
+or box result is allocated in `a` and returned. A method that resets `a` panics. A value member is a
+method without params. A param named as a param or local of the code, or as a Go keyword, gets `_`
+after it.
 
 ```go
 type Catalog interface {
-	Find(ctx context.Context, title []byte, out Book) error
+	Find(ctx context.Context, a *laze.Arena, title []byte, out Book) error
 	Count(ctx context.Context, format Format, shelf Shelf, inStock bool) (uint32, error)
 	Name(ctx context.Context, a *laze.Arena) (laze.String, error)
 	...
 }
 ```
 
-A result's handles must be of the call's `Out`: a host that returns a string of an argument copies
-it, as `a.NewBytes(book.Title().Bytes())`, converted to `laze.String`.
+A result's handles must be of `a`: a host that returns a string of an argument copies it, as
+`a.NewBytes(book.Title().Bytes())`, converted to `laze.String`.
 
 `ImplementCatalog`'s `Call` checks the arguments with `laze.Interface.CheckArgs` before it calls
 host code: their number and kinds, the range of a `bool`, `char` or enum, and each value in memory,
-which it validates in the free space of the call's `Out`. A host method's error is the call's
-error, unchanged, and a result with no room in `Out` fails `too_large`.
+which it validates in the free space of `a`. A host method's error is the call's error, unchanged,
+and a result with no room in `a` fails `too_large`.
 
 `NewCatalogClient` binds the client with `laze.Bind`, so it finds each member by name and fails if a
-func hash differs. A client method takes the call's `*laze.Call` last, and returns the result: a
-scalar, checked as `CheckScalar` does, `[]byte` for a `list` of `u8`, and a view of `Out` for anything
-else in memory. Goroutines share a client, each with a `laze.Call` of its own, and a warm call allocates
-nothing. Each call has all of the call's `Limits`, which are `laze.UntrustedLimits` of the size of its
-arguments if nil.
+func hash differs. A client method returns the result: a scalar, checked as `CheckScalar` does,
+`[]byte` for a `list` of `u8`, and a view in `a` for anything else in memory. Goroutines share a client,
+each with an arena of its own, and a warm call allocates nothing. `laze.Call` calls a member without a
+client, and takes the limits of the call.
 
 ```go
 client, err := catalog.NewCatalogClient(catalog.ImplementCatalog(shop{}))
-call := &laze.Call{Out: new(laze.Arena)}
+var arena laze.Arena
 
-call.Out.Reset()
-book, err := client.Find(ctx, []byte("Dune"), call)
+book, err := client.Find(ctx, &arena, []byte("Dune"))
+price, err := client.Price(ctx, &arena, book)
+arena.Reset()
 ```
 
-Reset `Out` before each call. A call adds its result to `Out`, so earlier results stay until you reset it.
+A call adds its result to the arena, so earlier results stay until you reset it, and may be arguments of
+the next call. A reset drops the arguments that are in the arena too.
 
 `templates/go-wasm` writes a wasm guest's side of a world over this code.
 

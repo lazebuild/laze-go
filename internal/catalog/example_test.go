@@ -9,29 +9,28 @@ import (
 )
 
 // A client calls host code through its laze.Implementation, as it would call a template set's
-// export or a wasm guest's. A result in memory is a view in the call's Out.
+// export or a wasm guest's. A result in memory is a view in the arena that the call takes.
 func ExampleCatalogClient() {
 	client, err := catalog.NewCatalogClient(catalog.ImplementCatalog(shop{}))
 	if err != nil {
 		panic(err)
 	}
 	var out laze.Arena
-	call := &laze.Call{Out: &out}
 	ctx := context.Background()
 
-	book, err := client.Find(ctx, []byte("Dune"), call)
+	book, err := client.Find(ctx, &out, []byte("Dune"))
 	if err != nil {
 		panic(err)
 	}
 	fmt.Println(book.Title(), book.Price())
 
-	n, err := client.Count(ctx, catalog.FormatPaper, catalog.ShelfNew, true, call)
+	n, err := client.Count(ctx, &out, catalog.FormatPaper, catalog.ShelfNew, true)
 	if err != nil {
 		panic(err)
 	}
 	fmt.Println(n)
 
-	_, err = client.Find(ctx, []byte("Emma"), call)
+	_, err = client.Find(ctx, &out, []byte("Emma"))
 	fmt.Println(err)
 	// Output:
 	// Dune 9

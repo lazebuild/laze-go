@@ -207,8 +207,7 @@ func Export(impl laze.Implementation, member uint32, raw []uint64) uint64 {
 	}
 	state.refused = false
 	out := laze.MakeArena(nil, lazewasm.MaxLen-1)
-	call := laze.Call{Out: &out}
-	r, err := call.Run(context.Background(), impl, member, args[:n])
+	r, err := laze.Call(context.Background(), impl, &out, member, args[:n], laze.CallOptions{})
 	for j := range state.ports[:n] {
 		state.ports[j].fd = 0
 	}
@@ -266,33 +265,33 @@ func (m *Import) Interface() laze.Interface { return m.x }
 func (m *Import) Height() uint32 { return 0 }
 
 // Call calls the import of member. An argument in memory passes as a pointer into the guest's own
-// memory: a value that is not contained is copied first, and validated in call.Out. A sink or a
-// source is one that the host opened for the export in progress. A result in memory is the buffer
-// that the host made with Realloc, which it adds to call.Out. A host that refused a sink or a
+// memory: a value that is not contained is copied first, and validated in the free space of the arena.
+// A sink or a source is one that the host opened for the export in progress. A result in memory is the
+// buffer that the host made with Realloc, which it adds to the arena. A host that refused a sink or a
 // source of the export runs no import, and the call fails refused.
-func (m *Import) Call(_ context.Context, member uint32, args []laze.Arg, call *laze.Call) (uint64, error) {
+func (m *Import) Call(_ context.Context, a *laze.Arena, member uint32, args []laze.Arg, _ laze.CallOptions) (uint64, error) {
 	if member >= m.x.Members() || uint32(len(args)) != m.x.Params(member) {
 		return 0, errArgs
 	}
 	var raw [maxParams]uint64
 	i, k := 0, 0
-	for j, a := range args {
+	for j, arg := range args {
 		t := m.x.ParamType(member, uint32(j))
-		if a.Kind != t.ArgKind() {
+		if arg.Kind != t.ArgKind() {
 			return 0, errArgs
 		}
 		var to any
-		switch a.Kind {
+		switch arg.Kind {
 		case laze.ArgScalar:
-			raw[i] = a.Bits
+			raw[i] = arg.Bits
 			i++
 			continue
 		case laze.ArgSink:
-			to = a.Sink
+			to = arg.Sink
 		case laze.ArgValues:
-			to = a.Values
+			to = arg.Values
 		case laze.ArgSource:
-			to = a.Source
+			to = arg.Source
 		}
 		if to != nil {
 			p, ok := to.(*port)
@@ -303,7 +302,7 @@ func (m *Import) Call(_ context.Context, member uint32, args []laze.Arg, call *l
 			i++
 			continue
 		}
-		b, err := lazewasm.Lower(t, a, call.Out, &state.copies[k])
+		b, err := lazewasm.Lower(t, arg, a, &state.copies[k])
 		if err != nil {
 			return 0, err
 		}
@@ -330,7 +329,7 @@ func (m *Import) Call(_ context.Context, member uint32, args []laze.Arg, call *l
 	h := find(ptr, binary.LittleEndian.Uint32(state.result[4:]))
 	b := h.b[:h.n]
 	*h = held{}
-	return lazewasm.Lift(t, b, call.Out)
+	return lazewasm.Lift(t, b, a)
 }
 
 // errArgs is the error of arguments that are not those of the member.

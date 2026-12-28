@@ -20,11 +20,9 @@ type {{ n }} interface {
 
             {% end %}
 	// {{ gname(m.name) }} is the {{ m.kind }} {{ strings.quote(m.name) }}.{{ more(docs[j]) }}{{ outdoc(m) }}
-	{{ gname(m.name) }}({{ (["ctx context.Context"] + m.params.map(p,
+	{{ gname(m.name) }}({{ (["ctx context.Context"] + (inmemory(m) != "" ? ["a *laze.Arena"] : []) + m.params.map(p,
      pname(p.name) + " " + argtype(int(p.type))) + (inline(m) != ""
          ? ["out " + vtype(int(m.type.value()), gen.input.nodes[int(m.type.value())].path)]
-         : inmemory(m) != ""
-         ? ["a *laze.Arena"]
          : [])).join(", ") }}) {{ inline(m) == "" && m.type.hasValue()
      ? "(" + (inmemory(m) != ""
          ? vtype(int(m.type.value()), gen.input.nodes[int(m.type.value())].path) + (endkind(int(m.type.value())) == "trusted" ? "Ref" : "")
@@ -35,7 +33,7 @@ type {{ n }} interface {
 
 // Implement{{ n }} returns a laze.Implementation of {{ c }} that calls host.
 // It checks the arguments of each call with laze.Interface.CheckArgs, and adds a result in memory to
-// the call's Out.
+// the call's arena.
 func Implement{{ n }}(host {{ n }}) laze.Implementation { return implement{{ n }}{host} }
 
 type implement{{ n }} struct{ host {{ n }} }
@@ -44,23 +42,23 @@ func (x implement{{ n }}) Interface() laze.Interface { return {{ c }} }
 
 func (x implement{{ n }}) Height() uint32 { return 0 }
 
-func (x implement{{ n }}) Call(ctx context.Context, member uint32, args []laze.Arg, call *laze.Call) (uint64, error) {
+func (x implement{{ n }}) Call(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg, _ laze.CallOptions) (uint64, error) {
 	if member >= {{ size(x.members) }} {
 		return 0, &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
-	if err := {{ c }}.CheckArgs(member, args, call.Out); err != nil {
+	if err := {{ c }}.CheckArgs(member, args, a); err != nil {
 		return 0, err
 	}
 	switch member {
         {% for j, m in x.members %}
-            {% let hs = ("ctx" + hostargs(m)).split(", ") %}
+            {% let hs = ((inmemory(m) != "" ? "ctx, a" : "ctx") + hostargs(m)).split(", ") %}
             {% let t = m.type.hasValue() ? int(m.type.value()) : 0 %}
 	case {{ j }}:
             {% if !m.type.hasValue() %}
 		return 0, x.host.{{ gname(m.name) }}({{ hs.join(", ") }})
             {% elif inmemory(m) != "" %}
                 {% let e = gen.input.layout.types[int(gen.input.nodes[t].end)] %}
-		v, err := call.Out.New({{ e.size }}, {{ e.align }})
+		v, err := a.New({{ e.size }}, {{ e.align }})
 		if err != nil {
 			return 0, &laze.CallError{Code: "too_large"}
 		}
@@ -68,7 +66,7 @@ func (x implement{{ n }}) Call(ctx context.Context, member uint32, args []laze.A
 		return uint64(v.Offset), x.host.{{ gname(m.name) }}({{ (hs + [rv(t, gen.input.nodes[t].path, "v",
       0u)]).join(", ") }})
                 {% else %}
-		r, err := x.host.{{ gname(m.name) }}({{ (hs + ["call.Out"]).join(", ") }})
+		r, err := x.host.{{ gname(m.name) }}({{ hs.join(", ") }})
 		if err != nil {
 			return 0, err
 		}
@@ -91,8 +89,9 @@ func (x implement{{ n }}) Call(ctx context.Context, member uint32, args []laze.A
 }
 
 // {{ n }}Client is a typed client of {{ c }}, over any laze.Implementation of it.
-// Goroutines may share one, each with a laze.Call of its own. A method adds a result in memory to
-// the call's Out, which the caller resets before each call.
+// Goroutines may share one, each with an arena of its own. A method adds a result in memory to the
+// arena, and uses its free space while it runs. Results stay until the caller resets the arena, which
+// also drops the arguments that are in it.
 type {{ n }}Client struct {
 	impl    laze.Implementation
 	members [{{ size(x.members) }}]uint32
@@ -118,20 +117,28 @@ func New{{ n }}Client(impl laze.Implementation) (*{{ n }}Client, error) {
                     ? "[]byte"
                     : vtype(t, gen.input.nodes[t].path))
                 : "" %}
-            {% let call = "call.Run(ctx, c.impl, c.members[" + string(j) + "], " + (size(m.params) > 0
+            {% let call = "laze.Call(ctx, c.impl, a, c.members[" + string(j) + "], " + (size(m.params) > 0
                 ? "args"
-                : "nil") + ")" %}
+                : "nil") + ", laze.CallOptions{})" %}
 
 // {{ gname(m.name) }} {{ m.kind == "func" ? "calls" : "reads" }} the {{ m.kind }} {{ strings.quote(m.name) }}.{{ more(docs[j]) }}
-func (c *{{ n }}Client) {{ gname(m.name) }}({{ (["ctx context.Context"] + m.params.map(p,
-    pname(p.name) + " " + argtype(int(p.type))) + ["call *laze.Call"]).join(", ") }}) {{ rt != ""
+func (c *{{ n }}Client) {{ gname(m.name) }}({{ (["ctx context.Context", "a *laze.Arena"] + m.params.map(p,
+    pname(p.name) + " " + argtype(int(p.type)))).join(", ") }}) {{ rt != ""
     ? "(" + rt + ", error)"
     : "error" }} {
             {% if size(m.params) > 0 %}
-	args := call.Args({{ size(m.params) }})
-            {% end %}
-            {% for q, p in m.params %}
-{{ argof(int(p.type), pname(p.name), "args[" + string(q) + "]") }}
+	args := []laze.Arg{
+                {% for p in m.params %}
+		{ {{ argof(int(p.type), pname(p.name)) }} },
+                {% end %}
+	}
+                {% for q, p in m.params %}
+                    {% if endkind(int(p.type)) == "bool" %}
+	if {{ pname(p.name) }} {
+		args[{{ q }}].Bits = 1
+	}
+                    {% end %}
+                {% end %}
             {% end %}
             {% if !m.type.hasValue() %}
 	_, err := {{ call }}
@@ -149,7 +156,7 @@ func (c *{{ n }}Client) {{ gname(m.name) }}({{ (["ctx context.Context"] + m.para
 	if err != nil {
 		return {{ rt == "[]byte" ? "nil" : rt + "{}" }}, err
 	}
-                {% let at = "laze.View{Arena: call.Out, Offset: uint32(r)}" %}
+                {% let at = "laze.View{Arena: a, Offset: uint32(r)}" %}
 	return {{ rt == "[]byte" ? at + ".List(0).Bytes()" : rv(t, gen.input.nodes[t].path, at, 0u) }}, nil
             {% end %}
 }
@@ -159,7 +166,7 @@ func (c *{{ n }}Client) {{ gname(m.name) }}({{ (["ctx context.Context"] + m.para
 {# A param's Go name: "_" after a Go keyword, and after the names of the code's own params, locals and
    packages. #}
 {% define pname(s: string) %}{{ iskeyword(s) != ""
-    || s in ["ctx", "call", "out", "args", "member", "err", "r", "c", "x", "a", "v", "laze", "math",
+    || s in ["ctx", "out", "args", "member", "err", "r", "c", "x", "a", "v", "laze", "math",
         "context", "io"]
     ? s + "_"
     : s }}{% end %}
@@ -177,7 +184,7 @@ func (c *{{ n }}Client) {{ gname(m.name) }}({{ (["ctx context.Context"] + m.para
     : "" }}{% end %}
 {# What the doc of member m's host method says of its out param. #}
 {% define outdoc(m: layout.member) %}{{ inline(m) != ""
-    ? "\n//\n// It writes its result to out, allocating what the result points to in out's arena."
+    ? "\n//\n// It writes its result to out, allocating what the result points to in a."
     : inmemory(m) != ""
     ? "\n//\n// It allocates its result in a and returns it."
     : "" }}{% end %}
@@ -214,8 +221,17 @@ func (c *{{ n }}Client) {{ gname(m.name) }}({{ (["ctx context.Context"] + m.para
     : k == "f64"
     ? "math.Float64bits(" + v + ")"
     : "uint64(" + v + ")" }}{% end %}
-{# The statements, a tab in, that make the argument a of node i, the client's param v. #}
-{% define argof(i: s64, v: string, a: string) %}{% let g = gen.input.nodes[i].arg %}{% let k = endkind(i) %}{{ g == "text" ? "\t" + a + " = laze.Arg{Kind: laze.ArgText, Bytes: " + v + (k == "string" ? "" : ".Bytes()") + "}" : g in ["sink", "values", "source"] ? "\t" + a + " = laze.Arg{Kind: laze.Arg" + g.substring(0, 1).upperAscii() + g.substring(1) + ", " + g.substring(0, 1).upperAscii() + g.substring(1) + ": " + v + "}" : g == "bytes" ? "\t" + a + " = laze.Arg{Kind: laze.ArgBytes, Bytes: " + v + "}" : g == "value" ? "\t" + a + " = laze.Arg{Kind: laze.Arg" + {"list": "List, List: " + v + ".L}", "box": "Box, Value: " + v + ".VIEW}"}[?wk(i, gen.input.nodes[i].path)].orValue("Value, Value: " + v + ".VIEW}") : k == "bool" ? "\t" + a + " = laze.Arg{Kind: laze.ArgScalar}\n\tif " + v + " {\n\t\t" + a + ".Bits = 1\n\t}" : "\t" + a + " = laze.Arg{Kind: laze.ArgScalar, Bits: " + bits(i, v) + "}" }}{% end %}
+{# The fields of the laze.Arg of node i that holds the client's param v. A bool's bits are set after. #}
+{% define argof(i: s64, v: string) %}{% let g = gen.input.nodes[i].arg %}{% let k = endkind(i) %}{% let w = wk(i,
+    gen.input.nodes[i].path) %}{% let f = g == "value"
+    ? (w == "list" ? "List" : w == "box" ? "Box" : "Value")
+    : g.substring(0, 1).upperAscii() + g.substring(1) %}Kind: laze.Arg{{ f }}{{ g == "scalar"
+    ? (k == "bool" ? "" : ", Bits: " + bits(i, v))
+    : g == "text"
+    ? ", Bytes: " + v + (k == "string" ? "" : ".Bytes()")
+    : g == "value"
+    ? (w == "list" ? ", List: " + v + ".L" : ", Value: " + v + ".VIEW")
+    : ", " + f + ": " + v }}{% end %}
 {# The host method's arguments of member m's params, from args, each after ", ". #}
 {% define hostargs(m: layout.member) %}{% for q, p in m.params %}, {{ argval(int(p.type),
     "args[" + string(q) + "]") }}{% end %}{% end %}

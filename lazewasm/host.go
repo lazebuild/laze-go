@@ -76,8 +76,8 @@ func (e *export) Interface() laze.Interface { return e.x }
 // Height returns 1: the calls pass through the instance.
 func (e *export) Height() uint32 { return 1 }
 
-func (e *export) Call(ctx context.Context, member uint32, args []laze.Arg, call *laze.Call) (uint64, error) {
-	return e.h.Call(ctx, e.x, member, args, call)
+func (e *export) Call(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg, _ laze.CallOptions) (uint64, error) {
+	return e.h.Call(ctx, e.x, a, member, args)
 }
 
 // held is a region that the guest holds for the host.
@@ -85,8 +85,8 @@ type held struct{ ptr, n uint32 }
 
 // Call calls the guest's export of member of x, as laze.Implementation's Call does. It validates
 // each argument in memory, and copies it into the guest. Then it validates a result in memory where
-// the guest has it, adds it to call.Out, and frees the regions it gave the guest and the result's.
-func (h *Host) Call(ctx context.Context, x laze.Interface, member uint32, args []laze.Arg, call *laze.Call) (uint64, error) {
+// the guest has it, adds it to the arena, and frees the regions it gave the guest and the result's.
+func (h *Host) Call(ctx context.Context, x laze.Interface, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	if !h.mu.TryLock() {
 		return 0, &laze.CallError{Code: "busy"}
 	}
@@ -97,7 +97,7 @@ func (h *Host) Call(ctx context.Context, x laze.Interface, member uint32, args [
 	if uint32(len(args)) != x.Params(member) {
 		return 0, mismatch
 	}
-	r, err := h.call(ctx, x, member, args, call.Out)
+	r, err := h.call(ctx, x, a, member, args)
 	if e := h.Ports.Close(); e != nil && h.broken == "" {
 		if e.(*laze.CallError).Code == "refused" {
 			return 0, e
@@ -107,7 +107,7 @@ func (h *Host) Call(ctx context.Context, x laze.Interface, member uint32, args [
 	return r, err
 }
 
-func (h *Host) call(ctx context.Context, x laze.Interface, member uint32, args []laze.Arg, out *laze.Arena) (uint64, error) {
+func (h *Host) call(ctx context.Context, x laze.Interface, out *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	var params [maxParams]uint64
 	// Each argument is checked before the guest holds a buffer.
 	var lowered [maxMemory]struct {
@@ -246,8 +246,7 @@ func (h *Host) Serve(ctx context.Context, impl laze.Implementation, member uint3
 		i, k = i+2, k+1
 	}
 	h.out.Reset()
-	call := laze.Call{Out: &h.out}
-	r, err := call.Run(ctx, impl, member, h.args[:n])
+	r, err := laze.Call(ctx, impl, &h.out, member, h.args[:n], laze.CallOptions{})
 	clear(h.args[:n])
 	if h.Ports.Refused() {
 		return 0, nil

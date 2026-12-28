@@ -112,7 +112,7 @@ func (in *Instance) instantiate(ctx context.Context, wasmBytes []byte, imports [
 	if err != nil {
 		return err
 	}
-	if in.info, err = client.Funcs(ctx, &laze.Call{Out: new(laze.Arena)}); err != nil {
+	if in.info, err = client.Funcs(ctx, new(laze.Arena)); err != nil {
 		return err
 	}
 	for _, impl := range imports {

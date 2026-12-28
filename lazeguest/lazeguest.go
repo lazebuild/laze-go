@@ -143,7 +143,7 @@ type Info interface {
 
 // ImplementInfo returns a laze.Implementation of InterfaceInfo that calls host.
 // It checks the arguments of each call with laze.Interface.CheckArgs, and adds a result in memory to
-// the call's Out.
+// the call's arena.
 func ImplementInfo(host Info) laze.Implementation { return implementInfo{host} }
 
 type implementInfo struct{ host Info }
@@ -152,20 +152,20 @@ func (x implementInfo) Interface() laze.Interface { return InterfaceInfo }
 
 func (x implementInfo) Height() uint32 { return 0 }
 
-func (x implementInfo) Call(ctx context.Context, member uint32, args []laze.Arg, call *laze.Call) (uint64, error) {
+func (x implementInfo) Call(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg, _ laze.CallOptions) (uint64, error) {
 	if member >= 1 {
 		return 0, &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
-	if err := InterfaceInfo.CheckArgs(member, args, call.Out); err != nil {
+	if err := InterfaceInfo.CheckArgs(member, args, a); err != nil {
 		return 0, err
 	}
 	switch member {
 	case 0:
-		v, err := call.Out.New(8, 4)
+		v, err := a.New(8, 4)
 		if err != nil {
 			return 0, &laze.CallError{Code: "too_large"}
 		}
-		r, err := x.host.Funcs(ctx, call.Out)
+		r, err := x.host.Funcs(ctx, a)
 		if err != nil {
 			return 0, err
 		}
@@ -176,8 +176,9 @@ func (x implementInfo) Call(ctx context.Context, member uint32, args []laze.Arg,
 }
 
 // InfoClient is a typed client of InterfaceInfo, over any laze.Implementation of it.
-// Goroutines may share one, each with a laze.Call of its own. A method adds a result in memory to
-// the call's Out, which the caller resets before each call.
+// Goroutines may share one, each with an arena of its own. A method adds a result in memory to the
+// arena, and uses its free space while it runs. Results stay until the caller resets the arena, which
+// also drops the arguments that are in it.
 type InfoClient struct {
 	impl    laze.Implementation
 	members [1]uint32
@@ -200,10 +201,10 @@ func NewInfoClient(impl laze.Implementation) (*InfoClient, error) {
 // Funcs reads the value "funcs".
 //
 // Each func of the guest's world but this one: those of the interfaces it exports, then those of the interfaces it imports.
-func (c *InfoClient) Funcs(ctx context.Context, call *laze.Call) (FuncInfoList, error) {
-	r, err := call.Run(ctx, c.impl, c.members[0], nil)
+func (c *InfoClient) Funcs(ctx context.Context, a *laze.Arena) (FuncInfoList, error) {
+	r, err := laze.Call(ctx, c.impl, a, c.members[0], nil, laze.CallOptions{})
 	if err != nil {
 		return FuncInfoList{}, err
 	}
-	return FuncInfoList{L: laze.View{Arena: call.Out, Offset: uint32(r)}.List(0)}, nil
+	return FuncInfoList{L: laze.View{Arena: a, Offset: uint32(r)}.List(0)}, nil
 }

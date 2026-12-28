@@ -226,7 +226,6 @@ func run(t *testing.T, s *compiled, c *templateCase) rendered {
 	if err != nil {
 		return failed(err)
 	}
-	var o lazeprogram.RenderOptions
 	if c.Limits != nil {
 		var n uint64
 		_, hasSteps := c.Limits["steps"]
@@ -250,10 +249,8 @@ func run(t *testing.T, s *compiled, c *templateCase) rendered {
 				l.Depth = uint32(v)
 			}
 		}
-		o.Limits = &l
+		export.Limits = &l
 	}
-	var spent laze.Spent
-	o.Spent = &spent
 	var got rendered
 	var out bytes.Buffer
 	var work laze.Arena
@@ -261,7 +258,8 @@ func run(t *testing.T, s *compiled, c *templateCase) rendered {
 		got.Filtered = append(got.Filtered, lazehtml.Report{VIEW: v}.String())
 		return nil
 	})...)
-	switch err := o.Render(ctx, export, &work, member, args); {
+	spent, err := export.Render(ctx, &work, member, args)
+	switch {
 	case errors.Is(err, laze.ErrTooLarge):
 		t.Fatal("the work arena is unbounded")
 	case err != nil:
@@ -415,7 +413,7 @@ func (h *host) Interface() laze.Interface { return h.iface }
 
 func (h *host) Height() uint32 { return 0 }
 
-func (h *host) Call(_ context.Context, member uint32, _ []laze.Arg, call *laze.Call) (uint64, error) {
+func (h *host) Call(_ context.Context, a *laze.Arena, member uint32, _ []laze.Arg, _ laze.CallOptions) (uint64, error) {
 	key := h.iface.Name() + "." + h.iface.MemberName(member)
 	v, ok := h.answers[key]
 	if !ok {
@@ -427,18 +425,18 @@ func (h *host) Call(_ context.Context, member uint32, _ []laze.Arg, call *laze.C
 	}
 	if nodeOf(t).Kind() == layout.NodeKindTrusted {
 		text := construct(t, v)
-		h, err := call.Out.New(8, 4)
+		h, err := a.New(8, 4)
 		if err != nil {
 			return 0, err
 		}
-		s, err := call.Out.NewString(text)
+		s, err := a.NewString(text)
 		if err != nil {
 			return 0, err
 		}
 		h.PutStr(0, s)
 		return uint64(h.Offset), nil
 	}
-	x, err := new(lazejson.Codec).Unmarshal(t, v, call.Out)
+	x, err := new(lazejson.Codec).Unmarshal(t, v, a)
 	if err != nil {
 		var je *lazejson.Error
 		errors.As(err, &je)

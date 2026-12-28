@@ -105,12 +105,12 @@ func ExampleCopy() {
 
 type greeter struct{}
 
-func (greeter) Greet(ctx context.Context, who hello.User, out hello.Reply) error {
-	s, err := out.VIEW.Arena.NewString("Hello, " + who.Name().String())
+func (greeter) Greet(ctx context.Context, a *laze.Arena, who hello.User, out hello.Reply) error {
+	greeting, err := a.NewString("Hello, " + who.Name().String())
 	if err != nil {
 		return err
 	}
-	out.SetGreeting(s)
+	out.SetGreeting(greeting)
 	return nil
 }
 
@@ -133,8 +133,7 @@ func ExampleImplementation() {
 	}
 	user.SetName(name)
 
-	call := &laze.Call{Out: &out} // one for each goroutine, reused
-	reply, err := client.Greet(context.Background(), user, call)
+	reply, err := client.Greet(context.Background(), &out, user)
 	if err != nil {
 		panic(err)
 	}

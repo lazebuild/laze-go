@@ -230,13 +230,11 @@ func (m *machine) callHost(ctx context.Context, st *state, callees []callee, kep
 			n++
 		}
 	}
-	// Fields one by one, as a literal would clear the arguments that a client keeps in a Call.
-	st.call.Out, st.call.Limits = out, &st.limits
-	bits, err := st.call.Run(ctx, c.impl, c.member, st.args[:n])
+	bits, err := laze.Call(ctx, c.impl, out, c.member, st.args[:n], laze.CallOptions{Limits: &st.limits, Spent: &st.spent})
 	clear(st.args[:n])
 	o.written = o.output - st.through.left
 	// What the implementation spent, also if it failed, paid as the run's own.
-	if !m.pay(st.call.Spent.Steps) || !m.alloc(st.call.Spent.Bytes) {
+	if !m.pay(st.spent.Steps) || !m.alloc(st.spent.Bytes) {
 		return slot{}, false
 	}
 	switch {

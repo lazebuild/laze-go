@@ -69,13 +69,13 @@ var InterfaceGreeter = laze.Interface{Linked: &Compiled, Index: 0}
 type Greeter interface {
 	// Greet is the func "greet".
 	//
-	// It writes its result to out, allocating what the result points to in out's arena.
-	Greet(ctx context.Context, who User, out Reply) error
+	// It writes its result to out, allocating what the result points to in a.
+	Greet(ctx context.Context, a *laze.Arena, who User, out Reply) error
 }
 
 // ImplementGreeter returns a laze.Implementation of InterfaceGreeter that calls host.
 // It checks the arguments of each call with laze.Interface.CheckArgs, and adds a result in memory to
-// the call's Out.
+// the call's arena.
 func ImplementGreeter(host Greeter) laze.Implementation { return implementGreeter{host} }
 
 type implementGreeter struct{ host Greeter }
@@ -84,27 +84,28 @@ func (x implementGreeter) Interface() laze.Interface { return InterfaceGreeter }
 
 func (x implementGreeter) Height() uint32 { return 0 }
 
-func (x implementGreeter) Call(ctx context.Context, member uint32, args []laze.Arg, call *laze.Call) (uint64, error) {
+func (x implementGreeter) Call(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg, _ laze.CallOptions) (uint64, error) {
 	if member >= 1 {
 		return 0, &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
-	if err := InterfaceGreeter.CheckArgs(member, args, call.Out); err != nil {
+	if err := InterfaceGreeter.CheckArgs(member, args, a); err != nil {
 		return 0, err
 	}
 	switch member {
 	case 0:
-		v, err := call.Out.New(8, 4)
+		v, err := a.New(8, 4)
 		if err != nil {
 			return 0, &laze.CallError{Code: "too_large"}
 		}
-		return uint64(v.Offset), x.host.Greet(ctx, User{VIEW: args[0].Value}, Reply{VIEW: v})
+		return uint64(v.Offset), x.host.Greet(ctx, a, User{VIEW: args[0].Value}, Reply{VIEW: v})
 	}
 	return 0, nil
 }
 
 // GreeterClient is a typed client of InterfaceGreeter, over any laze.Implementation of it.
-// Goroutines may share one, each with a laze.Call of its own. A method adds a result in memory to
-// the call's Out, which the caller resets before each call.
+// Goroutines may share one, each with an arena of its own. A method adds a result in memory to the
+// arena, and uses its free space while it runs. Results stay until the caller resets the arena, which
+// also drops the arguments that are in it.
 type GreeterClient struct {
 	impl    laze.Implementation
 	members [1]uint32
@@ -125,12 +126,13 @@ func NewGreeterClient(impl laze.Implementation) (*GreeterClient, error) {
 }
 
 // Greet calls the func "greet".
-func (c *GreeterClient) Greet(ctx context.Context, who User, call *laze.Call) (Reply, error) {
-	args := call.Args(1)
-	args[0] = laze.Arg{Kind: laze.ArgValue, Value: who.VIEW}
-	r, err := call.Run(ctx, c.impl, c.members[0], args)
+func (c *GreeterClient) Greet(ctx context.Context, a *laze.Arena, who User) (Reply, error) {
+	args := []laze.Arg{
+		{Kind: laze.ArgValue, Value: who.VIEW},
+	}
+	r, err := laze.Call(ctx, c.impl, a, c.members[0], args, laze.CallOptions{})
 	if err != nil {
 		return Reply{}, err
 	}
-	return Reply{VIEW: laze.View{Arena: call.Out, Offset: uint32(r)}}, nil
+	return Reply{VIEW: laze.View{Arena: a, Offset: uint32(r)}}, nil
 }

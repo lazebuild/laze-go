@@ -43,7 +43,8 @@ func run(ctx context.Context) error {
 	}
 
 	// For each request.
-	var arena laze.Arena
+	var arena laze.Arena // the reply
+	var work laze.Arena  // scratch space for the render
 	reply, err := hello.NewReply(&arena)
 	if err != nil {
 		return err
@@ -57,5 +58,5 @@ func run(ctx context.Context) error {
 		log.Print(lazehtml.Report{VIEW: v})
 		return nil
 	})
-	return client.Home(ctx, reply, os.Stdout, reports, &laze.Call{Out: new(laze.Arena)})
+	return client.Home(ctx, &work, reply, os.Stdout, reports)
 }

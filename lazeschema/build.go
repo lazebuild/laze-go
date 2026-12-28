@@ -112,7 +112,7 @@ func Build(root Document, uses ...Document) (*laze.Linked, error) {
 		fault = &Error{e.Package().String(), e.Code().String(), e.Pointer().String(), e.Message().String()}
 		return nil
 	})
-	res, err := wasmlib.New().Schemas.Build(context.Background(), roots, used, report, &laze.Call{Out: &out})
+	res, err := wasmlib.New().Schemas.Build(context.Background(), &out, roots, used, report)
 	if err != nil {
 		return nil, err
 	}

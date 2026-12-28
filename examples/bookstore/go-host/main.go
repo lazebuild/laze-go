@@ -86,7 +86,7 @@ func main() {
 		}
 		for _, g := range guests {
 			out.Reset()
-			res, err := g.client.GetBook(ctx, bookstore.GetBookRequest{VIEW: v.View}, &laze.Call{Out: &out})
+			res, err := g.client.GetBook(ctx, &out, bookstore.GetBookRequest{VIEW: v.View})
 			if err != nil {
 				log.Fatalf("%s: %v", g.name, err)
 			}
@@ -116,7 +116,7 @@ func instantiate(ctx context.Context, path string, shelf laze.Implementation) (*
 // books is the host's books, which the guests read through the shelf.
 type books struct{ all []bookstore.Book }
 
-func (b books) Find(_ context.Context, path []byte, out bookstore.BookOption) error {
+func (b books) Find(_ context.Context, _ *laze.Arena, path []byte, out bookstore.BookOption) error {
 	for _, book := range b.all {
 		if string(book.Path().Bytes()) == string(path) {
 			return laze.CopyAt(out.Init().VIEW, book.VALUE())

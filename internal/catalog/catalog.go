@@ -202,8 +202,8 @@ type Catalog interface {
 	//
 	// The book with the title `title`.
 	//
-	// It writes its result to out, allocating what the result points to in out's arena.
-	Find(ctx context.Context, title []byte, out Book) error
+	// It writes its result to out, allocating what the result points to in a.
+	Find(ctx context.Context, a *laze.Arena, title []byte, out Book) error
 
 	// Count is the func "count".
 	//
@@ -216,17 +216,17 @@ type Catalog interface {
 	// Blurb is the func "blurb".
 	//
 	// It allocates its result in a and returns it.
-	Blurb(ctx context.Context, book Book, out_ html.Html, a *laze.Arena) (html.HtmlRef, error)
+	Blurb(ctx context.Context, a *laze.Arena, book Book, out_ html.Html) (html.HtmlRef, error)
 
 	// Cover is the func "cover".
 	//
 	// It allocates its result in a and returns it.
-	Cover(ctx context.Context, data []byte, a *laze.Arena) (Uint8List, error)
+	Cover(ctx context.Context, a *laze.Arena, data []byte) (Uint8List, error)
 
 	// Title is the func "title".
 	//
 	// It allocates its result in a and returns it.
-	Title(ctx context.Context, book Book, a *laze.Arena) (laze.String, error)
+	Title(ctx context.Context, a *laze.Arena, book Book) (laze.String, error)
 
 	// Restock is the func "restock".
 	Restock(ctx context.Context) error
@@ -239,7 +239,7 @@ type Catalog interface {
 
 // ImplementCatalog returns a laze.Implementation of InterfaceCatalog that calls host.
 // It checks the arguments of each call with laze.Interface.CheckArgs, and adds a result in memory to
-// the call's Out.
+// the call's arena.
 func ImplementCatalog(host Catalog) laze.Implementation { return implementCatalog{host} }
 
 type implementCatalog struct{ host Catalog }
@@ -248,20 +248,20 @@ func (x implementCatalog) Interface() laze.Interface { return InterfaceCatalog }
 
 func (x implementCatalog) Height() uint32 { return 0 }
 
-func (x implementCatalog) Call(ctx context.Context, member uint32, args []laze.Arg, call *laze.Call) (uint64, error) {
+func (x implementCatalog) Call(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg, _ laze.CallOptions) (uint64, error) {
 	if member >= 8 {
 		return 0, &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
-	if err := InterfaceCatalog.CheckArgs(member, args, call.Out); err != nil {
+	if err := InterfaceCatalog.CheckArgs(member, args, a); err != nil {
 		return 0, err
 	}
 	switch member {
 	case 0:
-		v, err := call.Out.New(20, 4)
+		v, err := a.New(20, 4)
 		if err != nil {
 			return 0, &laze.CallError{Code: "too_large"}
 		}
-		return uint64(v.Offset), x.host.Find(ctx, args[0].Bytes, Book{VIEW: v})
+		return uint64(v.Offset), x.host.Find(ctx, a, args[0].Bytes, Book{VIEW: v})
 	case 1:
 		r, err := x.host.Count(ctx, Format(args[0].Bits), Shelf(args[1].Bits), args[2].Bits != 0)
 		return uint64(r), err
@@ -269,33 +269,33 @@ func (x implementCatalog) Call(ctx context.Context, member uint32, args []laze.A
 		r, err := x.host.Price(ctx, Book{VIEW: args[0].Value})
 		return uint64(r), err
 	case 3:
-		v, err := call.Out.New(8, 4)
+		v, err := a.New(8, 4)
 		if err != nil {
 			return 0, &laze.CallError{Code: "too_large"}
 		}
-		r, err := x.host.Blurb(ctx, Book{VIEW: args[0].Value}, html.TrustHtml(args[1].Bytes), call.Out)
+		r, err := x.host.Blurb(ctx, a, Book{VIEW: args[0].Value}, html.TrustHtml(args[1].Bytes))
 		if err != nil {
 			return 0, err
 		}
 		v.PutStr(0, r.Str())
 		return uint64(v.Offset), nil
 	case 4:
-		v, err := call.Out.New(8, 4)
+		v, err := a.New(8, 4)
 		if err != nil {
 			return 0, &laze.CallError{Code: "too_large"}
 		}
-		r, err := x.host.Cover(ctx, args[0].Bytes, call.Out)
+		r, err := x.host.Cover(ctx, a, args[0].Bytes)
 		if err != nil {
 			return 0, err
 		}
 		v.PutList(0, r.L)
 		return uint64(v.Offset), nil
 	case 5:
-		v, err := call.Out.New(8, 4)
+		v, err := a.New(8, 4)
 		if err != nil {
 			return 0, &laze.CallError{Code: "too_large"}
 		}
-		r, err := x.host.Title(ctx, Book{VIEW: args[0].Value}, call.Out)
+		r, err := x.host.Title(ctx, a, Book{VIEW: args[0].Value})
 		if err != nil {
 			return 0, err
 		}
@@ -304,11 +304,11 @@ func (x implementCatalog) Call(ctx context.Context, member uint32, args []laze.A
 	case 6:
 		return 0, x.host.Restock(ctx)
 	case 7:
-		v, err := call.Out.New(8, 4)
+		v, err := a.New(8, 4)
 		if err != nil {
 			return 0, &laze.CallError{Code: "too_large"}
 		}
-		r, err := x.host.Name(ctx, call.Out)
+		r, err := x.host.Name(ctx, a)
 		if err != nil {
 			return 0, err
 		}
@@ -319,8 +319,9 @@ func (x implementCatalog) Call(ctx context.Context, member uint32, args []laze.A
 }
 
 // CatalogClient is a typed client of InterfaceCatalog, over any laze.Implementation of it.
-// Goroutines may share one, each with a laze.Call of its own. A method adds a result in memory to
-// the call's Out, which the caller resets before each call.
+// Goroutines may share one, each with an arena of its own. A method adds a result in memory to the
+// arena, and uses its free space while it runs. Results stay until the caller resets the arena, which
+// also drops the arguments that are in it.
 type CatalogClient struct {
 	impl    laze.Implementation
 	members [8]uint32
@@ -343,84 +344,90 @@ func NewCatalogClient(impl laze.Implementation) (*CatalogClient, error) {
 // Find calls the func "find".
 //
 // The book with the title `title`.
-func (c *CatalogClient) Find(ctx context.Context, title []byte, call *laze.Call) (Book, error) {
-	args := call.Args(1)
-	args[0] = laze.Arg{Kind: laze.ArgText, Bytes: title}
-	r, err := call.Run(ctx, c.impl, c.members[0], args)
+func (c *CatalogClient) Find(ctx context.Context, a *laze.Arena, title []byte) (Book, error) {
+	args := []laze.Arg{
+		{Kind: laze.ArgText, Bytes: title},
+	}
+	r, err := laze.Call(ctx, c.impl, a, c.members[0], args, laze.CallOptions{})
 	if err != nil {
 		return Book{}, err
 	}
-	return Book{VIEW: laze.View{Arena: call.Out, Offset: uint32(r)}}, nil
+	return Book{VIEW: laze.View{Arena: a, Offset: uint32(r)}}, nil
 }
 
 // Count calls the func "count".
 //
 // How many books of a format are on the shelves.
-func (c *CatalogClient) Count(ctx context.Context, format Format, shelf Shelf, inStock bool, call *laze.Call) (uint32, error) {
-	args := call.Args(3)
-	args[0] = laze.Arg{Kind: laze.ArgScalar, Bits: uint64(format)}
-	args[1] = laze.Arg{Kind: laze.ArgScalar, Bits: uint64(shelf)}
-	args[2] = laze.Arg{Kind: laze.ArgScalar}
+func (c *CatalogClient) Count(ctx context.Context, a *laze.Arena, format Format, shelf Shelf, inStock bool) (uint32, error) {
+	args := []laze.Arg{
+		{Kind: laze.ArgScalar, Bits: uint64(format)},
+		{Kind: laze.ArgScalar, Bits: uint64(shelf)},
+		{Kind: laze.ArgScalar},
+	}
 	if inStock {
 		args[2].Bits = 1
 	}
-	r, err := call.Run(ctx, c.impl, c.members[1], args)
+	r, err := laze.Call(ctx, c.impl, a, c.members[1], args, laze.CallOptions{})
 	return uint32(r), err
 }
 
 // Price calls the func "price".
-func (c *CatalogClient) Price(ctx context.Context, book Book, call *laze.Call) (uint64, error) {
-	args := call.Args(1)
-	args[0] = laze.Arg{Kind: laze.ArgValue, Value: book.VIEW}
-	r, err := call.Run(ctx, c.impl, c.members[2], args)
+func (c *CatalogClient) Price(ctx context.Context, a *laze.Arena, book Book) (uint64, error) {
+	args := []laze.Arg{
+		{Kind: laze.ArgValue, Value: book.VIEW},
+	}
+	r, err := laze.Call(ctx, c.impl, a, c.members[2], args, laze.CallOptions{})
 	return uint64(r), err
 }
 
 // Blurb calls the func "blurb".
-func (c *CatalogClient) Blurb(ctx context.Context, book Book, out_ html.Html, call *laze.Call) (html.Html, error) {
-	args := call.Args(2)
-	args[0] = laze.Arg{Kind: laze.ArgValue, Value: book.VIEW}
-	args[1] = laze.Arg{Kind: laze.ArgText, Bytes: out_.Bytes()}
-	r, err := call.Run(ctx, c.impl, c.members[3], args)
+func (c *CatalogClient) Blurb(ctx context.Context, a *laze.Arena, book Book, out_ html.Html) (html.Html, error) {
+	args := []laze.Arg{
+		{Kind: laze.ArgValue, Value: book.VIEW},
+		{Kind: laze.ArgText, Bytes: out_.Bytes()},
+	}
+	r, err := laze.Call(ctx, c.impl, a, c.members[3], args, laze.CallOptions{})
 	if err != nil {
 		return html.Html{}, err
 	}
-	return html.TrustHtml(laze.View{Arena: call.Out, Offset: uint32(r)}.Str(0).Bytes()), nil
+	return html.TrustHtml(laze.View{Arena: a, Offset: uint32(r)}.Str(0).Bytes()), nil
 }
 
 // Cover calls the func "cover".
-func (c *CatalogClient) Cover(ctx context.Context, data []byte, call *laze.Call) ([]byte, error) {
-	args := call.Args(1)
-	args[0] = laze.Arg{Kind: laze.ArgBytes, Bytes: data}
-	r, err := call.Run(ctx, c.impl, c.members[4], args)
+func (c *CatalogClient) Cover(ctx context.Context, a *laze.Arena, data []byte) ([]byte, error) {
+	args := []laze.Arg{
+		{Kind: laze.ArgBytes, Bytes: data},
+	}
+	r, err := laze.Call(ctx, c.impl, a, c.members[4], args, laze.CallOptions{})
 	if err != nil {
 		return nil, err
 	}
-	return laze.View{Arena: call.Out, Offset: uint32(r)}.List(0).Bytes(), nil
+	return laze.View{Arena: a, Offset: uint32(r)}.List(0).Bytes(), nil
 }
 
 // Title calls the func "title".
-func (c *CatalogClient) Title(ctx context.Context, book Book, call *laze.Call) (laze.String, error) {
-	args := call.Args(1)
-	args[0] = laze.Arg{Kind: laze.ArgValue, Value: book.VIEW}
-	r, err := call.Run(ctx, c.impl, c.members[5], args)
+func (c *CatalogClient) Title(ctx context.Context, a *laze.Arena, book Book) (laze.String, error) {
+	args := []laze.Arg{
+		{Kind: laze.ArgValue, Value: book.VIEW},
+	}
+	r, err := laze.Call(ctx, c.impl, a, c.members[5], args, laze.CallOptions{})
 	if err != nil {
 		return laze.String{}, err
 	}
-	return laze.View{Arena: call.Out, Offset: uint32(r)}.Str(0), nil
+	return laze.View{Arena: a, Offset: uint32(r)}.Str(0), nil
 }
 
 // Restock calls the func "restock".
-func (c *CatalogClient) Restock(ctx context.Context, call *laze.Call) error {
-	_, err := call.Run(ctx, c.impl, c.members[6], nil)
+func (c *CatalogClient) Restock(ctx context.Context, a *laze.Arena) error {
+	_, err := laze.Call(ctx, c.impl, a, c.members[6], nil, laze.CallOptions{})
 	return err
 }
 
 // Name reads the value "name".
-func (c *CatalogClient) Name(ctx context.Context, call *laze.Call) (laze.String, error) {
-	r, err := call.Run(ctx, c.impl, c.members[7], nil)
+func (c *CatalogClient) Name(ctx context.Context, a *laze.Arena) (laze.String, error) {
+	r, err := laze.Call(ctx, c.impl, a, c.members[7], nil, laze.CallOptions{})
 	if err != nil {
 		return laze.String{}, err
 	}
-	return laze.View{Arena: call.Out, Offset: uint32(r)}.Str(0), nil
+	return laze.View{Arena: a, Offset: uint32(r)}.Str(0), nil
 }

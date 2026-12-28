@@ -148,8 +148,8 @@ A schema declares funcs too, in interfaces. For `greeter`, the generated code ha
 ```go
 type greeter struct{}
 
-func (greeter) Greet(ctx context.Context, who hello.User, out hello.Reply) error {
-	greeting, err := out.VIEW.Arena.NewString("Hello, " + who.Name().String())
+func (greeter) Greet(ctx context.Context, a *laze.Arena, who hello.User, out hello.Reply) error {
+	greeting, err := a.NewString("Hello, " + who.Name().String())
 	if err != nil {
 		return err
 	}
@@ -163,11 +163,11 @@ client, err := hello.NewGreeterClient(hello.ImplementGreeter(greeter{}))
 if err != nil {
 	return err
 }
-call := &laze.Call{Out: new(laze.Arena)} // one for each goroutine
+var arena laze.Arena // one for each goroutine
 
 for _, user := range users {
-	call.Out.Reset()
-	reply, err := client.Greet(ctx, user, call)
+	arena.Reset()
+	reply, err := client.Greet(ctx, &arena, user)
 	if err != nil {
 		return err
 	}
@@ -175,8 +175,8 @@ for _, user := range users {
 }
 ```
 
-Reset the result arena before each call. A call adds its result to the arena, so earlier results stay until you
-reset it.
+The reply is allocated in the arena that you pass. Each call adds to it, so earlier replies stay until you reset
+it. A request may be in the same arena, and then a reset drops the request too.
 
 The caller does not know what runs the func. It is host code here, and it may be a template or a Wasm guest.
 
@@ -203,12 +203,13 @@ instance, err := lazeprogram.Instantiate(ctx, set)
 export, _ := instance.Export("pages")
 client, err := pages.NewPagesClient(export)
 
-// The page goes to w, so the call needs only scratch space.
-err = client.Home(ctx, reply, w, reports, &laze.Call{Out: &work}) // <h1>Hello, Ada</h1>
+// The page goes to w, so the arena is only scratch space.
+err = client.Home(ctx, &work, reply, w, reports) // <h1>Hello, Ada</h1>
 ```
 
 A set of HTML templates escapes each value for its place in the page. A render that takes too many steps
-or too much memory stops at a limit. [`examples/pages`](examples/pages) is the whole program.
+or too much memory stops at a limit, which `export.Limits` sets. [`examples/pages`](examples/pages) is the
+whole program.
 
 ## Wasm guests
 

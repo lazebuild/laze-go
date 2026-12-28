@@ -53,12 +53,12 @@ func (f fill) Interface() laze.Interface { return f.x }
 
 func (f fill) Height() uint32 { return 0 }
 
-func (f fill) Call(_ context.Context, member uint32, args []laze.Arg, call *laze.Call) (uint64, error) {
+func (f fill) Call(_ context.Context, a *laze.Arena, member uint32, args []laze.Arg, _ laze.CallOptions) (uint64, error) {
 	if member == 1 {
-		if _, err := call.Out.NewString("before"); err != nil {
+		if _, err := a.NewString("before"); err != nil {
 			return 0, err
 		}
-		v, err := call.Out.New(8, 4)
+		v, err := a.New(8, 4)
 		if err != nil {
 			return 0, err
 		}
@@ -66,11 +66,11 @@ func (f fill) Call(_ context.Context, member uint32, args []laze.Arg, call *laze
 		v.PutU32(4, 2)
 		return uint64(v.Offset), nil
 	}
-	h, err := call.Out.New(8, 4)
+	h, err := a.New(8, 4)
 	if err != nil {
 		return 0, err
 	}
-	b, err := call.Out.NewList(f.size, 1, 1)
+	b, err := a.NewList(f.size, 1, 1)
 	if err != nil {
 		return 0, err
 	}

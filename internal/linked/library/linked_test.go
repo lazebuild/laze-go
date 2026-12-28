@@ -327,8 +327,8 @@ func TestValueTypes(t *testing.T) {
 
 type packer struct{}
 
-func (packer) Pack(_ context.Context, dims api.Dims, labels api.Labels, out api.Labels) error {
-	s, err := out.VIEW.Arena.NewString(fmt.Sprint(labels.At(0), dims.At(0), dims.At(1), dims.At(2)))
+func (packer) Pack(_ context.Context, a *laze.Arena, dims api.Dims, labels api.Labels, out api.Labels) error {
+	s, err := a.NewString(fmt.Sprint(labels.At(0), dims.At(0), dims.At(1), dims.At(2)))
 	if err != nil {
 		return err
 	}
@@ -350,7 +350,7 @@ func TestImportedFixedLists(t *testing.T) {
 		t.Fatal(err)
 	}
 	parcel := Parcel{VIEW: v.View}
-	packed, err := client.Pack(t.Context(), parcel.Dims(), parcel.Labels(), &laze.Call{Out: &out})
+	packed, err := client.Pack(t.Context(), &out, parcel.Dims(), parcel.Labels())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -58,7 +58,7 @@ func ExampleInstantiate() {
 		panic(err)
 	}
 
-	var in, out laze.Arena
+	var in, work laze.Arena
 	reply, err := hello.NewReply(&in)
 	if err != nil {
 		panic(err)
@@ -72,7 +72,7 @@ func ExampleInstantiate() {
 		fmt.Println(lazehtml.Report{VIEW: v})
 		return nil
 	})
-	if err := client.Home(ctx, reply, os.Stdout, reports, &laze.Call{Out: &out}); err != nil {
+	if err := client.Home(ctx, &work, reply, os.Stdout, reports); err != nil {
 		panic(err)
 	}
 	// Output: <h1>Hello, &lt;Ada&gt;</h1>

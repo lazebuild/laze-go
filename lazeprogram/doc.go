@@ -47,9 +47,8 @@
 //	export, _ := in.Export("pages")
 //	pages, err := shop.NewPagesClient(export)
 //	...
-//	var out laze.Arena
-//	call := &laze.Call{Out: &out} // one for each goroutine, reused
-//	err = pages.Order(ctx, order, w, call)
+//	var arena laze.Arena // one for each goroutine, reused
+//	err = pages.Order(ctx, &arena, order, w)
 //
 // Without generated code, Export.Render renders a func by its index, with its arguments as laze.Args.
 //
@@ -63,16 +62,17 @@
 // # Limits
 //
 // A check or render has limits on its steps and on the bytes it builds, laze.UntrustedLimits of the
-// size of its values unless its caller gives others. Past one it fails with a *CheckError, a
-// *RenderError or, for a client, a *laze.CallError. In each, errors.As finds the laze.Limit.
+// size of its values unless CheckOptions.Limits, Export.Limits or laze.CallOptions.Limits gives
+// others. Past one it fails with a *CheckError, a *RenderError or, for a client, a *laze.CallError. In
+// each, errors.As finds the laze.Limit.
 //
 // # Memory
 //
 // NewRules, LoadSet and Instantiate allocate their tables once, and Rules, Set and Instance are
 // safe for concurrent use. A check or render runs in the free space of its work arena, which keeps
 // what the run needs from one run to the next, so one in an arena that has run as much allocates
-// nothing but an error. Use a work arena for each goroutine, apart from the arenas that hold
-// values. The bytes and the values that a sink gets are valid until it returns.
+// nothing but an error. Use a work arena for each goroutine. That of a render may hold its arguments.
+// The bytes and the values that a sink gets are valid until it returns.
 //
 // # Panics
 //

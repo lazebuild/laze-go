@@ -14,11 +14,11 @@ import (
 // shop is a shop of one book, "Dune" at 9.
 type shop struct{}
 
-func (shop) Find(_ context.Context, title []byte, out catalog.Book) error {
+func (shop) Find(_ context.Context, a *laze.Arena, title []byte, out catalog.Book) error {
 	if string(title) != "Dune" {
 		return errors.New("no such book")
 	}
-	s, err := out.VIEW.Arena.NewString("Dune")
+	s, err := a.NewString("Dune")
 	if err != nil {
 		return err
 	}
@@ -38,18 +38,18 @@ func (shop) Price(_ context.Context, book catalog.Book) (uint64, error) {
 	return uint64(book.Price()) * 100, nil
 }
 
-func (shop) Blurb(_ context.Context, _ catalog.Book, text lazehtml.Html, a *laze.Arena) (lazehtml.HtmlRef, error) {
+func (shop) Blurb(_ context.Context, a *laze.Arena, _ catalog.Book, text lazehtml.Html) (lazehtml.HtmlRef, error) {
 	l, err := a.NewBytes(text.Bytes())
 	return lazehtml.TrustHtmlRef(laze.String(l)), err
 }
 
-func (shop) Cover(_ context.Context, data []byte, a *laze.Arena) (catalog.Uint8List, error) {
+func (shop) Cover(_ context.Context, a *laze.Arena, data []byte) (catalog.Uint8List, error) {
 	l, err := a.NewBytes(data)
 	return catalog.Uint8List{L: l}, err
 }
 
 // Title copies the book's title into a, as the book is in the arena of the call's arguments.
-func (shop) Title(_ context.Context, book catalog.Book, a *laze.Arena) (laze.String, error) {
+func (shop) Title(_ context.Context, a *laze.Arena, book catalog.Book) (laze.String, error) {
 	l, err := a.NewBytes(book.Title().Bytes())
 	return laze.String(l), err
 }
@@ -66,62 +66,100 @@ func TestClientCallsHostCode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out, held laze.Arena
-	call := &laze.Call{Out: &out}
+	var out laze.Arena
 
-	found, err := client.Find(ctx, []byte("Dune"), call)
+	book, err := client.Find(ctx, &out, []byte("Dune"))
 	if err != nil {
 		t.Fatalf("Find: %v", err)
 	}
-	moved, err := laze.Copy(&held, found.VALUE())
-	if err != nil {
-		t.Fatal(err)
-	}
-	book := catalog.Book{VIEW: moved.View}
-	if p, err := client.Price(ctx, book, call); p != 900 || err != nil {
+	if p, err := client.Price(ctx, &out, book); p != 900 || err != nil {
 		t.Errorf("Price: %d, %v", p, err)
 	}
-	title, err := client.Title(ctx, book, call)
+	title, err := client.Title(ctx, &out, book)
 	if err != nil {
 		t.Errorf("Title: %v", err)
 	}
-	blurb, err := client.Blurb(ctx, book, lazehtml.TrustHtml([]byte("<i>Dune</i>")), call)
+	blurb, err := client.Blurb(ctx, &out, book, lazehtml.TrustHtml([]byte("<i>Dune</i>")))
 	if err != nil {
 		t.Errorf("Blurb: %v", err)
 	}
-	if n, err := client.Count(ctx, catalog.FormatPaper, catalog.ShelfNew, true, call); n != 1 || err != nil {
+	if n, err := client.Count(ctx, &out, catalog.FormatPaper, catalog.ShelfNew, true); n != 1 || err != nil {
 		t.Errorf("Count: %d, %v", n, err)
 	}
-	if n, err := client.Count(ctx, catalog.FormatEbook, catalog.ShelfNew, true, call); n != 0 || err != nil {
+	if n, err := client.Count(ctx, &out, catalog.FormatEbook, catalog.ShelfNew, true); n != 0 || err != nil {
 		t.Errorf("Count: %d, %v", n, err)
 	}
-	if b, err := client.Cover(ctx, []byte{1, 2}, call); err != nil || !bytes.Equal(b, []byte{1, 2}) {
+	if b, err := client.Cover(ctx, &out, []byte{1, 2}); err != nil || !bytes.Equal(b, []byte{1, 2}) {
 		t.Errorf("Cover: %v, %v", b, err)
 	}
-	if err := client.Restock(ctx, call); err != nil {
+	if err := client.Restock(ctx, &out); err != nil {
 		t.Errorf("Restock: %v", err)
 	}
-	name, err := client.Name(ctx, call)
+	name, err := client.Name(ctx, &out)
 	if err != nil {
 		t.Errorf("Name: %v", err)
 	}
 	n := out.Len()
-	if _, err := client.Find(ctx, []byte("Emma"), call); err == nil || err.Error() != "no such book" || out.Len() != n {
+	if _, err := client.Find(ctx, &out, []byte("Emma")); err == nil || err.Error() != "no such book" || out.Len() != n {
 		t.Errorf("Find of a missing book: %v, and %d bytes, want %d", err, out.Len(), n)
 	}
-	// Out holds the results of all the calls.
-	if found.Title().String() != "Dune" || found.Price() != 9 || title.String() != "Dune" || blurb.String() != "<i>Dune</i>" || name.String() != "Books" {
-		t.Errorf("the results are %q at %d, %q, %q and %q", found.Title(), found.Price(), title, blurb, name)
+	// The arena holds the results of all the calls.
+	if book.Title().String() != "Dune" || book.Price() != 9 || title.String() != "Dune" || blurb.String() != "<i>Dune</i>" || name.String() != "Books" {
+		t.Errorf("the results are %q at %d, %q, %q and %q", book.Title(), book.Price(), title, blurb, name)
 	}
 
 	// A value argument that is not a book fails, as the implementation validates it.
 	bad := laze.MakeArena(bytes.Repeat([]byte{0xff}, 32), 32)
 	var e *laze.CallError
-	if _, err := client.Price(ctx, catalog.Book{VIEW: laze.View{Arena: &bad, Offset: 8}}, call); !errors.As(err, &e) || e.Code != "call_failed" {
+	if _, err := client.Price(ctx, &out, catalog.Book{VIEW: laze.View{Arena: &bad, Offset: 8}}); !errors.As(err, &e) || e.Code != "call_failed" {
 		t.Errorf("Price of a bad book: %v", err)
 	}
 	if _, err := laze.Validate(new(laze.Arena), book.VALUE()); err != nil {
 		t.Error(err)
+	}
+}
+
+// relay is host code that asks another catalog, in the arena of its own call.
+type relay struct {
+	shop
+	next *catalog.CatalogClient
+}
+
+func (r relay) Title(ctx context.Context, a *laze.Arena, book catalog.Book) (laze.String, error) {
+	if _, err := r.next.Price(ctx, a, book); err != nil {
+		return laze.String{}, err
+	}
+	return r.next.Title(ctx, a, book)
+}
+
+// Calls that host code makes, their arguments and their results share one arena, which grows while they
+// run.
+func TestCallsShareAnArena(t *testing.T) {
+	ctx := context.Background()
+	next, err := catalog.NewCatalogClient(catalog.ImplementCatalog(shop{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := catalog.NewCatalogClient(catalog.ImplementCatalog(relay{next: next}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var a laze.Arena
+	book, err := client.Find(ctx, &a, []byte("Dune"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := a.Len()
+	for i := range 1000 {
+		if title, err := client.Title(ctx, &a, book); err != nil || title.String() != "Dune" {
+			t.Fatalf("title %d is %q, %v", i, title, err)
+		}
+	}
+	if n := testing.AllocsPerRun(10, func() {
+		a.Truncate(n)
+		client.Title(ctx, &a, book)
+	}); n != 0 {
+		t.Errorf("a warm call allocates %v times", n)
 	}
 }
 
@@ -132,8 +170,7 @@ func TestWarmCallAllocatesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, held laze.Arena
-	call := &laze.Call{Out: &out}
-	book, err := client.Find(ctx, []byte("Dune"), call)
+	book, err := client.Find(ctx, &out, []byte("Dune"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,13 +183,13 @@ func TestWarmCallAllocatesNothing(t *testing.T) {
 	pass := func() {
 		out.Reset()
 		for _, err := range []error{
-			first(client.Find(ctx, title, call)),
-			first(client.Price(ctx, book, call)),
-			first(client.Title(ctx, book, call)),
-			first(client.Blurb(ctx, book, lazehtml.TrustHtml(text), call)),
-			first(client.Count(ctx, catalog.FormatPaper, catalog.ShelfNew, true, call)),
-			first(client.Cover(ctx, cover, call)),
-			first(client.Name(ctx, call)),
+			first(client.Find(ctx, &out, title)),
+			first(client.Price(ctx, &out, book)),
+			first(client.Title(ctx, &out, book)),
+			first(client.Blurb(ctx, &out, book, lazehtml.TrustHtml(text))),
+			first(client.Count(ctx, &out, catalog.FormatPaper, catalog.ShelfNew, true)),
+			first(client.Cover(ctx, &out, cover)),
+			first(client.Name(ctx, &out)),
 		} {
 			if err != nil {
 				t.Fatal(err)

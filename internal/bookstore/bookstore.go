@@ -568,13 +568,13 @@ var InterfaceBookstore = laze.Interface{Linked: &Compiled, Index: 0}
 type Bookstore interface {
 	// GetBook is the func "getBook".
 	//
-	// It writes its result to out, allocating what the result points to in out's arena.
-	GetBook(ctx context.Context, request GetBookRequest, out GetBookResult) error
+	// It writes its result to out, allocating what the result points to in a.
+	GetBook(ctx context.Context, a *laze.Arena, request GetBookRequest, out GetBookResult) error
 }
 
 // ImplementBookstore returns a laze.Implementation of InterfaceBookstore that calls host.
 // It checks the arguments of each call with laze.Interface.CheckArgs, and adds a result in memory to
-// the call's Out.
+// the call's arena.
 func ImplementBookstore(host Bookstore) laze.Implementation { return implementBookstore{host} }
 
 type implementBookstore struct{ host Bookstore }
@@ -583,27 +583,28 @@ func (x implementBookstore) Interface() laze.Interface { return InterfaceBooksto
 
 func (x implementBookstore) Height() uint32 { return 0 }
 
-func (x implementBookstore) Call(ctx context.Context, member uint32, args []laze.Arg, call *laze.Call) (uint64, error) {
+func (x implementBookstore) Call(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg, _ laze.CallOptions) (uint64, error) {
 	if member >= 1 {
 		return 0, &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
-	if err := InterfaceBookstore.CheckArgs(member, args, call.Out); err != nil {
+	if err := InterfaceBookstore.CheckArgs(member, args, a); err != nil {
 		return 0, err
 	}
 	switch member {
 	case 0:
-		v, err := call.Out.New(40, 4)
+		v, err := a.New(40, 4)
 		if err != nil {
 			return 0, &laze.CallError{Code: "too_large"}
 		}
-		return uint64(v.Offset), x.host.GetBook(ctx, GetBookRequest{VIEW: args[0].Value}, GetBookResult{VIEW: v})
+		return uint64(v.Offset), x.host.GetBook(ctx, a, GetBookRequest{VIEW: args[0].Value}, GetBookResult{VIEW: v})
 	}
 	return 0, nil
 }
 
 // BookstoreClient is a typed client of InterfaceBookstore, over any laze.Implementation of it.
-// Goroutines may share one, each with a laze.Call of its own. A method adds a result in memory to
-// the call's Out, which the caller resets before each call.
+// Goroutines may share one, each with an arena of its own. A method adds a result in memory to the
+// arena, and uses its free space while it runs. Results stay until the caller resets the arena, which
+// also drops the arguments that are in it.
 type BookstoreClient struct {
 	impl    laze.Implementation
 	members [1]uint32
@@ -624,14 +625,15 @@ func NewBookstoreClient(impl laze.Implementation) (*BookstoreClient, error) {
 }
 
 // GetBook calls the func "getBook".
-func (c *BookstoreClient) GetBook(ctx context.Context, request GetBookRequest, call *laze.Call) (GetBookResult, error) {
-	args := call.Args(1)
-	args[0] = laze.Arg{Kind: laze.ArgValue, Value: request.VIEW}
-	r, err := call.Run(ctx, c.impl, c.members[0], args)
+func (c *BookstoreClient) GetBook(ctx context.Context, a *laze.Arena, request GetBookRequest) (GetBookResult, error) {
+	args := []laze.Arg{
+		{Kind: laze.ArgValue, Value: request.VIEW},
+	}
+	r, err := laze.Call(ctx, c.impl, a, c.members[0], args, laze.CallOptions{})
 	if err != nil {
 		return GetBookResult{}, err
 	}
-	return GetBookResult{VIEW: laze.View{Arena: call.Out, Offset: uint32(r)}}, nil
+	return GetBookResult{VIEW: laze.View{Arena: a, Offset: uint32(r)}}, nil
 }
 
 // InterfaceShelf is the interface "shelf".
@@ -646,13 +648,13 @@ type Shelf interface {
 	//
 	// The book with the path `path`, if there is one.
 	//
-	// It writes its result to out, allocating what the result points to in out's arena.
-	Find(ctx context.Context, path []byte, out BookOption) error
+	// It writes its result to out, allocating what the result points to in a.
+	Find(ctx context.Context, a *laze.Arena, path []byte, out BookOption) error
 }
 
 // ImplementShelf returns a laze.Implementation of InterfaceShelf that calls host.
 // It checks the arguments of each call with laze.Interface.CheckArgs, and adds a result in memory to
-// the call's Out.
+// the call's arena.
 func ImplementShelf(host Shelf) laze.Implementation { return implementShelf{host} }
 
 type implementShelf struct{ host Shelf }
@@ -661,27 +663,28 @@ func (x implementShelf) Interface() laze.Interface { return InterfaceShelf }
 
 func (x implementShelf) Height() uint32 { return 0 }
 
-func (x implementShelf) Call(ctx context.Context, member uint32, args []laze.Arg, call *laze.Call) (uint64, error) {
+func (x implementShelf) Call(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg, _ laze.CallOptions) (uint64, error) {
 	if member >= 1 {
 		return 0, &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
-	if err := InterfaceShelf.CheckArgs(member, args, call.Out); err != nil {
+	if err := InterfaceShelf.CheckArgs(member, args, a); err != nil {
 		return 0, err
 	}
 	switch member {
 	case 0:
-		v, err := call.Out.New(40, 4)
+		v, err := a.New(40, 4)
 		if err != nil {
 			return 0, &laze.CallError{Code: "too_large"}
 		}
-		return uint64(v.Offset), x.host.Find(ctx, args[0].Bytes, BookOption{VIEW: v})
+		return uint64(v.Offset), x.host.Find(ctx, a, args[0].Bytes, BookOption{VIEW: v})
 	}
 	return 0, nil
 }
 
 // ShelfClient is a typed client of InterfaceShelf, over any laze.Implementation of it.
-// Goroutines may share one, each with a laze.Call of its own. A method adds a result in memory to
-// the call's Out, which the caller resets before each call.
+// Goroutines may share one, each with an arena of its own. A method adds a result in memory to the
+// arena, and uses its free space while it runs. Results stay until the caller resets the arena, which
+// also drops the arguments that are in it.
 type ShelfClient struct {
 	impl    laze.Implementation
 	members [1]uint32
@@ -704,12 +707,13 @@ func NewShelfClient(impl laze.Implementation) (*ShelfClient, error) {
 // Find calls the func "find".
 //
 // The book with the path `path`, if there is one.
-func (c *ShelfClient) Find(ctx context.Context, path []byte, call *laze.Call) (BookOption, error) {
-	args := call.Args(1)
-	args[0] = laze.Arg{Kind: laze.ArgText, Bytes: path}
-	r, err := call.Run(ctx, c.impl, c.members[0], args)
+func (c *ShelfClient) Find(ctx context.Context, a *laze.Arena, path []byte) (BookOption, error) {
+	args := []laze.Arg{
+		{Kind: laze.ArgText, Bytes: path},
+	}
+	r, err := laze.Call(ctx, c.impl, a, c.members[0], args, laze.CallOptions{})
 	if err != nil {
 		return BookOption{}, err
 	}
-	return BookOption{VIEW: laze.View{Arena: call.Out, Offset: uint32(r)}}, nil
+	return BookOption{VIEW: laze.View{Arena: a, Offset: uint32(r)}}, nil
 }

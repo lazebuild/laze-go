@@ -303,7 +303,8 @@ func newRender(e *lazeprogram.Export, out io.Writer) *pageRender {
 }
 
 func (r *pageRender) render(work *laze.Arena) error {
-	return r.e.Render(context.Background(), work, 0, r.args)
+	_, err := r.e.Render(context.Background(), work, 0, r.args)
+	return err
 }
 
 func TestBenchPages(t *testing.T) {
@@ -423,15 +424,15 @@ func BenchmarkHostCall(b *testing.B) {
 		{"text", "string", "'hello'"},
 	} {
 		decls := `"h":{"$type":"interface","f":{"$type":"func","params":{"x":"` + c.ty + `"},"result":"` + c.ty + `"}}`
-		e, err := exportMain(b, decls, strings.Repeat("{{ h.f("+c.arg+") }}", 1000), func(_ uint32, args []laze.Arg, call *laze.Call) (uint64, error) {
+		e, err := exportMain(b, decls, strings.Repeat("{{ h.f("+c.arg+") }}", 1000), func(a *laze.Arena, _ uint32, args []laze.Arg) (uint64, error) {
 			if args[0].Kind == laze.ArgScalar {
 				return args[0].Bits, nil
 			}
-			v, err := call.Out.New(8, 4)
+			v, err := a.New(8, 4)
 			if err != nil {
 				return 0, err
 			}
-			s, err := call.Out.NewString(string(args[0].Bytes))
+			s, err := a.NewString(string(args[0].Bytes))
 			if err != nil {
 				return 0, err
 			}
@@ -442,7 +443,10 @@ func BenchmarkHostCall(b *testing.B) {
 			b.Fatal(err)
 		}
 		args := []laze.Arg{{Kind: laze.ArgSink, Sink: io.Discard}}
-		bench(b, c.name, func(work *laze.Arena) error { return e.Render(b.Context(), work, 0, args) })
+		bench(b, c.name, func(work *laze.Arena) error {
+			_, err := e.Render(b.Context(), work, 0, args)
+			return err
+		})
 	}
 }
 

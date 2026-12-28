@@ -98,8 +98,8 @@ type state struct {
 	enc    lazejson.Encoder
 	out    render
 	calls  [4]laze.Arena
-	call   laze.Call
-	limits laze.Limits // of call
+	limits laze.Limits // of the last call it made
+	spent  laze.Spent  // by the last call it made
 	args   [maxParams + 2]laze.Arg
 	// These are the sinks a call writes to.
 	through through
