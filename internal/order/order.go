@@ -1,5 +1,5 @@
 // Package order orders map keys as spec/schema.md orders a map's entries, and sorts little-endian
-// uint32 words, for the JSON codec and map builders.
+// uint32 words, for the codecs and map builders.
 package order
 
 import (
@@ -84,10 +84,15 @@ func SwapWords(w []byte, a, b uint32) {
 	SetWord(w, b, x)
 }
 
-// Sort sorts the words of w by less, in place, with no allocation and no recursion. It is
-// insertion sort below 16 words, and otherwise heapsort, O(n log n) at worst. Go can't view
-// []byte as []uint32 without unsafe, so it works on bytes.
-func Sort(w []byte, less func(a, b uint32) bool) {
+// Sort sorts the words of w by their keys, and those of equal keys by value, in place, with no
+// allocation and no recursion. Below 16 words it is insertion sort. From there on, words that are in
+// order, or in reverse, take one pass, and others heapsort, O(n log n) at worst. Go can't view []byte as
+// []uint32 without unsafe, so it works on bytes.
+func Sort(w []byte, keyOf func(uint32) Key) {
+	less := func(a, b uint32) bool {
+		c := Compare(keyOf(a), keyOf(b))
+		return c < 0 || c == 0 && a < b
+	}
 	n := uint32(len(w) / 4)
 	if n < 16 {
 		for i := uint32(1); i < n; i++ {
@@ -97,30 +102,53 @@ func Sort(w []byte, less func(a, b uint32) bool) {
 		}
 		return
 	}
+	up, down := uint32(1), uint32(1)
+	for up < n && less(Word(w, up-1), Word(w, up)) {
+		up++
+	}
+	for down < n && less(Word(w, down), Word(w, down-1)) {
+		down++
+	}
+	switch n {
+	case up:
+		return
+	case down:
+		for i := range n / 2 {
+			SwapWords(w, i, n-1-i)
+		}
+		return
+	}
 	for root := n / 2; root > 0; root-- {
-		sift(w, root-1, n, less)
+		sift(w, Word(w, root-1), root-1, n, less)
 	}
 	for end := n - 1; end > 0; end-- {
-		SwapWords(w, 0, end)
-		sift(w, 0, end, less)
+		x := Word(w, end)
+		SetWord(w, end, Word(w, 0))
+		sift(w, x, 0, end, less)
 	}
 }
 
-func sift(w []byte, root, end uint32, less func(a, b uint32) bool) {
-	for {
-		child := 2*root + 1
-		if child >= end {
-			return
-		}
+// sift puts x in the heap below root, whose word is free, of the first end words of w. The greater child
+// of each level moves up, down to a leaf, and x goes up from there. Most belong near the leaves, so that
+// takes about half the comparisons of looking for the place of x on the way down.
+func sift(w []byte, x, root, end uint32, less func(a, b uint32) bool) {
+	at := root
+	for child := 2*at + 1; child < end; child = 2*at + 1 {
 		if child+1 < end && less(Word(w, child), Word(w, child+1)) {
 			child++
 		}
-		if !less(Word(w, root), Word(w, child)) {
-			return
-		}
-		SwapWords(w, root, child)
-		root = child
+		SetWord(w, at, Word(w, child))
+		at = child
 	}
+	for at > root {
+		parent := Word(w, (at-1)/2)
+		if !less(parent, x) {
+			break
+		}
+		SetWord(w, at, parent)
+		at = (at - 1) / 2
+	}
+	SetWord(w, at, x)
 }
 
 // KeepLast compacts the words w, sorted by key, to the last word of each run of equal keys, and

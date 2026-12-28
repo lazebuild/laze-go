@@ -1,6 +1,6 @@
 // Package offsets holds the offsets and sizes of laze:layout's records, and of laze:schema's schema
-// record, for the readers that take them as bytes: laze's validator, copy and links, and the JSON
-// codec. TestOffsets checks each against the generated views.
+// record, for the readers that take them as bytes: laze's validator, copy and links, and the
+// codecs. TestOffsets checks each against the generated views.
 package offsets
 
 // These are the offsets of a layout's fields.

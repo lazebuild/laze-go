@@ -11,8 +11,8 @@
 </div>
 
 Laze keeps the values of a request in an arena, a buffer with a byte limit. A schema gives their types
-and their rules, and generated code reads and writes each field where it is. A value decoded from JSON is
-checked, rendered as HTML and passed to a Wasm guest as the bytes that it is, without a conversion.
+and their rules, and generated code reads and writes each field where it is. A value decoded from JSON or
+CBOR is checked, rendered as HTML and passed to a Wasm guest as the bytes that it is, without a conversion.
 
 laze-go needs no cgo, no Wasm runtime and no other module.
 
@@ -249,14 +249,16 @@ value, err := codec.Unmarshal(item, text, &arena)
 
 - [`laze`](https://pkg.go.dev/laze.build/laze): arenas, views, validation, copies and interfaces
 - [`lazejson`](https://pkg.go.dev/laze.build/laze/lazejson): the JSON codec
+- [`lazecbor`](https://pkg.go.dev/laze.build/laze/lazecbor): the CBOR codec, with a form for any reader and a
+  smaller one for readers that have the schema
 - [`lazeprogram`](https://pkg.go.dev/laze.build/laze/lazeprogram): rules, templates and their limits
 - [`lazeschema`](https://pkg.go.dev/laze.build/laze/lazeschema): the schema and template compilers
 - [`lazehtml`](https://pkg.go.dev/laze.build/laze/lazehtml): text that is safe in a web page
 - [`lazewasm`](https://pkg.go.dev/laze.build/laze/lazewasm) and
   [`lazeguest`](https://pkg.go.dev/laze.build/laze/lazeguest): the two sides of a Wasm call
 - [The guide](templates/go/README.md) to generated code: how each type of a schema is read and written
-- [The specification](https://github.com/lazebuild/laze/tree/main/spec) of schemas, layouts, JSON, rules
-  and templates
+- [The specification](https://github.com/lazebuild/laze/tree/main/spec) of schemas, layouts, JSON, CBOR,
+  rules and templates
 
 ## Development
 
@@ -269,7 +271,7 @@ tools/laze.sh
 go test -count=1 ./...
 (cd examples/bookstore && go test -count=1 ./...)
 go generate ./...
-go test -run '^$' -bench . ./lazeprogram ./lazejson
+go test -run '^$' -bench . ./lazeprogram ./lazejson ./lazecbor
 ```
 
 `lazeschema` and `cmd/laze` run Laze's own compiler, `liblazec.wasm`, which

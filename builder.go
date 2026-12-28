@@ -113,10 +113,7 @@ func (b *Builder) FinishMap(k Key) (List, error) {
 	for i := range b.n {
 		order.SetWord(words, i, b.base+(i+1)*b.size)
 	}
-	order.Sort(words, func(x, y uint32) bool {
-		c := order.Compare(keyOf(x), keyOf(y))
-		return c < 0 || c == 0 && x < y
-	})
+	order.Sort(words, keyOf)
 	n := order.KeepLast(words, keyOf)
 	p, ok := a.Gather(perm, n, b.size, b.align)
 	return b.end(a, p, n, ok)

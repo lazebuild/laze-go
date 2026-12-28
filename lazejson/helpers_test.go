@@ -1,20 +1,37 @@
 package lazejson_test
 
 import (
-	"laze.build/laze"
+	"io"
 	"os"
 	"testing"
 
+	"laze.build/laze"
 	"laze.build/laze/lazejson"
 )
 
-func lookup(t testing.TB, m *laze.Linked, name string) uint32 {
-	t.Helper()
-	ty, ok := m.Lookup(name)
-	if !ok {
-		t.Fatalf("no type %q", name)
-	}
-	return ty.Index
+// codec is the JSON codec of one type, as the tests call it, with working memory of its own.
+type codec struct {
+	t    laze.Type
+	c    *lazejson.Codec
+	work *laze.Arena
+}
+
+func newCodec(t laze.Type) codec { return codec{t, new(lazejson.Codec), new(laze.Arena)} }
+
+func (c codec) Unmarshal(in []byte, a *laze.Arena) (laze.Value, error) {
+	return c.c.Unmarshal(c.t, in, a)
+}
+
+func (c codec) UnmarshalRead(r io.Reader, a *laze.Arena) (laze.Value, error) {
+	return c.c.UnmarshalRead(c.t, r, c.work, a)
+}
+
+func (c codec) MarshalWrite(w io.Writer, v laze.Value) error { return c.c.MarshalWrite(w, c.work, v) }
+
+func (c codec) Marshal(v laze.Value) ([]byte, error) { return c.c.MarshalAppend(nil, c.work, v) }
+
+func (c codec) MarshalAppend(dst []byte, v laze.Value) ([]byte, error) {
+	return c.c.MarshalAppend(dst, c.work, v)
 }
 
 func schemaJSON(t testing.TB) []byte {

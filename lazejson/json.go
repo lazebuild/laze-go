@@ -9,57 +9,8 @@ import (
 
 	"laze.build/laze"
 	"laze.build/laze/internal/arena"
+	"laze.build/laze/internal/codec"
 )
-
-// maxDepth is how many levels deep a value nests (spec layout.md Validation), and so how deeply
-// the arrays and objects of its JSON do.
-const maxDepth = 64
-
-// none is a type or field index that names nothing.
-const none = ^uint32(0)
-
-// code is a failure, or zero for none.
-type code uint8
-
-const (
-	codeSyntax code = iota + 1
-	codeBadUTF8
-	codeTooLarge
-	codeWrongType
-	codeWrongLength
-	codeOutOfRange
-	codeDuplicateKey
-	codeDuplicateFlag
-	codeUnknownKey
-	codeUnknownCase
-	codeMissingField
-	codeBadKey
-	codeUnrepresentable
-	codeBadBase64
-	codeDepthLimit
-	// codeRefused is a reader or a writer that failed, whose own error the caller gets.
-	codeRefused
-)
-
-// codeNames are the codes as laze's JSON mapping names them.
-var codeNames = [...]string{
-	"", "syntax", "bad_utf8", "too_large", "wrong_type", "wrong_length", "out_of_range",
-	"duplicate_key", "duplicate_flag", "unknown_key", "unknown_case", "missing_field", "bad_key",
-	"unrepresentable", "bad_base64", "depth_limit", "refused",
-}
-
-func (c code) String() string { return codeNames[c] }
-
-// fault is a decode failure: a code, zero for none, and the input offset of the value at fault.
-type fault struct {
-	Code   code
-	Offset uint32
-}
-
-func (f fault) Ok() bool { return f.Code == 0 }
-
-// maxBytes is the largest input, since offsets are uint32.
-const maxBytes = math.MaxUint32
 
 // Error is a value the codec rejects. Code is the failure as laze's JSON mapping names it, such as
 // "wrong_type". Offset and Pointer are the byte offset and RFC 6901 pointer of the value at fault,
@@ -89,7 +40,8 @@ type Codec struct {
 //
 // A short text can decode to a much larger value, as {} does to a record of many options. So decode
 // the text of an untrusted sender into an arena with a max, from laze.MakeArena. A value that passes
-// it fails with too_large.
+// it fails with too_large. A max does not bound the time, because a text can repeat a member. The time
+// grows at most with the length of the text times the number of fields of the widest record.
 func (c *Codec) Unmarshal(t laze.Type, in []byte, a *laze.Arena) (laze.Value, error) {
 	off, f := c.d.decode(t, in, a)
 	if !f.Ok() {
@@ -104,11 +56,13 @@ func (c *Codec) Unmarshal(t laze.Type, in []byte, a *laze.Arena) (laze.Value, er
 //
 // It reads through a window in the free space of work, an arena apart from a. The window is 16 KiB at
 // first, and holds only what the decoder reads again: the string or number in progress, and the object
-// a tagged variant is in while it looks for the tag. So the maxes of a and work bound a call, whatever
-// r gives. If work can't hold the window, UnmarshalRead fails with too_large.
+// a tagged variant is in while it looks for the tag. So the maxes of a and work bound the memory of a
+// call, whatever r gives. If work can't hold the window, UnmarshalRead fails with too_large.
 func (c *Codec) UnmarshalRead(t laze.Type, r io.Reader, work, a *laze.Arena) (laze.Value, error) {
-	off, f, err := c.d.decodeFrom(t, r, (*arena.Arena)(work), a)
-	if err != nil {
+	in := c.d.Open(r, (*arena.Arena)(work))
+	defer c.d.Close()
+	off, f := c.d.decode(t, in, a)
+	if err := c.d.Err(); err != nil {
 		return laze.Value{}, err
 	}
 	if !f.Ok() {
@@ -142,7 +96,10 @@ func (c *Codec) MarshalAppend(dst []byte, work *laze.Arena, v laze.Value) ([]byt
 // gathers. On failure, what it wrote is the start of the text, which the caller discards. An error of
 // w is returned as it is, and nothing is written after it.
 func (c *Codec) MarshalWrite(w io.Writer, work *laze.Arena, v laze.Value) error {
-	code, err := c.e.write(v.Type, v.View, w, (*arena.Arena)(work))
+	free := (*arena.Arena)(work)
+	code, err := c.e.Write(w, free, func(out []byte) ([]byte, codec.Code) {
+		return c.e.encode(v.Type, v.View, out, nil, free)
+	})
 	if err != nil || code == 0 {
 		return err
 	}
@@ -173,9 +130,9 @@ type pointerLevel struct {
 }
 
 // pointer returns the RFC 6901 pointer of the value that text, JSON so far, ends at. text is at
-// most maxDepth deep, as it is before any error the codec reports, so the scan needs no checks.
+// most codec.MaxDepth deep, as it is before any error the codec reports, so the scan needs no checks.
 func pointer(text []byte) string {
-	var stack [maxDepth]pointerLevel
+	var stack [codec.MaxDepth]pointerLevel
 	var depth int
 	var pending, key seg
 	wantKey := false
@@ -329,17 +286,7 @@ func segment(text []byte, s seg, out []byte) []byte {
 		}
 		body := make([]byte, end-int(s.n)-1)
 		_, n, _ := unquote(text, s.n, body, math.MaxUint32)
-		out = append(out, '/')
-		for _, c := range body[:n] {
-			switch c {
-			case '~':
-				out = append(out, '~', '0')
-			case '/':
-				out = append(out, '~', '1')
-			default:
-				out = append(out, c)
-			}
-		}
+		return codec.AppendSegment(out, body[:n])
 	}
 	return out
 }
