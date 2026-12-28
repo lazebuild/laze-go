@@ -22,9 +22,6 @@ type encoder struct {
 // encode appends the value at v of type t to out in the form form, and returns out as far as it got and
 // a failure's code. It sorts in work's free space.
 func (e *encoder) encode(t laze.Type, v laze.View, form Form, out []byte, work *arena.Arena) ([]byte, codec.Code) {
-	if form != Map && form != Array {
-		panic("lazecbor: an encoder given no Form")
-	}
 	e.form = form
 	c := e.run(e.Start(t, v, out, nil, work), v.Offset)
 	return e.End(), c

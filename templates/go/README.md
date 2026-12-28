@@ -194,12 +194,13 @@ out, err = c.MarshalAppend(out, &work, b.VALUE())
 _, err = laze.Validate(&work, b.VALUE())
 ```
 
-A `lazecbor.Codec` reads and writes CBOR in the same way. `MarshalAppend` also takes the form of the
-message, `lazecbor.Map` or `lazecbor.Array`, and `Unmarshal` takes both:
+A `lazecbor.Codec` reads and writes CBOR in the same way. It writes the map form, which names each
+field. Set its `Form` for the smaller array form, when the reader has the schema. `Unmarshal` takes
+both:
 
 ```go
-var c lazecbor.Codec
-msg, err := c.MarshalAppend(nil, &work, b.VALUE(), lazecbor.Array)
+c := lazecbor.Codec{Form: lazecbor.Array}
+msg, err := c.MarshalAppend(nil, &work, b.VALUE())
 v, err := c.Unmarshal(bookstore.TypeBook, msg, a)
 ```
 

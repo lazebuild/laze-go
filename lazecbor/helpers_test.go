@@ -31,11 +31,13 @@ func (c codec) UnmarshalRead(r io.Reader, a *laze.Arena) (laze.Value, error) {
 }
 
 func (c codec) MarshalWrite(w io.Writer, v laze.Value, form lazecbor.Form) error {
-	return c.c.MarshalWrite(w, c.work, v, form)
+	c.c.Form = form
+	return c.c.MarshalWrite(w, c.work, v)
 }
 
 func (c codec) MarshalAppend(dst []byte, v laze.Value, form lazecbor.Form) ([]byte, error) {
-	return c.c.MarshalAppend(dst, c.work, v, form)
+	c.c.Form = form
+	return c.c.MarshalAppend(dst, c.work, v)
 }
 
 // codeAt returns err's code and offset, or "" and 0 for nil.

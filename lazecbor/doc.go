@@ -2,10 +2,10 @@
 // encoding specifies. CBOR is a compact binary format with libraries in most languages. A string comes
 // after its length and is copied whole, and a number is binary, so no digits are parsed.
 //
-// A value is written in one of two forms, which the caller of an encoder gives:
+// A Codec writes a value in one of two forms, which its Form field gives:
 //
-//   - Map writes a record as a map from field name to value, and a case by its name. It is for a
-//     reader that may not have the schema, since any CBOR reader can make sense of it.
+//   - Map, the default, writes a record as a map from field name to value, and a case by its name. It is
+//     for a reader that may not have the schema, since any CBOR reader can make sense of it.
 //   - Array writes a record as an array of its field values, and a case by its index. It is for a
 //     reader that has the writer's schema. It has no names in it, so it is the smaller of the two, and
 //     the faster to write and to read.

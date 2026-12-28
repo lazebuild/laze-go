@@ -8,8 +8,8 @@ import (
 	"laze.build/laze/lazecbor"
 )
 
-// The map form has the names of fields, for a reader that may not have the schema.
-func ExampleForm_map() {
+// The map form, which is the default, has the names of fields, for a reader that may not have the schema.
+func ExampleCodec() {
 	var in, work laze.Arena // one of each for each goroutine, reused
 	var codec lazecbor.Codec
 	v, err := codec.Unmarshal(hello.TypeUser, []byte("\xa1\x64name\x63Ada"), &in)
@@ -19,7 +19,7 @@ func ExampleForm_map() {
 	user := hello.User{VIEW: v.View}
 	fmt.Println(user.Name())
 
-	msg, err := codec.MarshalAppend(nil, &work, user.VALUE(), lazecbor.Map)
+	msg, err := codec.MarshalAppend(nil, &work, user.VALUE())
 	if err != nil {
 		panic(err)
 	}
@@ -30,9 +30,9 @@ func ExampleForm_map() {
 }
 
 // The array form has the fields in order, for a reader that has the writer's schema.
-func ExampleForm_array() {
+func ExampleCodec_array() {
 	var in, work laze.Arena // one of each for each goroutine, reused
-	var codec lazecbor.Codec
+	codec := lazecbor.Codec{Form: lazecbor.Array}
 	v, err := codec.Unmarshal(hello.TypeUser, []byte("\x81\x63Ada"), &in)
 	if err != nil {
 		panic(err)
@@ -40,7 +40,7 @@ func ExampleForm_array() {
 	user := hello.User{VIEW: v.View}
 	fmt.Println(user.Name())
 
-	msg, err := codec.MarshalAppend(nil, &work, user.VALUE(), lazecbor.Array)
+	msg, err := codec.MarshalAppend(nil, &work, user.VALUE())
 	if err != nil {
 		panic(err)
 	}

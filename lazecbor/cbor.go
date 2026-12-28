@@ -9,14 +9,13 @@ import (
 	"laze.build/laze/internal/codec"
 )
 
-// Form is how an encoder writes records, variants, enums and flags. The zero Form is none, and an
-// encoder panics if it is given one.
+// Form is how a message holds records, variants, enums and flags. The zero Form is Map.
 type Form uint8
 
 const (
 	// Map writes the names of fields, cases and flags, with the shape that a type's JSON has. A
 	// reader needs no schema for it.
-	Map Form = iota + 1
+	Map Form = iota
 	// Array writes fields in order, and cases and flags as numbers. A reader needs the schema for it.
 	Array
 )
@@ -35,10 +34,14 @@ func (e *Error) Error() string {
 	return e.Code + " at " + strconv.Quote(e.Pointer) + " (offset " + strconv.FormatInt(e.Offset, 10) + ")"
 }
 
-// Codec is the CBOR codec's working memory: its decoder's and encoder's frames, and the schemas a
-// call reaches. Its zero value is ready to use. It is for one goroutine and one call at a time, so
-// a server keeps one per goroutine, with a work arena.
+// Codec is the CBOR codec: the options of its encoder, and its working memory, which is its decoder's and
+// encoder's frames and the schemas a call reaches. Its zero value is ready to use, and encodes in the map
+// form. It is for one goroutine and one call at a time, so a server keeps one per goroutine, with a work
+// arena.
 type Codec struct {
+	// Form is the form that MarshalAppend and MarshalWrite write. Unmarshal takes both.
+	Form Form
+
 	d decoder
 	e encoder
 }
@@ -79,7 +82,7 @@ func (c *Codec) UnmarshalRead(t laze.Type, r io.Reader, work, a *laze.Arena) (la
 	return laze.Value{Type: t, View: laze.View{Arena: a, Offset: off}}, nil
 }
 
-// MarshalAppend appends v, a valid value, to dst in the form form. A value has one encoding in each
+// MarshalAppend appends v, a valid value, to dst in the form c.Form. A value has one encoding in each
 // form. On failure dst is returned as it was.
 //
 // A value that no message decodes to, such as one of a trusted type, fails with unrepresentable.
@@ -88,12 +91,12 @@ func (c *Codec) UnmarshalRead(t laze.Type, r io.Reader, work, a *laze.Arena) (la
 // in the free space of work, 4 bytes for each entry, and work is left with the values and top it had.
 // If work can't hold them, MarshalAppend fails with too_large. With a dst and a work arena that have
 // held the value, it allocates nothing.
-func (c *Codec) MarshalAppend(dst []byte, work *laze.Arena, v laze.Value, form Form) ([]byte, error) {
+func (c *Codec) MarshalAppend(dst []byte, work *laze.Arena, v laze.Value) ([]byte, error) {
 	free := (*arena.Arena)(work)
 	free.Borrow()
 	defer free.Return()
 	start := len(dst)
-	out, code := c.e.encode(v.Type, v.View, form, dst, free)
+	out, code := c.e.encode(v.Type, v.View, c.Form, dst, free)
 	if code != 0 {
 		return out[:start], &Error{code.String(), int64(len(out) - start), pointer(out[start:])}
 	}
@@ -103,15 +106,15 @@ func (c *Codec) MarshalAppend(dst []byte, work *laze.Arena, v laze.Value, form F
 // MarshalWrite writes v to w as MarshalAppend gives it, in pieces of about 4 KiB, which the Codec
 // gathers, and long strings by themselves. On failure, what it wrote is the start of the message, which
 // the caller discards. An error of w is returned as it is, and nothing is written after it.
-func (c *Codec) MarshalWrite(w io.Writer, work *laze.Arena, v laze.Value, form Form) error {
+func (c *Codec) MarshalWrite(w io.Writer, work *laze.Arena, v laze.Value) error {
 	free := (*arena.Arena)(work)
 	code, err := c.e.Write(w, free, func(out []byte) ([]byte, codec.Code) {
-		return c.e.encode(v.Type, v.View, form, out, free)
+		return c.e.encode(v.Type, v.View, c.Form, out, free)
 	})
 	if err != nil || code == 0 {
 		return err
 	}
 	// The error's pointer is found in the message, which only a failure encodes again.
-	_, err = c.MarshalAppend(nil, work, v, form)
+	_, err = c.MarshalAppend(nil, work, v)
 	return err
 }
