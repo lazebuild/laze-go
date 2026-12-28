@@ -61,6 +61,12 @@ func (x FuncInfo) Hash() Uint8List32 { return Uint8List32{VIEW: x.VIEW.At(9)} }
 // Uint8List32 is a view of a list of uint8.
 type Uint8List32 struct{ VIEW laze.View }
 
+// NewUint8List32 allocates a zero Uint8List32.
+func NewUint8List32(a *laze.Arena) (Uint8List32, error) {
+	v, err := a.New(32, 1)
+	return Uint8List32{VIEW: v}, err
+}
+
 // VALUE returns x as a value of its type.
 func (x Uint8List32) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, View: x.VIEW}
@@ -130,20 +136,17 @@ func (b *FuncInfoListBuilder) Discard() { b.b.Discard() }
 // What every guest exports, for its host to check at instantiate (`abi.md` Link check).
 var InterfaceInfo = laze.Interface{Linked: &Compiled, Index: 0}
 
-// Info is host code of InterfaceInfo. ImplementInfo makes a laze.Implementation of it.
-// Goroutines share it, so its methods must be safe for concurrent use.
+// Info is InterfaceInfo as Go code. Host code implements it, and NewInfo returns one that calls any
+// laze.Implementation. Goroutines may share one, each with a laze.Work of its own.
 type Info interface {
 	// Funcs is the value "funcs".
 	//
 	// Each func of the guest's world but this one: those of the interfaces it exports, then those of the interfaces it imports.
-	//
-	// It allocates its result in a and returns it.
-	Funcs(ctx context.Context, a *laze.Arena) (FuncInfoList, error)
+	Funcs(ctx context.Context, work *laze.Work, out FuncInfoListBox) error
 }
 
-// ImplementInfo returns a laze.Implementation of InterfaceInfo that calls host.
-// It checks the arguments of each call with laze.Interface.CheckArgs, and adds a result in memory to
-// the call's arena.
+// ImplementInfo returns a laze.Implementation of InterfaceInfo that calls host, after
+// laze.Interface.CheckArgs.
 func ImplementInfo(host Info) laze.Implementation { return implementInfo{host} }
 
 type implementInfo struct{ host Info }
@@ -152,59 +155,53 @@ func (x implementInfo) Interface() laze.Interface { return InterfaceInfo }
 
 func (x implementInfo) Height() uint32 { return 0 }
 
-func (x implementInfo) Call(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg, _ laze.CallOptions) (uint64, error) {
+func (x implementInfo) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
 	if member >= 1 {
-		return 0, &laze.CallError{Code: "call_failed", Message: "no such member"}
+		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
-	if err := InterfaceInfo.CheckArgs(member, args, a); err != nil {
-		return 0, err
+	if err := InterfaceInfo.CheckArgs(member, args, work); err != nil {
+		return err
 	}
 	switch member {
 	case 0:
-		v, err := a.New(8, 4)
-		if err != nil {
-			return 0, &laze.CallError{Code: "too_large"}
-		}
-		r, err := x.host.Funcs(ctx, a)
-		if err != nil {
-			return 0, err
-		}
-		v.PutList(0, r.L)
-		return uint64(v.Offset), nil
+		return x.host.Funcs(ctx, work, FuncInfoListBox{VIEW: out})
 	}
-	return 0, nil
+	return nil
 }
 
-// InfoClient is a typed client of InterfaceInfo, over any laze.Implementation of it.
-// Goroutines may share one, each with an arena of its own. A method adds a result in memory to the
-// arena, and uses its free space while it runs. Results stay until the caller resets the arena, which
-// also drops the arguments that are in it.
-type InfoClient struct {
-	impl    laze.Implementation
-	members [1]uint32
-}
-
-// NewInfoClient returns a client of impl.
-// It finds impl's members by name, and compares their func hashes with those of the interface, with
-// laze.Bind.
-func NewInfoClient(impl laze.Implementation) (*InfoClient, error) {
+// NewInfo returns InterfaceInfo as Go code that calls impl. It finds impl's members by name, and compares
+// their func hashes with those of the interface, with laze.Bind.
+func NewInfo(impl laze.Implementation) (Info, error) {
 	need := laze.Need{Interface: InterfaceInfo, Members: []uint32{0}}
 	bound, err := laze.Bind([]laze.Need{need}, []laze.Implementation{impl})
 	if err != nil {
 		return nil, err
 	}
-	c := &InfoClient{impl: impl}
+	c := &callInfo{impl: impl}
 	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 
-// Funcs reads the value "funcs".
-//
-// Each func of the guest's world but this one: those of the interfaces it exports, then those of the interfaces it imports.
-func (c *InfoClient) Funcs(ctx context.Context, a *laze.Arena) (FuncInfoList, error) {
-	r, err := laze.Call(ctx, c.impl, a, c.members[0], nil, laze.CallOptions{})
-	if err != nil {
-		return FuncInfoList{}, err
-	}
-	return FuncInfoList{L: laze.View{Arena: a, Offset: uint32(r)}.List(0)}, nil
+type callInfo struct {
+	impl    laze.Implementation
+	members [1]uint32
 }
+
+func (c *callInfo) Funcs(ctx context.Context, work *laze.Work, out FuncInfoListBox) error {
+	return laze.Call(ctx, c.impl, work, c.members[0], nil, out.VIEW)
+}
+
+// FuncInfoListBox is a box of FuncInfoList, which a func writes its result to.
+type FuncInfoListBox struct{ VIEW laze.View }
+
+// NewFuncInfoListBox allocates a zero FuncInfoList for a box to point to.
+func NewFuncInfoListBox(a *laze.Arena) (FuncInfoListBox, error) {
+	v, err := a.New(8, 4)
+	return FuncInfoListBox{VIEW: v}, err
+}
+
+// Get returns the boxed value.
+func (x FuncInfoListBox) Get() FuncInfoList { return FuncInfoList{L: x.VIEW.List(0)} }
+
+// Set writes v as the boxed value.
+func (x FuncInfoListBox) Set(v FuncInfoList) { x.VIEW.PutList(0, v.L) }

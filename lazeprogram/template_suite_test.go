@@ -226,6 +226,7 @@ func run(t *testing.T, s *compiled, c *templateCase) rendered {
 	if err != nil {
 		return failed(err)
 	}
+	var work laze.Work
 	if c.Limits != nil {
 		var n uint64
 		_, hasSteps := c.Limits["steps"]
@@ -249,25 +250,24 @@ func run(t *testing.T, s *compiled, c *templateCase) rendered {
 				l.Depth = uint32(v)
 			}
 		}
-		export.Limits = &l
+		work.Limits = &l
 	}
 	var got rendered
 	var out bytes.Buffer
-	var work laze.Arena
 	args = append(args, sinks(i, member, len(args), &out, func(v laze.View) error {
 		got.Filtered = append(got.Filtered, lazehtml.Report{VIEW: v}.String())
 		return nil
 	})...)
-	spent, err := export.Render(ctx, &work, member, args)
+	err = export.Call(ctx, &work, member, args, laze.View{})
 	switch {
 	case errors.Is(err, laze.ErrTooLarge):
-		t.Fatal("the work arena is unbounded")
+		t.Fatal("the Work is unbounded")
 	case err != nil:
-		got = rendered{Error: err.Error()}
+		got = rendered{Error: errors.Unwrap(err).Error()}
 	default:
 		got.Output = out.String()
 	}
-	got.Spent = &spent
+	got.Spent = &work.Spent
 	return got
 }
 
@@ -293,7 +293,7 @@ func size(t *testing.T, a laze.Arg, pt laze.Type) uint64 {
 			at = a.List.View()
 		}
 		at.Offset = laze.Reserved
-		var work laze.Arena
+		var work laze.Work
 		n, err := laze.Validate(&work, laze.Value{Type: pt, View: at})
 		if err != nil {
 			t.Fatal(err)
@@ -345,7 +345,7 @@ func decodeArgs(i laze.Interface, member uint32, args []json.RawMessage) ([]laze
 			if err != nil {
 				return nil, err
 			}
-			a.Bits = bitsAt(x)
+			a.Bits = t.Bits(x.View)
 		default:
 			x, err := decode(new(laze.Arena))
 			if err != nil {
@@ -363,15 +363,6 @@ func decodeArgs(i laze.Interface, member uint32, args []json.RawMessage) ([]laze
 		out[j] = a
 	}
 	return out, nil
-}
-
-// bitsAt returns the bits of the scalar x.
-func bitsAt(x laze.Value) uint64 {
-	var bits uint64
-	for q := range nodeOf(x.Type).Size() {
-		bits |= uint64(x.View.U8(q)) << (8 * q)
-	}
-	return bits
 }
 
 // construct returns the text of trusted type t that the constructor v makes: {"known": s} of any,
@@ -413,37 +404,24 @@ func (h *host) Interface() laze.Interface { return h.iface }
 
 func (h *host) Height() uint32 { return 0 }
 
-func (h *host) Call(_ context.Context, a *laze.Arena, member uint32, _ []laze.Arg, _ laze.CallOptions) (uint64, error) {
+func (h *host) Call(_ context.Context, _ *laze.Work, member uint32, _ []laze.Arg, out laze.View) error {
 	key := h.iface.Name() + "." + h.iface.MemberName(member)
 	v, ok := h.answers[key]
 	if !ok {
-		return 0, &laze.CallError{Code: "call_failed", Message: "no answer for " + key}
+		return &laze.CallError{Code: "call_failed", Message: "no answer for " + key}
 	}
 	t, ok := h.iface.MemberType(member)
 	if !ok {
 		panic("no case answers for a func that renders")
 	}
 	if nodeOf(t).Kind() == layout.NodeKindTrusted {
-		text := construct(t, v)
-		h, err := a.New(8, 4)
-		if err != nil {
-			return 0, err
-		}
-		s, err := a.NewString(text)
-		if err != nil {
-			return 0, err
-		}
-		h.PutStr(0, s)
-		return uint64(h.Offset), nil
+		return putText(out, construct(t, v))
 	}
-	x, err := new(lazejson.Codec).Unmarshal(t, v, a)
+	x, err := new(lazejson.Codec).Unmarshal(t, v, new(laze.Arena))
 	if err != nil {
 		var je *lazejson.Error
 		errors.As(err, &je)
-		return 0, &laze.CallError{Code: "call_failed", Message: je.Code + " at " + strconv.Quote(je.Pointer)}
+		return &laze.CallError{Code: "call_failed", Message: je.Code + " at " + strconv.Quote(je.Pointer)}
 	}
-	if t.ArgKind() != laze.ArgScalar {
-		return uint64(x.View.Offset), nil
-	}
-	return bitsAt(x), nil
+	return laze.CopyAt(out, x)
 }

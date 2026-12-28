@@ -7,7 +7,6 @@ import (
 	"unicode/utf8"
 
 	"laze.build/laze"
-	"laze.build/laze/internal/arena"
 	"laze.build/laze/internal/layout"
 	meta "laze.build/laze/internal/schema"
 )
@@ -50,7 +49,7 @@ func NewRules(t laze.Type) (*Rules, error) {
 // Violation is a rule a value broke, as a check yields it.
 //
 // Rule and Message are views of the program of the rules' schema, so they stay valid for as long
-// as the Rules. The path is read from the check in progress in the work arena, so Path and
+// as the Rules. The path is read from the check in progress in its Work, so Path and
 // AppendPath are valid only until the loop that yielded the Violation advances.
 type Violation struct {
 	Rule, Message laze.String // the rule's id, and its message, else its id
@@ -88,22 +87,7 @@ func (e *CheckError) Error() string { return string(e.Limit) + " at " + strconv.
 // Unwrap returns e.Limit.
 func (e *CheckError) Unwrap() error { return e.Limit }
 
-// CheckOptions are the options of a check. The zero value is what Rules.Check uses.
-type CheckOptions struct {
-	// Limits, if not nil, are the check's limits: Steps for the whole of it, and Bytes for each rule.
-	// Else they are laze.UntrustedLimits of the bytes of the value's regions.
-	Limits *laze.Limits
-	// Spent, if not nil, is set when the check ends: its steps, and the most bytes one rule built.
-	Spent *laze.Spent
-}
-
-// Check is CheckOptions{}.Check(r, work, v).
-func (r *Rules) Check(work *laze.Arena, v laze.Value) iter.Seq2[Violation, error] {
-	return CheckOptions{}.Check(r, work, v)
-}
-
-// Check returns an iterator over the violations of v, a value of the rules' type, checked in the
-// work arena work:
+// Check returns an iterator over the violations of v, a value of the rules' type:
 //
 //	for v, err := range rules.Check(&work, value) {
 //		if err != nil {
@@ -116,16 +100,15 @@ func (r *Rules) Check(work *laze.Arena, v laze.Value) iter.Seq2[Violation, error
 // rule ran. Then, as the loop advances, it runs the rules of v's type and of the values inside it
 // and yields each violation, in pre-order depth first (laze spec/rules.md Checking). Breaking out of
 // the loop stops the check, and the rules left do not run. A *CheckError means the check went past
-// o.Limits, which are at least 2^20 steps and bytes if nil. laze.ErrTooLarge means work can't
-// hold what the check needs, which says nothing about v. An error is always the last item, after
-// the violations found before it. Each violation costs a step per byte of its path, whether or not
-// the loop reads it.
+// work.Limits, whose Steps are for the whole of it, and whose Bytes are for each rule.
+// laze.ErrTooLarge means work can't hold what the check needs, which says nothing about v. An error is
+// always the last item, after the violations found before it. Each violation costs a step per byte of
+// its path, whether or not the loop reads it.
 //
-// The check uses only the free space of work, and leaves its values and top as they were. It
-// allocates only to grow work, so a check in an arena that has checked a value as large allocates
-// nothing but the path of a *CheckError. Keep a work arena apart from the arenas that hold values,
-// one for each goroutine. It panics if v is not of the rules' type.
-func (o CheckOptions) Check(r *Rules, work *laze.Arena, v laze.Value) iter.Seq2[Violation, error] {
+// The loop can't use work, which the check uses until the loop ends. A check in a work that has checked
+// a value as large allocates nothing but the path of a *CheckError. It panics if v is not of the rules'
+// type.
+func (r *Rules) Check(work *laze.Work, v laze.Value) iter.Seq2[Violation, error] {
 	return func(yield func(Violation, error) bool) {
 		if v.Type.Linked.Hash != r.b.linked[0].Hash || r.b.base[0]+v.Type.Index != r.id {
 			panic("lazeprogram: a value of another type than the rules'")
@@ -135,16 +118,15 @@ func (o CheckOptions) Check(r *Rules, work *laze.Arena, v laze.Value) iter.Seq2[
 			yield(Violation{}, err)
 			return
 		}
-		st := begin(work)
-		defer st.end(work)
+		st, w := begin(work)
+		defer st.end(work, w)
 		m := &st.m
 		m.r = run{b: r.b}
 		m.r.arenas[0], m.r.mems[0] = v.View.Arena, v.View.Arena.Bytes()
 		limits := laze.UntrustedLimits(n)
-		if o.Limits != nil {
-			limits = *o.Limits
+		if work.Limits != nil {
+			limits = *work.Limits
 		}
-		w := (*arena.Arena)(work)
 		if m.relay(w, &r.plan) {
 			m.limit(limits)
 			m.stop = stopNone
@@ -153,9 +135,6 @@ func (o CheckOptions) Check(r *Rules, work *laze.Arena, v laze.Value) iter.Seq2[
 			m.laid = &r.plan
 		}
 		ok := m.stop == stopNone && r.run(m, v.View.Offset, yield)
-		if o.Spent != nil {
-			*o.Spent = m.spent()
-		}
 		switch {
 		case ok:
 		case m.stop == stopArena:

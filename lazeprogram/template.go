@@ -38,7 +38,7 @@ func LoadSet(file []byte, packages ...*laze.Linked) (*Set, error) {
 		return nil, errors.New("the file is not a program's .laze file of this laze: bad_header at offset 0")
 	}
 	p := program.Program{VIEW: laze.View{Arena: (*laze.Arena)(arena.Static(file, len(file))), Offset: laze.Reserved}}
-	var work laze.Arena
+	var work laze.Work
 	if _, err := laze.Validate(&work, p.VALUE()); err != nil {
 		return nil, fmt.Errorf("the set's program is not valid for version %d, %v: compile the set again, with a laze compile or library that writes version %d", Version, err, Version)
 	}
@@ -133,7 +133,7 @@ func (s *Set) Imports() []laze.Interface {
 
 // Instance is a Set linked to an implementation of each interface it imports (laze
 // spec/interface.md Instantiate). It reads each value it uses once, when it is made, and holds no
-// other state, so goroutines may render it at once, each in a work arena of its own.
+// other state, so goroutines may render it at once, each with a laze.Work of its own.
 type Instance struct {
 	set     *Set
 	callees []callee
@@ -191,7 +191,8 @@ func Instantiate(ctx context.Context, s *Set, impls ...laze.Implementation) (*In
 		in.callees = append(in.callees, c)
 	}
 	// Each value as it is in the arena, then its slot.
-	var out, work laze.Arena
+	var out laze.Arena
+	var work laze.Work
 	offs := make([]uint32, 0, len(values))
 	for j, v := range p.Values().All() {
 		k := v.Import()
@@ -199,7 +200,11 @@ func Instantiate(ctx context.Context, s *Set, impls ...laze.Implementation) (*In
 		name := i.Name() + "." + i.MemberName(v.Member())
 		t, _ := i.MemberType(v.Member())
 		out.Reset()
-		bits, err := laze.Call(ctx, bound[k].Implementation, &out, bound[k].Members[values[j]], nil, laze.CallOptions{})
+		x := laze.Value{Type: t}
+		var err error
+		if x.View, err = t.New(&out); err == nil {
+			err = bound[k].Implementation.Call(ctx, &work, bound[k].Members[values[j]], nil, x.View)
+		}
 		fail := func(code, message string) error {
 			return fmt.Errorf("the value %s: %w", name, &laze.CallError{Code: code, Message: message})
 		}
@@ -212,15 +217,6 @@ func Instantiate(ctx context.Context, s *Set, impls ...laze.Implementation) (*In
 				return nil, fail("call_failed", err.Error())
 			}
 			return nil, fmt.Errorf("the value %s: %w", name, err)
-		}
-		x := laze.Value{Type: t, View: laze.View{Arena: &out, Offset: uint32(bits)}}
-		if t.ArgKind() == laze.ArgScalar {
-			if t.CheckScalar(bits) != nil {
-				return nil, fail("call_failed", "it is not a value of its type")
-			}
-			if x.View, err = storeScalar(&b.nodes[b.data[b.id(t)]], bits, &out); err != nil {
-				return nil, fail("too_large", "")
-			}
 		}
 		if _, err := laze.Validate(&work, x); err != nil {
 			if errors.Is(err, laze.ErrTooLarge) {
@@ -270,15 +266,9 @@ func (in *Instance) Export(name string) (*Export, bool) {
 	return nil, false
 }
 
-// Export is an interface that an Instance exports. It is an implementation of the interface, so a
-// generated client renders its funcs, and another set links to it. Render renders a func by its index.
+// Export is an interface that an Instance exports. It is an implementation of the interface, so
+// generated code renders its funcs, and another set links to it.
 type Export struct {
-	// Limits, if not nil, are the limits of each render. A call that has limits of its own, as one from
-	// another set does, gets the lower of each. Without either, they are laze.UntrustedLimits of the size
-	// of the render's arguments (laze spec/template.md Values): 8 for each, the region bytes of one in
-	// memory, and the bytes of a string or a list of u8. Set them before goroutines share the Export.
-	Limits *laze.Limits
-
 	in    *Instance
 	iface laze.Interface
 	funcs []uint32 // the index in the program's exports of each member, or noNode
@@ -290,44 +280,9 @@ func (e *Export) Interface() laze.Interface { return e.iface }
 // Height returns how many instances its calls pass through: 1, and its instance's imports'.
 func (e *Export) Height() uint32 { return e.in.height }
 
-// Call renders the func member to the sinks its args end with, as Render does, with the call's arena as
-// its work arena. A failure is a *laze.CallError, whose Err is the *RenderError of a render that failed.
-func (e *Export) Call(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg, o laze.CallOptions) (uint64, error) {
-	st := begin(a)
-	defer st.end(a)
-	limits := e.Limits
-	if l := o.Limits; limits == nil {
-		limits = l
-	} else if l != nil {
-		limits = &laze.Limits{
-			Steps:  min(limits.Steps, l.Steps),
-			Bytes:  min(limits.Bytes, l.Bytes),
-			Output: min(limits.Output, l.Output),
-			Depth:  min(limits.Depth, l.Depth),
-		}
-	}
-	err := e.run(ctx, st, a, member, args, limits)
-	if o.Spent != nil {
-		*o.Spent = st.m.spent()
-	}
-	if err == nil {
-		return 0, nil
-	}
-	var re *RenderError
-	switch {
-	case st.m.stop == stopRefused:
-		return 0, &laze.CallError{Code: "refused", Err: err}
-	case errors.Is(err, laze.ErrTooLarge):
-		return 0, &laze.CallError{Code: "too_large"}
-	case errors.As(err, &re) && re.Limit != "":
-		return 0, &laze.CallError{Code: string(re.Limit), Err: err}
-	}
-	return 0, &laze.CallError{Code: "call_failed", Message: err.Error(), Err: err}
-}
-
-// Render renders the func member of e's interface with args, one for each of its params, in the work
-// arena work. The args end with the func's sinks: a laze.ArgSink of its output, and for a set that
-// writes HTML a laze.ArgValues of its reports, each a value of lazehtml.TypeReport:
+// Call renders the func member with args, one for each of its params. They end with the func's sinks: a
+// laze.ArgSink of its output, and for a set that writes HTML a laze.ArgValues of its reports, each a
+// value of lazehtml.TypeReport:
 //
 //	args := []laze.Arg{
 //		{Kind: laze.ArgValue, Value: order.VIEW},
@@ -337,34 +292,40 @@ func (e *Export) Call(ctx context.Context, a *laze.Arena, member uint32, args []
 //			return nil
 //		})},
 //	}
-//	spent, err := export.Render(ctx, &work, member, args)
+//	err := export.Call(ctx, &work, member, args, laze.View{})
 //
-// It returns the steps the render took and the bytes of the values it built, also if it fails.
+// The output arrives in writes of at most Chunk bytes. A render that fails has written part of it,
+// which the caller discards. An error is a *laze.CallError. In it, errors.As finds the *RenderError of
+// a limit, a value with no text, a failed call or arguments the export does not take, and errors.Is
+// finds the error of a sink that failed, and laze.ErrTooLarge if work can't hold what the render needs.
 //
-// The output arrives in writes of at most Chunk bytes. Render validates each argument in memory first.
-// A render that fails has written part of its output, which the caller discards. A *RenderError is a
-// limit, a value with no text, a failed call or arguments the export does not take. laze.ErrTooLarge
-// means work can't hold what the render needs. A sink that fails ends the render, which returns the
-// sink's error. Host calls run in ctx.
-//
-// The render uses only the free space of work, and leaves its values and top as they were. The calls of
-// an instance that imports an interface use four arenas that work keeps, made by the first render and
-// reused by the next. A set that is called keeps four more in one of them. What a render and all its
-// calls hold at once is at most the max of work together, and a render that needs more fails with
-// laze.ErrTooLarge. The buffers can be larger than what they hold, but stay within a few times the max
-// however high the instance. A render in an arena that has rendered as much allocates nothing but an
-// error, unless its buffers are so much larger than what they hold that it gives some back. It panics
-// if Limits gives a depth of more than MaxDepth.
-func (e *Export) Render(ctx context.Context, work *laze.Arena, member uint32, args []laze.Arg) (laze.Spent, error) {
-	st := begin(work)
-	defer st.end(work)
-	err := e.run(ctx, st, work, member, args, e.Limits)
-	return st.m.spent(), err
+// The calls that a render makes run in ctx, and in a laze.Work of the render's, with the limits and
+// the memory that the render has left. What they spend there counts as the render's. A render in a work
+// that has rendered as much allocates nothing but an error, unless its buffers are so much larger than
+// what they hold that it gives some back. It panics if work.Limits gives a depth of more than MaxDepth.
+func (e *Export) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, _ laze.View) error {
+	st, w := begin(work)
+	defer st.end(work, w)
+	err := e.run(ctx, st, w, member, args, work.Limits)
+	if err == nil {
+		return nil
+	}
+	code, message := "call_failed", err.Error()
+	var re *RenderError
+	switch {
+	case st.m.stop == stopRefused:
+		code, message = "refused", ""
+	case errors.Is(err, laze.ErrTooLarge):
+		code, message = "too_large", ""
+	case errors.As(err, &re) && re.Limit != "":
+		code, message = string(re.Limit), ""
+	}
+	return &laze.CallError{Code: code, Message: message, Err: err}
 }
 
 // run renders, in the order of laze spec/template.md Cost: the arguments, which it validates and whose
 // size fixes the limits if l is nil, then the program.
-func (e *Export) run(ctx context.Context, st *state, work *laze.Arena, member uint32, args []laze.Arg, l *laze.Limits) error {
+func (e *Export) run(ctx context.Context, st *state, work *arena.Work, member uint32, args []laze.Arg, l *laze.Limits) error {
 	in := e.in
 	s := in.set
 	p := s.p
@@ -404,7 +365,7 @@ func (e *Export) run(ctx context.Context, st *state, work *laze.Arena, member ui
 	m.r = run{b: s.b, p: &s.bound, values: in.slots, enc: &st.enc, out: &st.out}
 	m.r.arenas[0], m.r.mems[0] = &in.values, in.values.Bytes()
 	plan := runPlan(s.bound.sizes, len(args), [regions]int{}, [regions]int{regOut: 2 * Chunk})
-	if !m.ready((*arena.Arena)(work), &plan, laze.Limits{}) {
+	if !m.ready(work, &plan, laze.Limits{}) {
 		return laze.ErrTooLarge
 	}
 	most := uint64(laze.MaxLimitBytes)
@@ -567,19 +528,6 @@ func scalarSlot(b *bundles, t uint32, bits uint64) (slot, bool) {
 	var buf [8]byte
 	binary.LittleEndian.PutUint64(buf[:], bits)
 	return decode(buf[:], 0, n.load, n.loadTy, 0), true
-}
-
-// storeScalar adds the scalar of node n whose bits are bits to out, as a result in memory. It fails
-// with laze.ErrTooLarge.
-func storeScalar(n *node, bits uint64, out *laze.Arena) (laze.View, error) {
-	v, err := out.New(n.size, n.align)
-	if err != nil {
-		return v, err
-	}
-	for i := range n.size {
-		v.PutU8(i, uint8(bits>>(8*i)))
-	}
-	return v, nil
 }
 
 // stopped returns the error of a stop of a render, at the instruction that stopped it or its call

@@ -184,7 +184,7 @@ program builds at run time can use it.
 
 Each declared name `book` has `TypeBook`, a `laze.Type`. The JSON codec reads the type's layout
 as it is, so it needs nothing built; a `lazejson.Codec` holds only its working memory, kept per
-goroutine like a work arena for `lazeprogram`:
+goroutine like a `laze.Work`:
 
 ```go
 var c lazejson.Codec
@@ -208,7 +208,7 @@ box, `ApiBoxedOption`, has `Get() (api.Boxed, bool)`, `Set(v api.Boxed)` and `Cl
 
 An import's alias names its package. An alias that is a Go keyword or predeclared name, `init`, or a
 name the file uses (`laze`, `context`, `iter`, `math`, `strconv`, `file`, and the generated methods'
-parameters and locals), gets `_` after it: `map_`, `string_`.
+parameters and locals, as `in` and `out`), gets `_` after it: `map_`, `string_`.
 
 A schema name is camelCase, so its Go name capitalizes the first letter: `givenName` is
 `GivenName`, read by `GivenName()` and written by `SetGivenName(v)`. A read whose name starts with
@@ -233,56 +233,65 @@ For each interface `catalog` of the package:
 
 | Go | Is |
 | --- | --- |
+| `Catalog` | a Go interface with a method for each member |
+| `ImplementCatalog(host Catalog) laze.Implementation` | host code, as an implementation that anything can call |
+| `NewCatalog(impl laze.Implementation) (Catalog, error)` | an implementation, as Go code that you can call |
 | `InterfaceCatalog` | the `laze.Interface` |
-| `Catalog` | a Go interface for host code, with a method for each member |
-| `ImplementCatalog(host Catalog) laze.Implementation` | an implementation that calls `host` |
-| `CatalogClient`, `NewCatalogClient(impl)` | a typed client over any `laze.Implementation` of the interface |
 
-Each method takes a `context.Context` first, then the call's arena, `a`. A host method without a
-result in memory takes no arena. A param is its scalar's Go type, `[]byte` for a `string` or a `list`
-of `u8`, its own type for a trusted type, as `lazehtml.Html`, and its view or handle for any other
-type. A call fails if a string is not UTF-8. A `sink` of `u8` is an `io.Writer`, any other `sink` a
-`laze.Values`, which takes each value as a view, and a `source` an `io.Reader`. A host method returns
-a scalar result with its error. A struct result is written through its last param, `out`, a view in
-`a`, and what it points to is allocated in `a`. The method returns only an error. A string, list, map
-or box result is allocated in `a` and returned. A method that resets `a` panics. A value member is a
-method without params. A param named as a param or local of the code, or as a Go keyword, gets `_`
-after it.
+Every method has one shape. It reads `in`, writes `out`, and works in `work`:
 
 ```go
 type Catalog interface {
-	Find(ctx context.Context, a *laze.Arena, title []byte, out Book) error
-	Count(ctx context.Context, format Format, shelf Shelf, inStock bool) (uint32, error)
-	Name(ctx context.Context, a *laze.Arena) (laze.String, error)
+	Find(ctx context.Context, work *laze.Work, in []byte, out Book) error
+	Count(ctx context.Context, work *laze.Work, in CatalogCountInput, out Uint32Box) error
+	Restock(ctx context.Context, work *laze.Work) error
 	...
+}
+
+// CatalogCountInput is what Catalog.Count reads.
+type CatalogCountInput struct {
+	Format  Format
+	Shelf   Shelf
+	InStock bool
 }
 ```
 
-A result's handles must be of `a`: a host that returns a string of an argument copies it, as
-`a.NewBytes(book.Title().Bytes())`, converted to `laze.String`.
+`in` is the func's param, or a struct of them if it has more than one. A `string` and a `list` of `u8` are
+`[]byte`, a `source` is an `io.Reader`, and any other type is as in the tables above.
 
-`ImplementCatalog`'s `Call` checks the arguments with `laze.Interface.CheckArgs` before it calls
-host code: their number and kinds, the range of a `bool`, `char` or enum, and each value in memory,
-which it validates in the free space of `a`. A host method's error is the call's error, unchanged,
-and a result with no room in `a` fails `too_large`.
+`out` is where the result goes, or a struct if the func writes to more than one place. A result that is a
+scalar, a string, a list or a map is written through a box of it, as `Uint32Box`. A `sink` of bytes or text
+is an `io.Writer`, and any other a `laze.Values`. A result beside sinks is the field `RESULT`.
 
-`NewCatalogClient` binds the client with `laze.Bind`, so it finds each member by name and fails if a
-func hash differs. A client method returns the result: a scalar, checked as `CheckScalar` does,
-`[]byte` for a `list` of `u8`, and a view in `a` for anything else in memory. Goroutines share a client,
-each with an arena of its own, and a warm call allocates nothing. `laze.Call` calls a member without a
-client, and takes the limits of the call.
+The caller makes `out`, with its `New`, in the arena where it wants the result:
 
 ```go
-client, err := catalog.NewCatalogClient(catalog.ImplementCatalog(shop{}))
-var arena laze.Arena
+c, err := catalog.NewCatalog(catalog.ImplementCatalog(shop{}))
 
-book, err := client.Find(ctx, &arena, []byte("Dune"))
-price, err := client.Price(ctx, &arena, book)
-arena.Reset()
+book, err := catalog.NewBook(&arena)
+err = c.Find(ctx, &work, []byte("Dune"), book)
+
+count, err := catalog.NewUint32Box(&arena)
+err = c.Count(ctx, &work, catalog.CatalogCountInput{Format: catalog.FormatPaper}, count)
+fmt.Println(book.Title(), count.Get())
 ```
 
-A call adds its result to the arena, so earlier results stay until you reset it, and may be arguments of
-the next call. A reset drops the arguments that are in the arena too.
+Host code allocates what the result points to in the arena of `out`, and passes `work` on to what it calls:
+
+```go
+func (shop) Title(ctx context.Context, work *laze.Work, in catalog.Book, out catalog.StringBox) error {
+	title, err := out.VIEW.Arena.NewBytes(in.Title().Bytes())
+	if err != nil {
+		return err
+	}
+	out.Set(laze.String(title))
+	return nil
+}
+```
+
+`ImplementCatalog` checks the arguments before it calls host code. `NewCatalog` finds each member by name, and
+fails if a func hash differs. Goroutines may share a `Catalog`, each with a `laze.Work` of its own. After an
+error, discard what is in `out`.
 
 `templates/go-wasm` writes a wasm guest's side of a world over this code.
 

@@ -12,7 +12,7 @@ import (
 // wasip1 (laze spec/abi.md), with the host code of each interface that the world exports. Call it
 // from an init func.
 //
-// Each interface that the world imports is a *lazeguest.Import, which a client calls:
+// Each interface that the world imports is a *lazeguest.Import, a laze.Implementation:
 // importShelf for example:bookstore/shelf.
 func exportGuest(bookstoreHost bookstore.Bookstore) {
 	lazeExports[0] = bookstore.ImplementBookstore(bookstoreHost)

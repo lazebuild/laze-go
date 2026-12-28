@@ -46,7 +46,7 @@ func BenchmarkDocument(b *testing.B) {
 		v    laze.Value
 	}{{"schema", doc}, {"refined", refined}} {
 		b.Run("validate/"+c.name, func(b *testing.B) {
-			var work laze.Arena
+			var work laze.Work
 			for b.Loop() {
 				if _, err := laze.Validate(&work, c.v); err != nil {
 					b.Fatal(err)

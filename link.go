@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"laze.build/laze/internal/arena"
 	"laze.build/laze/internal/offsets"
 )
 
@@ -110,9 +111,9 @@ func (x Interface) param(i, j uint32) View {
 
 // CheckArgs checks that args are those of member i, as an implementation does before it runs it:
 // one for each param, each of the ArgKind of its type, a scalar that CheckScalar takes, text that is
-// UTF-8, and a value that is valid, which it validates with work as its work arena. A failure is a
-// *CallError: too_large if work has no room, and call_failed otherwise.
-func (x Interface) CheckArgs(i uint32, args []Arg, work *Arena) error {
+// UTF-8, and a value that Validate takes. A failure is a *CallError: too_large if work has no room, and
+// call_failed otherwise.
+func (x Interface) CheckArgs(i uint32, args []Arg, work *Work) error {
 	if uint32(len(args)) != x.Params(i) {
 		return errArgs
 	}
@@ -132,7 +133,7 @@ func (x Interface) CheckArgs(i uint32, args []Arg, work *Arena) error {
 				return errText
 			}
 		case ArgValue, ArgList, ArgBox:
-			err = t.validateArg(a, work)
+			err = t.validateArg(a, work.start())
 		}
 		if err != nil {
 			return argError(err)
@@ -142,8 +143,8 @@ func (x Interface) CheckArgs(i uint32, args []Arg, work *Arena) error {
 }
 
 // validateArg validates a, an argument of type t in memory, as Validate does.
-func (t Type) validateArg(a Arg, work *Arena) error {
-	x := validatorOf(work.in(), nil)
+func (t Type) validateArg(a Arg, work *arena.Work) error {
+	x := validatorOf(work, nil)
 	switch t = t.Deref(); a.Kind {
 	case ArgList:
 		x.list(t, a.List.arena.Bytes(), a.List.ptr, a.List.n)
@@ -164,7 +165,7 @@ func argError(err error) error {
 }
 
 // contained is valid.Contained of a, an argument of type t of kind ArgValue, ArgList or ArgBox.
-func (t Type) contained(a Arg, work, dst *Arena) (*Arena, error) {
+func (t Type) contained(a Arg, work *arena.Work, dst *Arena) (*Arena, error) {
 	from := a.Value.Arena
 	if a.Kind == ArgList {
 		from = a.List.arena
@@ -176,7 +177,7 @@ func (t Type) contained(a Arg, work, dst *Arena) (*Arena, error) {
 	var err error
 	if whole {
 		var contained bool
-		if contained, err = isContained(t.Linked, t.Index, from.Bytes(), Reserved, work.in()); contained {
+		if contained, err = isContained(t.Linked, t.Index, from.Bytes(), Reserved, work); contained {
 			return from, nil
 		}
 	} else {
@@ -210,18 +211,15 @@ type Implementation interface {
 	// Height returns how many instances its calls pass through: 0 for host code, and an
 	// instance's height for one of its exports.
 	Height() uint32
-	// Call runs member of Interface with args, one for each of its params. A value member takes
-	// none. It validates each argument of kind ArgValue, ArgList or ArgBox that it reads. Callers use
-	// the func Call, which calls it. args are valid only during the call.
+	// Call runs member of Interface. args has one Arg for each of its params, and none for a value
+	// member. Call writes the result to out, a zero value of the member's type that the caller made,
+	// and adds what it points to to out's arena. out is the zero View for a func without a result.
 	//
-	// The result is a scalar, as Arg.Bits holds one, or 0 for a func without a result. Call adds a
-	// result in memory to the arena, and returns its offset there. It may use the arena's free space
-	// while it runs, and the arena may hold the arguments. An error that is not a *CallError fails the
-	// call with its text, as call_failed. A func stops at the first error of a sink or a source, and
-	// returns it. The caller then discards what the func wrote.
-	//
-	// Host code may ignore o, whose Spent is already zero.
-	Call(ctx context.Context, a *Arena, member uint32, args []Arg, o CallOptions) (uint64, error)
+	// Call checks args with Interface.CheckArgs, or as it does, and works in work. args are valid only
+	// during the call. A func stops at the first error of a sink or a source, and returns it. If a call
+	// fails, the caller discards what it wrote, also to out. An error that is not a *CallError,
+	// ErrTooLarge or a Limit is a call_failed with its text.
+	Call(ctx context.Context, work *Work, member uint32, args []Arg, out View) error
 }
 
 // ArgKind is how a value of a type passes in a call.
@@ -282,6 +280,45 @@ func (t Type) ArgKind() ArgKind {
 	return ArgValue
 }
 
+// Bits returns the scalar of type t at v, as Arg.Bits holds it.
+func (t Type) Bits(v View) uint64 {
+	n := t.Deref().node()
+	var bits uint64
+	switch n.size() {
+	case 1:
+		bits = uint64(v.U8(0))
+	case 2:
+		bits = uint64(v.U16(0))
+	case 4:
+		bits = uint64(v.U32(0))
+	default:
+		bits = v.U64(0)
+	}
+	if isSigned(n.kind()) {
+		shift := 64 - 8*n.size()
+		bits = uint64(int64(bits<<shift) >> shift)
+	}
+	return bits
+}
+
+// PutBits writes the scalar of type t whose Arg.Bits are bits at v. It fails as CheckScalar does.
+func (t Type) PutBits(v View, bits uint64) error {
+	if err := t.CheckScalar(bits); err != nil {
+		return err
+	}
+	switch t.Deref().node().size() {
+	case 1:
+		v.PutU8(0, uint8(bits))
+	case 2:
+		v.PutU16(0, uint16(bits))
+	case 4:
+		v.PutU32(0, uint32(bits))
+	default:
+		v.PutU64(0, bits)
+	}
+	return nil
+}
+
 // CheckScalar returns nil if bits, an argument or a result of type t as Arg.Bits holds one, are a
 // value of t: 0 or 1 for a bool, a Unicode scalar value for a char, and the index of a case for an
 // enum. An integer takes the low bits, and any bits are a float or flags. Otherwise it fails
@@ -335,16 +372,6 @@ type ValuesFunc func(v View) error
 // Put calls f.
 func (f ValuesFunc) Put(v View) error { return f(v) }
 
-// CallOptions are the options of a call. The zero value is what a generated client uses.
-type CallOptions struct {
-	// Limits, if not nil, are the limits of the call, at which a template instance stops. If nil, it
-	// stops at its own (lazeprogram.Export.Limits). Host code and wasm are not counted.
-	Limits *Limits
-	// Spent, if not nil, is set to what a template instance spent on the call, also if it failed, and
-	// to zero for host code and wasm.
-	Spent *Spent
-}
-
 // maxParams is the most params of a func, as each takes at least one of its 16 core params
 // (laze spec/abi.md Signature).
 const maxParams = 16
@@ -352,47 +379,24 @@ const maxParams = 16
 // argFrame holds the arguments of a call in progress, or is free.
 type argFrame struct {
 	args [maxParams]Arg
-	of   *Arena    // the arena whose calls use it
 	next *argFrame // the next free frame
 }
 
-// Call calls member of impl with args, as a generated client does. It returns the scalar, or the offset
-// of a result in memory, which it adds to the arena. A call that fails adds nothing.
-//
-// Earlier results stay until the caller resets the arena. The implementation may make calls of its own
-// in the same arena. During the call, resetting the arena panics, and so does truncating it below its
-// Len at the start. Call panics if args are more than 16, the most params of a func.
-//
-// The first call in an arena allocates room for its arguments, which later calls use again.
-func Call(ctx context.Context, impl Implementation, a *Arena, member uint32, args []Arg, o CallOptions) (uint64, error) {
-	if o.Spent != nil {
-		*o.Spent = Spent{}
+// Call calls member of impl, as impl.Call does. Generated code uses it, because it keeps args in work:
+// a slice that passes to a method of an interface would be allocated for each call.
+func Call(ctx context.Context, impl Implementation, work *Work, member uint32, args []Arg, out View) error {
+	f := work.args
+	if f == nil {
+		f = new(argFrame)
 	}
-	in := a.in()
-	// An argument of an interface's method escapes, so args would be allocated for each call. They are
-	// copied to a frame that the arena keeps. A call that this one makes in the arena takes another, and
-	// so does one in a copy of the arena.
-	f, _ := in.Frame.(*argFrame)
-	if f == nil || f.of != a {
-		f = &argFrame{of: a}
-	}
-	in.Frame = f.next
+	work.args = f.next // for the calls that this one makes
 	held := f.args[:len(args)]
 	copy(held, args)
-	n, top, outer, ok := in.Len(), in.TopLen(), in.Hold(), false
 	defer func() {
 		clear(held)
-		f.next, _ = in.Frame.(*argFrame)
-		in.Frame = f
-		in.Release(outer)
-		if !ok {
-			in.TruncateTop(top) // the elements of a builder that impl left open
-			in.Rewind(n)
-		}
+		f.next, work.args = work.args, f
 	}()
-	r, err := impl.Call(ctx, a, member, held, o)
-	ok = err == nil
-	return r, err
+	return impl.Call(ctx, work, member, held, out)
 }
 
 // CallError is why a call failed. Code is "call_failed", "too_large", "busy", "refused",

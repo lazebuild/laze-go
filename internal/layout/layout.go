@@ -1082,6 +1082,12 @@ func (b *Uint8List32ListBuilder) Discard() { b.b.Discard() }
 // Uint8List32 is a view of a list of uint8.
 type Uint8List32 struct{ VIEW laze.View }
 
+// NewUint8List32 allocates a zero Uint8List32.
+func NewUint8List32(a *laze.Arena) (Uint8List32, error) {
+	v, err := a.New(32, 1)
+	return Uint8List32{VIEW: v}, err
+}
+
 // VALUE returns x as a value of its type.
 func (x Uint8List32) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 23}, View: x.VIEW}
@@ -1293,6 +1299,12 @@ func (b *MemberParamListBuilder) Discard() { b.b.Discard() }
 // Uint32Option is a view of an option of uint32.
 type Uint32Option struct{ VIEW laze.View }
 
+// NewUint32Option allocates a zero Uint32Option.
+func NewUint32Option(a *laze.Arena) (Uint32Option, error) {
+	v, err := a.New(8, 4)
+	return Uint32Option{VIEW: v}, err
+}
+
 // VALUE returns x as a value of its type.
 func (x Uint32Option) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 28}, View: x.VIEW}
@@ -1314,6 +1326,12 @@ func (x Uint32Option) Clear() { x.VIEW.Clear(0, 8) }
 
 // NodeJsonBoxOption is a view of an option of NodeJsonBox.
 type NodeJsonBoxOption struct{ VIEW laze.View }
+
+// NewNodeJsonBoxOption allocates a zero NodeJsonBoxOption.
+func NewNodeJsonBoxOption(a *laze.Arena) (NodeJsonBoxOption, error) {
+	v, err := a.New(8, 4)
+	return NodeJsonBoxOption{VIEW: v}, err
+}
 
 // VALUE returns x as a value of its type.
 func (x NodeJsonBoxOption) VALUE() laze.Value {
@@ -1397,6 +1415,12 @@ func (b *Uint32ListBuilder) Discard() { b.b.Discard() }
 // StringOption is a view of an option of laze.String.
 type StringOption struct{ VIEW laze.View }
 
+// NewStringOption allocates a zero StringOption.
+func NewStringOption(a *laze.Arena) (StringOption, error) {
+	v, err := a.New(12, 4)
+	return StringOption{VIEW: v}, err
+}
+
 // VALUE returns x as a value of its type.
 func (x StringOption) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 36}, View: x.VIEW}
@@ -1463,6 +1487,12 @@ func (b *Uint32OptionListBuilder) Discard() { b.b.Discard() }
 
 // AlphabetOption is a view of an option of Alphabet.
 type AlphabetOption struct{ VIEW laze.View }
+
+// NewAlphabetOption allocates a zero AlphabetOption.
+func NewAlphabetOption(a *laze.Arena) (AlphabetOption, error) {
+	v, err := a.New(2, 1)
+	return AlphabetOption{VIEW: v}, err
+}
 
 // VALUE returns x as a value of its type.
 func (x AlphabetOption) VALUE() laze.Value {

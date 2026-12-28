@@ -195,51 +195,53 @@ func (b *Uint8ListBuilder) Discard() { b.b.Discard() }
 // The books a shop sells.
 var InterfaceCatalog = laze.Interface{Linked: &Compiled, Index: 0}
 
-// Catalog is host code of InterfaceCatalog. ImplementCatalog makes a laze.Implementation of it.
-// Goroutines share it, so its methods must be safe for concurrent use.
+// Catalog is InterfaceCatalog as Go code. Host code implements it, and NewCatalog returns one that calls any
+// laze.Implementation. Goroutines may share one, each with a laze.Work of its own.
 type Catalog interface {
-	// Find is the func "find".
+	// Find is the func "find". Its in is the param "title".
 	//
 	// The book with the title `title`.
-	//
-	// It writes its result to out, allocating what the result points to in a.
-	Find(ctx context.Context, a *laze.Arena, title []byte, out Book) error
+	Find(ctx context.Context, work *laze.Work, in []byte, out Book) error
 
 	// Count is the func "count".
 	//
 	// How many books of a format are on the shelves.
-	Count(ctx context.Context, format Format, shelf Shelf, inStock bool) (uint32, error)
+	Count(ctx context.Context, work *laze.Work, in CatalogCountInput, out Uint32Box) error
 
-	// Price is the func "price".
-	Price(ctx context.Context, book Book) (uint64, error)
+	// Price is the func "price". Its in is the param "book".
+	Price(ctx context.Context, work *laze.Work, in Book, out Uint64Box) error
 
 	// Blurb is the func "blurb".
-	//
-	// It allocates its result in a and returns it.
-	Blurb(ctx context.Context, a *laze.Arena, book Book, out_ html.Html) (html.HtmlRef, error)
+	Blurb(ctx context.Context, work *laze.Work, in CatalogBlurbInput, out HtmlHtmlBox) error
 
-	// Cover is the func "cover".
-	//
-	// It allocates its result in a and returns it.
-	Cover(ctx context.Context, a *laze.Arena, data []byte) (Uint8List, error)
+	// Cover is the func "cover". Its in is the param "data".
+	Cover(ctx context.Context, work *laze.Work, in []byte, out Uint8ListBox) error
 
-	// Title is the func "title".
-	//
-	// It allocates its result in a and returns it.
-	Title(ctx context.Context, a *laze.Arena, book Book) (laze.String, error)
+	// Title is the func "title". Its in is the param "book".
+	Title(ctx context.Context, work *laze.Work, in Book, out StringBox) error
 
 	// Restock is the func "restock".
-	Restock(ctx context.Context) error
+	Restock(ctx context.Context, work *laze.Work) error
 
 	// Name is the value "name".
-	//
-	// It allocates its result in a and returns it.
-	Name(ctx context.Context, a *laze.Arena) (laze.String, error)
+	Name(ctx context.Context, work *laze.Work, out StringBox) error
 }
 
-// ImplementCatalog returns a laze.Implementation of InterfaceCatalog that calls host.
-// It checks the arguments of each call with laze.Interface.CheckArgs, and adds a result in memory to
-// the call's arena.
+// CatalogCountInput is what Catalog.Count reads.
+type CatalogCountInput struct {
+	Format  Format
+	Shelf   Shelf
+	InStock bool
+}
+
+// CatalogBlurbInput is what Catalog.Blurb reads.
+type CatalogBlurbInput struct {
+	Book Book
+	Out  html.Html
+}
+
+// ImplementCatalog returns a laze.Implementation of InterfaceCatalog that calls host, after
+// laze.Interface.CheckArgs.
 func ImplementCatalog(host Catalog) laze.Implementation { return implementCatalog{host} }
 
 type implementCatalog struct{ host Catalog }
@@ -248,186 +250,179 @@ func (x implementCatalog) Interface() laze.Interface { return InterfaceCatalog }
 
 func (x implementCatalog) Height() uint32 { return 0 }
 
-func (x implementCatalog) Call(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg, _ laze.CallOptions) (uint64, error) {
+func (x implementCatalog) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
 	if member >= 8 {
-		return 0, &laze.CallError{Code: "call_failed", Message: "no such member"}
+		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
-	if err := InterfaceCatalog.CheckArgs(member, args, a); err != nil {
-		return 0, err
+	if err := InterfaceCatalog.CheckArgs(member, args, work); err != nil {
+		return err
 	}
 	switch member {
 	case 0:
-		v, err := a.New(20, 4)
-		if err != nil {
-			return 0, &laze.CallError{Code: "too_large"}
-		}
-		return uint64(v.Offset), x.host.Find(ctx, a, args[0].Bytes, Book{VIEW: v})
+		return x.host.Find(ctx, work, args[0].Bytes, Book{VIEW: out})
 	case 1:
-		r, err := x.host.Count(ctx, Format(args[0].Bits), Shelf(args[1].Bits), args[2].Bits != 0)
-		return uint64(r), err
+		return x.host.Count(ctx, work, CatalogCountInput{Format: Format(args[0].Bits), Shelf: Shelf(args[1].Bits), InStock: args[2].Bits != 0}, Uint32Box{VIEW: out})
 	case 2:
-		r, err := x.host.Price(ctx, Book{VIEW: args[0].Value})
-		return uint64(r), err
+		return x.host.Price(ctx, work, Book{VIEW: args[0].Value}, Uint64Box{VIEW: out})
 	case 3:
-		v, err := a.New(8, 4)
-		if err != nil {
-			return 0, &laze.CallError{Code: "too_large"}
-		}
-		r, err := x.host.Blurb(ctx, a, Book{VIEW: args[0].Value}, html.TrustHtml(args[1].Bytes))
-		if err != nil {
-			return 0, err
-		}
-		v.PutStr(0, r.Str())
-		return uint64(v.Offset), nil
+		return x.host.Blurb(ctx, work, CatalogBlurbInput{Book: Book{VIEW: args[0].Value}, Out: html.TrustHtml(args[1].Bytes)}, HtmlHtmlBox{VIEW: out})
 	case 4:
-		v, err := a.New(8, 4)
-		if err != nil {
-			return 0, &laze.CallError{Code: "too_large"}
-		}
-		r, err := x.host.Cover(ctx, a, args[0].Bytes)
-		if err != nil {
-			return 0, err
-		}
-		v.PutList(0, r.L)
-		return uint64(v.Offset), nil
+		return x.host.Cover(ctx, work, args[0].Bytes, Uint8ListBox{VIEW: out})
 	case 5:
-		v, err := a.New(8, 4)
-		if err != nil {
-			return 0, &laze.CallError{Code: "too_large"}
-		}
-		r, err := x.host.Title(ctx, a, Book{VIEW: args[0].Value})
-		if err != nil {
-			return 0, err
-		}
-		v.PutStr(0, r)
-		return uint64(v.Offset), nil
+		return x.host.Title(ctx, work, Book{VIEW: args[0].Value}, StringBox{VIEW: out})
 	case 6:
-		return 0, x.host.Restock(ctx)
+		return x.host.Restock(ctx, work)
 	case 7:
-		v, err := a.New(8, 4)
-		if err != nil {
-			return 0, &laze.CallError{Code: "too_large"}
-		}
-		r, err := x.host.Name(ctx, a)
-		if err != nil {
-			return 0, err
-		}
-		v.PutStr(0, r)
-		return uint64(v.Offset), nil
+		return x.host.Name(ctx, work, StringBox{VIEW: out})
 	}
-	return 0, nil
+	return nil
 }
 
-// CatalogClient is a typed client of InterfaceCatalog, over any laze.Implementation of it.
-// Goroutines may share one, each with an arena of its own. A method adds a result in memory to the
-// arena, and uses its free space while it runs. Results stay until the caller resets the arena, which
-// also drops the arguments that are in it.
-type CatalogClient struct {
-	impl    laze.Implementation
-	members [8]uint32
-}
-
-// NewCatalogClient returns a client of impl.
-// It finds impl's members by name, and compares their func hashes with those of the interface, with
-// laze.Bind.
-func NewCatalogClient(impl laze.Implementation) (*CatalogClient, error) {
+// NewCatalog returns InterfaceCatalog as Go code that calls impl. It finds impl's members by name, and compares
+// their func hashes with those of the interface, with laze.Bind.
+func NewCatalog(impl laze.Implementation) (Catalog, error) {
 	need := laze.Need{Interface: InterfaceCatalog, Members: []uint32{0, 1, 2, 3, 4, 5, 6, 7}}
 	bound, err := laze.Bind([]laze.Need{need}, []laze.Implementation{impl})
 	if err != nil {
 		return nil, err
 	}
-	c := &CatalogClient{impl: impl}
+	c := &callCatalog{impl: impl}
 	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 
-// Find calls the func "find".
-//
-// The book with the title `title`.
-func (c *CatalogClient) Find(ctx context.Context, a *laze.Arena, title []byte) (Book, error) {
-	args := []laze.Arg{
-		{Kind: laze.ArgText, Bytes: title},
-	}
-	r, err := laze.Call(ctx, c.impl, a, c.members[0], args, laze.CallOptions{})
-	if err != nil {
-		return Book{}, err
-	}
-	return Book{VIEW: laze.View{Arena: a, Offset: uint32(r)}}, nil
+type callCatalog struct {
+	impl    laze.Implementation
+	members [8]uint32
 }
 
-// Count calls the func "count".
-//
-// How many books of a format are on the shelves.
-func (c *CatalogClient) Count(ctx context.Context, a *laze.Arena, format Format, shelf Shelf, inStock bool) (uint32, error) {
+func (c *callCatalog) Find(ctx context.Context, work *laze.Work, in []byte, out Book) error {
 	args := []laze.Arg{
-		{Kind: laze.ArgScalar, Bits: uint64(format)},
-		{Kind: laze.ArgScalar, Bits: uint64(shelf)},
+		{Kind: laze.ArgText, Bytes: in},
+	}
+	return laze.Call(ctx, c.impl, work, c.members[0], args, out.VIEW)
+}
+
+func (c *callCatalog) Count(ctx context.Context, work *laze.Work, in CatalogCountInput, out Uint32Box) error {
+	args := []laze.Arg{
+		{Kind: laze.ArgScalar, Bits: uint64(in.Format)},
+		{Kind: laze.ArgScalar, Bits: uint64(in.Shelf)},
 		{Kind: laze.ArgScalar},
 	}
-	if inStock {
+	if in.InStock {
 		args[2].Bits = 1
 	}
-	r, err := laze.Call(ctx, c.impl, a, c.members[1], args, laze.CallOptions{})
-	return uint32(r), err
+	return laze.Call(ctx, c.impl, work, c.members[1], args, out.VIEW)
 }
 
-// Price calls the func "price".
-func (c *CatalogClient) Price(ctx context.Context, a *laze.Arena, book Book) (uint64, error) {
+func (c *callCatalog) Price(ctx context.Context, work *laze.Work, in Book, out Uint64Box) error {
 	args := []laze.Arg{
-		{Kind: laze.ArgValue, Value: book.VIEW},
+		{Kind: laze.ArgValue, Value: in.VIEW},
 	}
-	r, err := laze.Call(ctx, c.impl, a, c.members[2], args, laze.CallOptions{})
-	return uint64(r), err
+	return laze.Call(ctx, c.impl, work, c.members[2], args, out.VIEW)
 }
 
-// Blurb calls the func "blurb".
-func (c *CatalogClient) Blurb(ctx context.Context, a *laze.Arena, book Book, out_ html.Html) (html.Html, error) {
+func (c *callCatalog) Blurb(ctx context.Context, work *laze.Work, in CatalogBlurbInput, out HtmlHtmlBox) error {
 	args := []laze.Arg{
-		{Kind: laze.ArgValue, Value: book.VIEW},
-		{Kind: laze.ArgText, Bytes: out_.Bytes()},
+		{Kind: laze.ArgValue, Value: in.Book.VIEW},
+		{Kind: laze.ArgText, Bytes: in.Out.Bytes()},
 	}
-	r, err := laze.Call(ctx, c.impl, a, c.members[3], args, laze.CallOptions{})
-	if err != nil {
-		return html.Html{}, err
-	}
-	return html.TrustHtml(laze.View{Arena: a, Offset: uint32(r)}.Str(0).Bytes()), nil
+	return laze.Call(ctx, c.impl, work, c.members[3], args, out.VIEW)
 }
 
-// Cover calls the func "cover".
-func (c *CatalogClient) Cover(ctx context.Context, a *laze.Arena, data []byte) ([]byte, error) {
+func (c *callCatalog) Cover(ctx context.Context, work *laze.Work, in []byte, out Uint8ListBox) error {
 	args := []laze.Arg{
-		{Kind: laze.ArgBytes, Bytes: data},
+		{Kind: laze.ArgBytes, Bytes: in},
 	}
-	r, err := laze.Call(ctx, c.impl, a, c.members[4], args, laze.CallOptions{})
-	if err != nil {
-		return nil, err
-	}
-	return laze.View{Arena: a, Offset: uint32(r)}.List(0).Bytes(), nil
+	return laze.Call(ctx, c.impl, work, c.members[4], args, out.VIEW)
 }
 
-// Title calls the func "title".
-func (c *CatalogClient) Title(ctx context.Context, a *laze.Arena, book Book) (laze.String, error) {
+func (c *callCatalog) Title(ctx context.Context, work *laze.Work, in Book, out StringBox) error {
 	args := []laze.Arg{
-		{Kind: laze.ArgValue, Value: book.VIEW},
+		{Kind: laze.ArgValue, Value: in.VIEW},
 	}
-	r, err := laze.Call(ctx, c.impl, a, c.members[5], args, laze.CallOptions{})
-	if err != nil {
-		return laze.String{}, err
-	}
-	return laze.View{Arena: a, Offset: uint32(r)}.Str(0), nil
+	return laze.Call(ctx, c.impl, work, c.members[5], args, out.VIEW)
 }
 
-// Restock calls the func "restock".
-func (c *CatalogClient) Restock(ctx context.Context, a *laze.Arena) error {
-	_, err := laze.Call(ctx, c.impl, a, c.members[6], nil, laze.CallOptions{})
-	return err
+func (c *callCatalog) Restock(ctx context.Context, work *laze.Work) error {
+	return laze.Call(ctx, c.impl, work, c.members[6], nil, laze.View{})
 }
 
-// Name reads the value "name".
-func (c *CatalogClient) Name(ctx context.Context, a *laze.Arena) (laze.String, error) {
-	r, err := laze.Call(ctx, c.impl, a, c.members[7], nil, laze.CallOptions{})
-	if err != nil {
-		return laze.String{}, err
-	}
-	return laze.View{Arena: a, Offset: uint32(r)}.Str(0), nil
+func (c *callCatalog) Name(ctx context.Context, work *laze.Work, out StringBox) error {
+	return laze.Call(ctx, c.impl, work, c.members[7], nil, out.VIEW)
 }
+
+// Uint32Box is a box of uint32, which a func writes its result to.
+type Uint32Box struct{ VIEW laze.View }
+
+// NewUint32Box allocates a zero uint32 for a box to point to.
+func NewUint32Box(a *laze.Arena) (Uint32Box, error) {
+	v, err := a.New(4, 4)
+	return Uint32Box{VIEW: v}, err
+}
+
+// Get returns the boxed value.
+func (x Uint32Box) Get() uint32 { return x.VIEW.U32(0) }
+
+// Set writes v as the boxed value.
+func (x Uint32Box) Set(v uint32) { x.VIEW.PutU32(0, v) }
+
+// Uint64Box is a box of uint64, which a func writes its result to.
+type Uint64Box struct{ VIEW laze.View }
+
+// NewUint64Box allocates a zero uint64 for a box to point to.
+func NewUint64Box(a *laze.Arena) (Uint64Box, error) {
+	v, err := a.New(8, 8)
+	return Uint64Box{VIEW: v}, err
+}
+
+// Get returns the boxed value.
+func (x Uint64Box) Get() uint64 { return x.VIEW.U64(0) }
+
+// Set writes v as the boxed value.
+func (x Uint64Box) Set(v uint64) { x.VIEW.PutU64(0, v) }
+
+// HtmlHtmlBox is a box of html.Html, which a func writes its result to.
+type HtmlHtmlBox struct{ VIEW laze.View }
+
+// NewHtmlHtmlBox allocates a zero html.Html for a box to point to.
+func NewHtmlHtmlBox(a *laze.Arena) (HtmlHtmlBox, error) {
+	v, err := a.New(8, 4)
+	return HtmlHtmlBox{VIEW: v}, err
+}
+
+// Get returns the boxed value.
+func (x HtmlHtmlBox) Get() html.Html { return html.TrustHtml(x.VIEW.Str(0).Bytes()) }
+
+// Set writes v as the boxed value.
+func (x HtmlHtmlBox) Set(v html.HtmlRef) { x.VIEW.PutStr(0, v.Str()) }
+
+// Uint8ListBox is a box of Uint8List, which a func writes its result to.
+type Uint8ListBox struct{ VIEW laze.View }
+
+// NewUint8ListBox allocates a zero Uint8List for a box to point to.
+func NewUint8ListBox(a *laze.Arena) (Uint8ListBox, error) {
+	v, err := a.New(8, 4)
+	return Uint8ListBox{VIEW: v}, err
+}
+
+// Get returns the boxed value.
+func (x Uint8ListBox) Get() Uint8List { return Uint8List{L: x.VIEW.List(0)} }
+
+// Set writes v as the boxed value.
+func (x Uint8ListBox) Set(v Uint8List) { x.VIEW.PutList(0, v.L) }
+
+// StringBox is a box of laze.String, which a func writes its result to.
+type StringBox struct{ VIEW laze.View }
+
+// NewStringBox allocates a zero laze.String for a box to point to.
+func NewStringBox(a *laze.Arena) (StringBox, error) {
+	v, err := a.New(8, 4)
+	return StringBox{VIEW: v}, err
+}
+
+// Get returns the boxed value.
+func (x StringBox) Get() laze.String { return x.VIEW.Str(0) }
+
+// Set writes v as the boxed value.
+func (x StringBox) Set(v laze.String) { x.VIEW.PutStr(0, v) }

@@ -30,8 +30,8 @@ func main() {
 	}
 	shelf := bookstore.ImplementShelf(b)
 	type guest struct {
-		name   string
-		client *bookstore.BookstoreClient
+		name  string
+		store bookstore.Bookstore
 	}
 	var guests []guest
 	for _, p := range os.Args[1:] {
@@ -44,19 +44,19 @@ func main() {
 		if err != nil {
 			log.Fatalf("%s: %v", p, err)
 		}
-		client, err := bookstore.NewBookstoreClient(export)
+		store, err := bookstore.NewBookstore(export)
 		if err != nil {
 			log.Fatalf("%s: %v", p, err)
 		}
-		guests = append(guests, guest{filepath.Base(p), client})
+		guests = append(guests, guest{filepath.Base(p), store})
 	}
 	rules, err := lazeprogram.NewRules(bookstore.TypeGetBookRequest)
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	// The work arena of checks and encodes, with a limit on what a hostile request can take.
-	work := laze.MakeArena(nil, 1<<20)
+	// A limit on the memory that a hostile request can take.
+	work := laze.Work{Max: 1 << 20}
 	var out laze.Arena
 	var c lazejson.Codec
 	var text []byte
@@ -86,8 +86,11 @@ func main() {
 		}
 		for _, g := range guests {
 			out.Reset()
-			res, err := g.client.GetBook(ctx, &out, bookstore.GetBookRequest{VIEW: v.View})
+			res, err := bookstore.NewGetBookResult(&out)
 			if err != nil {
+				log.Fatal(err)
+			}
+			if err := g.store.GetBook(ctx, &work, bookstore.GetBookRequest{VIEW: v.View}, res); err != nil {
 				log.Fatalf("%s: %v", g.name, err)
 			}
 			if text, err = c.MarshalAppend(text[:0], &work, res.VALUE()); err != nil {
@@ -116,9 +119,9 @@ func instantiate(ctx context.Context, path string, shelf laze.Implementation) (*
 // books is the host's books, which the guests read through the shelf.
 type books struct{ all []bookstore.Book }
 
-func (b books) Find(_ context.Context, _ *laze.Arena, path []byte, out bookstore.BookOption) error {
+func (b books) Find(_ context.Context, _ *laze.Work, in []byte, out bookstore.BookOption) error {
 	for _, book := range b.all {
-		if string(book.Path().Bytes()) == string(path) {
+		if string(book.Path().Bytes()) == string(in) {
 			return laze.CopyAt(out.Init().VIEW, book.VALUE())
 		}
 	}

@@ -19,7 +19,8 @@ func ExampleRules_Check() {
 	if err != nil {
 		panic(err)
 	}
-	var in, work laze.Arena
+	var in laze.Arena
+	var work laze.Work
 	user, err := hello.NewUser(&in)
 	if err != nil {
 		panic(err)
@@ -53,12 +54,13 @@ func ExampleInstantiate() {
 		panic(err)
 	}
 	export, _ := instance.Export("pages")
-	client, err := pages.NewPagesClient(export)
+	site, err := pages.NewPages(export)
 	if err != nil {
 		panic(err)
 	}
 
-	var in, work laze.Arena
+	var in laze.Arena
+	var work laze.Work
 	reply, err := hello.NewReply(&in)
 	if err != nil {
 		panic(err)
@@ -72,7 +74,7 @@ func ExampleInstantiate() {
 		fmt.Println(lazehtml.Report{VIEW: v})
 		return nil
 	})
-	if err := client.Home(ctx, &work, reply, os.Stdout, reports); err != nil {
+	if err := site.Home(ctx, &work, reply, pages.PagesHomeOutput{Out: os.Stdout, Reports: reports}); err != nil {
 		panic(err)
 	}
 	// Output: <h1>Hello, &lt;Ada&gt;</h1>

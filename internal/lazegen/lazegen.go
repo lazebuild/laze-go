@@ -213,13 +213,10 @@ func linked(links [][2]string, l *laze.Linked) bool {
 type run struct {
 	core     *wasmlib.Lib
 	packages []*laze.Linked
-	// The arguments of each run, in in.
-	in        laze.Arena
-	generator program.Program
-	schemas   lib.LinkedList
-	links     lib.LinkList
-	params    lib.ParamList
-	out       laze.Arena
+	arena    laze.Arena // holds in
+	in       lib.TemplatesGenerateInput
+	out      laze.Arena // the result of the last run
+	work     laze.Work
 }
 
 // newRun returns the runs of the generator whose .laze file is file. packages holds its packages and
@@ -227,32 +224,32 @@ type run struct {
 func newRun(file []byte, packages []*laze.Linked, in *Input) (*run, error) {
 	g := &run{core: wasmlib.New(), packages: packages}
 	set := laze.MakeArena(file, uint32(len(file)))
-	g.generator = program.Program{VIEW: laze.View{Arena: &set, Offset: laze.Reserved}}
+	g.in.Generator = program.Program{VIEW: laze.View{Arena: &set, Offset: laze.Reserved}}
 	var err error
-	if g.schemas, err = wasmlib.Schemas(&g.in, g.packages); err != nil {
+	if g.in.Schemas, err = wasmlib.Schemas(&g.arena, g.packages); err != nil {
 		return nil, err
 	}
-	if g.links, err = lib.NewLinkList(&g.in, uint32(len(in.Links))); err != nil {
+	if g.in.Links, err = lib.NewLinkList(&g.arena, uint32(len(in.Links))); err != nil {
 		return nil, err
 	}
 	for i, l := range in.Links {
-		pkg, location, err := pair(&g.in, l)
+		pkg, location, err := pair(&g.arena, l)
 		if err != nil {
 			return nil, err
 		}
-		x := g.links.At(uint32(i))
+		x := g.in.Links.At(uint32(i))
 		x.SetPackage(pkg)
 		x.SetLocation(location)
 	}
-	if g.params, err = lib.NewParamList(&g.in, uint32(len(in.Params))); err != nil {
+	if g.in.Params, err = lib.NewParamList(&g.arena, uint32(len(in.Params))); err != nil {
 		return nil, err
 	}
 	for i, p := range in.Params {
-		name, value, err := pair(&g.in, p)
+		name, value, err := pair(&g.arena, p)
 		if err != nil {
 			return nil, err
 		}
-		x := g.params.At(uint32(i))
+		x := g.in.Params.At(uint32(i))
 		x.SetName(name)
 		x.SetValue(value)
 	}
@@ -274,7 +271,12 @@ func pair(a *laze.Arena, p [2]string) (laze.String, laze.String, error) {
 func (g *run) generate(i uint32) ([]File, error) {
 	var code bytes.Buffer
 	g.out.Reset()
-	res, err := g.core.Templates.Generate(context.Background(), &g.out, g.generator, g.schemas, i, g.links, g.params, &code)
+	res, err := lib.NewTemplatesGenerateResult(&g.out)
+	if err != nil {
+		return nil, err
+	}
+	g.in.Target = i
+	err = g.core.Templates.Generate(context.Background(), &g.work, g.in, lib.TemplatesGenerateOutput{Code: &code, RESULT: res})
 	if err != nil {
 		return nil, err
 	}

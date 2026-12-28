@@ -29,7 +29,8 @@ func ExampleBuild() {
 	}
 	item, _ := shop.Lookup("item")
 
-	var in, work laze.Arena
+	var in laze.Arena
+	var work laze.Work
 	var codec lazejson.Codec
 	v, err := codec.Unmarshal(item, []byte(`{"name": "wheelbarrow", "count": 2}`), &in)
 	if err != nil {

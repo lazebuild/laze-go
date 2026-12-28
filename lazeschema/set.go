@@ -99,7 +99,13 @@ func CompileSet(mode Mode, pkg *laze.Linked, sources []Source) ([]byte, []Diagno
 		found = append(found, Diagnostic{d.Severity() == lib.SeverityWarning, d.Label().String(), d.Line(), d.Col(), d.Message().String()})
 		return nil
 	})
-	res, err := wasmlib.New().Templates.Compile(context.Background(), &out, schemas, uint32(len(packages)-1), lib.Mode(mode), list, report)
+	res, err := lib.NewTemplatesCompileResult(&out)
+	if err != nil {
+		return nil, nil, err
+	}
+	err = wasmlib.New().Templates.Compile(context.Background(), new(laze.Work),
+		lib.TemplatesCompileInput{Schemas: schemas, Package: uint32(len(packages) - 1), Mode: lib.Mode(mode), Sources: list},
+		lib.TemplatesCompileOutput{Diagnostics: report, RESULT: res})
 	if err != nil {
 		return nil, nil, err
 	}

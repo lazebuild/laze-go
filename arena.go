@@ -12,8 +12,8 @@ import (
 const Reserved = 8
 
 // ErrTooLarge is the error of an allocation with no room in its arena, or of a list or string of
-// 2^28 bytes or more. It is also the error of an operation whose work arena would pass its maximum
-// size, which says nothing about the value, which a larger work arena handles.
+// 2^28 bytes or more. It is also the error of an operation that needs more than its Work.Max, which says
+// nothing about the value.
 var ErrTooLarge = valid.ErrArena
 
 // MaxSize is the most bytes an arena can hold.
@@ -107,11 +107,9 @@ func (a *Arena) NewList(n, size, align uint32) (List, error) {
 	return List{a, off, n}, nil
 }
 
-// Reset drops every value past MakeArena's b, keeping the buffer. It panics during a Call that adds to
-// the arena, and if the arena is the work arena of an operation in progress.
+// Reset drops every value past MakeArena's b, keeping the buffer.
 func (a *Arena) Reset() { a.in().Reset() }
 
 // Truncate drops the values from n on, where n is an earlier Len. It panics if n is above Len or
-// below MakeArena's len(b). It also panics if the arena is the work arena of an operation in progress,
-// and during a Call that adds to the arena if n is below its Len at the start of the call.
+// below MakeArena's len(b).
 func (a *Arena) Truncate(n uint32) { a.in().Truncate(n) }

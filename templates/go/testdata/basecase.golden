@@ -257,6 +257,12 @@ func (x Status) SetSuspended(v laze.String) {
 // EmployeeBoxOption is a view of an option of EmployeeBox.
 type EmployeeBoxOption struct{ VIEW laze.View }
 
+// NewEmployeeBoxOption allocates a zero EmployeeBoxOption.
+func NewEmployeeBoxOption(a *laze.Arena) (EmployeeBoxOption, error) {
+	v, err := a.New(8, 4)
+	return EmployeeBoxOption{VIEW: v}, err
+}
+
 // VALUE returns x as a value of its type.
 func (x EmployeeBoxOption) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 7}, View: x.VIEW}

@@ -32,16 +32,12 @@ func (e *ValidateError) Error() string {
 // share no bytes and nest at most 64 levels. It returns the bytes of its regions, its size, which
 // sizes the limits of a check of its rules (spec/rules.md Cost).
 //
-// It marks the bytes it has seen in the free space of work, at most 2 bits for each byte the value
-// spans, and leaves work holding the values it held. It allocates only to grow work, and on its
-// first call with work, for a stack of 64 frames that work keeps. Keep one work arena per
-// goroutine, apart from the arenas that hold values, and validate many values with it.
+// It marks the bytes it has seen in work, at most 2 bits for each byte the value spans.
 //
-// A failure is a *ValidateError, or ErrTooLarge if work would pass its maximum size. It never
-// panics on bad bytes. It trusts v.Type, as Linked says, and may panic if a layout or a link there
+// A failure is a *ValidateError, or ErrTooLarge if work has no room. It never panics on bad bytes. It trusts v.Type, as Linked says, and may panic if a layout or a link there
 // is wrong.
-func Validate(work *Arena, v Value) (uint64, error) {
-	x := validatorOf(work.in(), nil)
+func Validate(work *Work, v Value) (uint64, error) {
+	x := validatorOf(work.start(), nil)
 	x.validate(v.Type, v.View.Arena.Bytes(), v.View.Offset)
 	if x.err != nil {
 		return 0, x.err
@@ -50,41 +46,41 @@ func Validate(work *Arena, v Value) (uint64, error) {
 }
 
 func init() {
-	valid.In = func(l any, index uint32, mem []byte, off uint32, work *arena.Arena, claims valid.Claims) (uint64, uint64, error) {
+	valid.In = func(l any, index uint32, mem []byte, off uint32, work *arena.Work, claims valid.Claims) (uint64, uint64, error) {
 		x := validatorOf(work, claims)
 		x.validate(Type{l.(*Linked), index}, mem, off)
 		return x.result()
 	}
-	valid.List = func(l any, index uint32, mem []byte, ptr, n uint32, work *arena.Arena, claims valid.Claims) (uint64, uint64, error) {
+	valid.List = func(l any, index uint32, mem []byte, ptr, n uint32, work *arena.Work, claims valid.Claims) (uint64, uint64, error) {
 		x := validatorOf(work, claims)
 		x.list(Type{l.(*Linked), index}, mem, ptr, n)
 		return x.result()
 	}
-	valid.Measure = func(l any, index uint32, mem []byte, off uint32, work *arena.Arena) (uint64, uint64) {
+	valid.Measure = func(l any, index uint32, mem []byte, off uint32, work *arena.Work) (uint64, uint64) {
 		x := validatorOf(work, nil)
 		x.measure = true
 		x.validate(Type{l.(*Linked), index}, mem, off)
 		return x.measured()
 	}
-	valid.MeasureList = func(l any, index uint32, mem []byte, ptr, n uint32, work *arena.Arena) (uint64, uint64) {
+	valid.MeasureList = func(l any, index uint32, mem []byte, ptr, n uint32, work *arena.Work) (uint64, uint64) {
 		x := validatorOf(work, nil)
 		x.measure = true
 		x.list(Type{l.(*Linked), index}, mem, ptr, n)
 		return x.measured()
 	}
 	valid.IsContained = isContained
-	valid.Append = func(l any, index uint32, mem []byte, dst *arena.Arena) (uint32, error) {
-		return appendTo(Type{l.(*Linked), index}, mem, dst)
+	valid.Move = func(l any, index uint32, mem []byte, dst *arena.Arena, off uint32) error {
+		return moveTo(Type{l.(*Linked), index}, mem, dst, off)
 	}
-	valid.Contained = func(l any, index uint32, kind uint8, from *arena.Arena, ptr, n uint32, work, dst *arena.Arena) (*arena.Arena, error) {
+	valid.Contained = func(l any, index uint32, kind uint8, from *arena.Arena, ptr, n uint32, work *arena.Work, dst *arena.Arena) (*arena.Arena, error) {
 		a := Arg{Kind: ArgKind(kind), Value: View{(*Arena)(from), ptr}, List: List{(*Arena)(from), ptr, n}}
-		c, err := Type{l.(*Linked), index}.contained(a, (*Arena)(work), (*Arena)(dst))
+		c, err := Type{l.(*Linked), index}.contained(a, work, (*Arena)(dst))
 		return (*arena.Arena)(c), err
 	}
 }
 
 // isContained is valid.IsContained.
-func isContained(l any, index uint32, mem []byte, off uint32, work *arena.Arena) (bool, error) {
+func isContained(l any, index uint32, mem []byte, off uint32, work *arena.Work) (bool, error) {
 	x := validatorOf(work, nil)
 	x.validate(Type{l.(*Linked), index}, mem, off)
 	if x.err != nil {
@@ -93,11 +89,10 @@ func isContained(l any, index uint32, mem []byte, off uint32, work *arena.Arena)
 	return off == Reserved && x.zeroElsewhere(), nil
 }
 
-// free is the free space of a work arena, as the memory a validation claims in.
-type free struct{ work *arena.Arena }
+// free is the free space of a work, as the memory a validation claims in.
+type free struct{ work *arena.Work }
 
 func (f *free) Grow(n int) ([]byte, bool) {
-	f.work.Lendable()
 	if !f.work.GrowFree(uint64(n)) {
 		return nil, false
 	}
@@ -107,7 +102,7 @@ func (f *free) Grow(n int) ([]byte, bool) {
 type validator struct {
 	buf    []byte
 	space  valid.Claims // where the claims are
-	free   free         // the space of a validation that claims in its work arena's free space
+	free   free         // the space of a validation that claims in its work's free space
 	claims []byte       // the claim words: bit j%64 of byte offset j is bit j%64 of word j/64 - lo
 	lo     uint32       // the word of buf that claims start at
 	words  uint32       // the words claims span
@@ -124,13 +119,13 @@ type validator struct {
 	home, away nodes
 }
 
-// validatorOf returns the validator of work, kept in its Scratch, ready for a walk that claims in
-// claims, or in work's free space if claims is nil. A work arena's first validation allocates it.
-func validatorOf(work *arena.Arena, claims valid.Claims) *validator {
-	v, _ := work.Scratch.(*validator)
+// validatorOf returns the validator of work, ready for a walk that claims in claims, or in work's free
+// space if claims is nil.
+func validatorOf(work *arena.Work, claims valid.Claims) *validator {
+	v, _ := work.Validator.(*validator)
 	if v == nil {
 		v = new(validator)
-		work.Scratch = v
+		work.Validator = v
 	}
 	v.free.work, v.space = work, claims
 	if claims == nil {
@@ -508,7 +503,7 @@ func (v *validator) region(off uint32, n uint64, align uint32) *ValidateError {
 	return v.claim(off, uint32(n))
 }
 
-// errArena stops a walk whose work arena is full, after it set v.err.
+// errArena stops a walk whose work is full, after it set v.err.
 var errArena = &ValidateError{}
 
 // claim marks the n > 0 bytes at off as used. It fails overlap if any byte already was or is below
@@ -555,7 +550,7 @@ func (v *validator) claim(off, n uint32) *ValidateError {
 	return nil
 }
 
-// cover grows the window to span words [first, last), or reports false if the work arena has no
+// cover grows the window to span words [first, last), or reports false if the work has no
 // room. It at least doubles the words up to the last claimed one when it grows down, and up to
 // doubles them within the room it has when it grows up. Growing down gives up the free words above
 // them, so the window needs no more than twice the words the value spans.

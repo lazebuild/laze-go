@@ -15,11 +15,11 @@ import (
 	"laze.build/laze/lazewasm"
 )
 
-// Lib is an instance of the module. It keeps nothing between calls but its memory. A call of one of
-// its clients fails busy during another.
+// Lib is an instance of the module. It keeps nothing between calls but its memory. A call
+// fails busy during another.
 type Lib struct {
-	Schemas   *lib.SchemasClient
-	Templates *lib.TemplatesClient
+	Schemas   lib.Schemas
+	Templates lib.Templates
 }
 
 // New returns an instance.
@@ -29,11 +29,11 @@ func New() *Lib {
 	g.m = liblazec.New(g)
 	g.m.X_initialize()
 	// The module is built from the schema of internal/lib, so the hashes are equal.
-	schemas, err := lib.NewSchemasClient(g.host.Export(lib.InterfaceSchemas))
+	schemas, err := lib.NewSchemas(g.host.Export(lib.InterfaceSchemas))
 	if err != nil {
 		panic(err)
 	}
-	templates, err := lib.NewTemplatesClient(g.host.Export(lib.InterfaceTemplates))
+	templates, err := lib.NewTemplates(g.host.Export(lib.InterfaceTemplates))
 	if err != nil {
 		panic(err)
 	}

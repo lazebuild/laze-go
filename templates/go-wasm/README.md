@@ -14,7 +14,7 @@ For a world that exports `bookstore` and imports `shelf`, it writes:
 | Go | Is |
 | --- | --- |
 | `exportGuest(bookstoreHost bookstore.Bookstore)` | sets the host code of each interface the world exports. Call it from an `init` func. |
-| `importShelf` | a `*lazeguest.Import`, the `laze.Implementation` of an import, which a client such as `bookstore.NewShelfClient` calls |
+| `importShelf` | a `*lazeguest.Import`, the `laze.Implementation` of an import, which `bookstore.NewShelf` takes |
 | `//go:wasmexport` funcs | each func of each export, and `laze:guest/info#funcs`, the guest's link info |
 | `//go:wasmimport` funcs | each func of each import |
 
@@ -23,7 +23,7 @@ func init() { exportGuest(store{}) }
 
 func main() {}
 
-var shelf, _ = bookstore.NewShelfClient(importShelf)
+var shelf, _ = bookstore.NewShelf(importShelf)
 ```
 
 ```sh

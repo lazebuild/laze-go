@@ -1010,6 +1010,12 @@ func (b *StringKeysRItem1MapBuilder) Discard() { b.b.Discard() }
 // KeysRItem1 is a view of the record "keys.r[].1".
 type KeysRItem1 struct{ VIEW laze.View }
 
+// NewKeysRItem1 allocates a zero KeysRItem1.
+func NewKeysRItem1(a *laze.Arena) (KeysRItem1, error) {
+	v, err := a.New(1, 1)
+	return KeysRItem1{VIEW: v}, err
+}
+
 // VALUE returns x as a value of its type.
 func (x KeysRItem1) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 25}, View: x.VIEW}

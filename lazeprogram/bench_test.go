@@ -117,7 +117,7 @@ func workloads(tb testing.TB) []workload {
 }
 
 // violations checks v in work and counts its violations.
-func violations(r *lazeprogram.Rules, work *laze.Arena, v laze.Value) (int, error) {
+func violations(r *lazeprogram.Rules, work *laze.Work, v laze.Value) (int, error) {
 	n := 0
 	for _, err := range r.Check(work, v) {
 		if err != nil {
@@ -128,7 +128,7 @@ func violations(r *lazeprogram.Rules, work *laze.Arena, v laze.Value) (int, erro
 	return n, nil
 }
 
-// BenchmarkCheck checks each workload's value, validating it first, in one work arena.
+// BenchmarkCheck checks each workload's value, validating it first, in one Work.
 func BenchmarkCheck(b *testing.B) {
 	for _, w := range workloads(b) {
 		b.Run(w.name, func(b *testing.B) {
@@ -136,7 +136,7 @@ func BenchmarkCheck(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
-			var work laze.Arena
+			var work laze.Work
 			b.ReportAllocs()
 			for b.Loop() {
 				if n, err := violations(r, &work, w.v); err != nil || n != w.violations {
@@ -302,9 +302,8 @@ func newRender(e *lazeprogram.Export, out io.Writer) *pageRender {
 	return &pageRender{e, sinks(e.Interface(), 0, 0, out, func(laze.View) error { return nil })}
 }
 
-func (r *pageRender) render(work *laze.Arena) error {
-	_, err := r.e.Render(context.Background(), work, 0, r.args)
-	return err
+func (r *pageRender) render(work *laze.Work) error {
+	return r.e.Call(context.Background(), work, 0, r.args, laze.View{})
 }
 
 func TestBenchPages(t *testing.T) {
@@ -323,7 +322,7 @@ func TestBenchPages(t *testing.T) {
 			strings.NewReplacer("%20&amp;%20", "%20%26%20", "#ZgotmplZ", "about:invalid#laze")},
 	} {
 		var l bytes.Buffer
-		if err := newRender(c.laze, &l).render(new(laze.Arena)); err != nil {
+		if err := newRender(c.laze, &l).render(new(laze.Work)); err != nil {
 			t.Fatal(err)
 		}
 		var g bytes.Buffer
@@ -340,11 +339,11 @@ func TestBenchPages(t *testing.T) {
 	}
 }
 
-// bench benchmarks f, alone and as name/parallel from GOMAXPROCS goroutines, each with a work
-// arena of its own.
-func bench(b *testing.B, name string, f func(work *laze.Arena) error) {
+// bench benchmarks f, alone and as name/parallel from GOMAXPROCS goroutines, each with a
+// Work of its own.
+func bench(b *testing.B, name string, f func(work *laze.Work) error) {
 	b.Run(name, func(b *testing.B) {
-		var work laze.Arena
+		var work laze.Work
 		b.ReportAllocs()
 		for b.Loop() {
 			if err := f(&work); err != nil {
@@ -355,7 +354,7 @@ func bench(b *testing.B, name string, f func(work *laze.Arena) error) {
 	b.Run(name+"/parallel", func(b *testing.B) {
 		b.ReportAllocs()
 		b.RunParallel(func(pb *testing.PB) {
-			var work laze.Arena
+			var work laze.Work
 			for pb.Next() {
 				if err := f(&work); err != nil {
 					b.Error(err)
@@ -380,7 +379,7 @@ func BenchmarkPage(b *testing.B) {
 		bench(b, c.name, newRender(c.e, io.Discard).render)
 	}
 	ht := htmltemplate.Must(htmltemplate.New("").Parse(listGo))
-	bench(b, "html-template", func(*laze.Arena) error { return ht.Execute(io.Discard, o) })
+	bench(b, "html-template", func(*laze.Work) error { return ht.Execute(io.Discard, o) })
 	tt := texttemplate.Must(texttemplate.New("").Parse(listGo))
 	b.Run("text-template", func(b *testing.B) {
 		b.ReportAllocs()
@@ -397,7 +396,7 @@ func BenchmarkMixedPage(b *testing.B) {
 	d := mixedData()
 	e := loadPage(b, lazeschema.HTML, mixedTypes, mixedPage, "page", d)
 	b.Run("native-html-view", func(b *testing.B) {
-		var work laze.Arena
+		var work laze.Work
 		r := newRender(e, io.Discard)
 		b.ReportAllocs()
 		for b.Loop() {
@@ -424,28 +423,19 @@ func BenchmarkHostCall(b *testing.B) {
 		{"text", "string", "'hello'"},
 	} {
 		decls := `"h":{"$type":"interface","f":{"$type":"func","params":{"x":"` + c.ty + `"},"result":"` + c.ty + `"}}`
-		e, err := exportMain(b, decls, strings.Repeat("{{ h.f("+c.arg+") }}", 1000), func(a *laze.Arena, _ uint32, args []laze.Arg) (uint64, error) {
+		e, err := exportMain(b, decls, strings.Repeat("{{ h.f("+c.arg+") }}", 1000), func(_ uint32, args []laze.Arg, out laze.View) error {
 			if args[0].Kind == laze.ArgScalar {
-				return args[0].Bits, nil
+				out.PutU64(0, args[0].Bits)
+				return nil
 			}
-			v, err := a.New(8, 4)
-			if err != nil {
-				return 0, err
-			}
-			s, err := a.NewString(string(args[0].Bytes))
-			if err != nil {
-				return 0, err
-			}
-			v.PutStr(0, s)
-			return uint64(v.Offset), nil
+			return putText(out, string(args[0].Bytes))
 		})
 		if err != nil {
 			b.Fatal(err)
 		}
 		args := []laze.Arg{{Kind: laze.ArgSink, Sink: io.Discard}}
-		bench(b, c.name, func(work *laze.Arena) error {
-			_, err := e.Render(b.Context(), work, 0, args)
-			return err
+		bench(b, c.name, func(work *laze.Work) error {
+			return e.Call(b.Context(), work, 0, args, laze.View{})
 		})
 	}
 }

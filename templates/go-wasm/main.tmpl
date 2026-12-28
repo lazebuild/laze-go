@@ -40,7 +40,7 @@ import (
 // from an init func.
         {% if size(w.imports) > 0 %}
 //
-// Each interface that the world imports is a *lazeguest.Import, which a client calls:
+// Each interface that the world imports is a *lazeguest.Import, a laze.Implementation:
             {% for x in w.imports %}
 // import{{ gname(x.name) }} for {{ x.module }}.
             {% end %}

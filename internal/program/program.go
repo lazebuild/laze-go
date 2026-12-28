@@ -1066,6 +1066,12 @@ func (b *Uint32ListBuilder) Discard() { b.b.Discard() }
 // Uint32Option is a view of an option of uint32.
 type Uint32Option struct{ VIEW laze.View }
 
+// NewUint32Option allocates a zero Uint32Option.
+func NewUint32Option(a *laze.Arena) (Uint32Option, error) {
+	v, err := a.New(8, 4)
+	return Uint32Option{VIEW: v}, err
+}
+
 // VALUE returns x as a value of its type.
 func (x Uint32Option) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 22}, View: x.VIEW}

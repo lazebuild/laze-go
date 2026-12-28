@@ -6,7 +6,6 @@ import (
 	"strconv"
 
 	"laze.build/laze"
-	"laze.build/laze/internal/arena"
 	"laze.build/laze/internal/valid"
 )
 
@@ -32,8 +31,8 @@ type Ports struct {
 	refused *laze.CallError
 	// broken is how the guest broke the ABI, once it did.
 	broken error
-	// work is the work arena that validates the values of sinks.
-	work laze.Arena
+	// work validates the values of sinks.
+	work laze.Work
 }
 
 // port is a sink or a source. arg holds it.
@@ -213,7 +212,7 @@ func (p *Ports) values(x *port, b []byte) error {
 		clear(rest[:4])
 		a := laze.MakeArena(rest[:n:n], n)
 		v := laze.View{Arena: &a, Offset: laze.Reserved}
-		contained, err := valid.IsContained(x.of.Linked, x.of.Index, rest[:n], laze.Reserved, (*arena.Arena)(&p.work))
+		contained, err := valid.IsContained(x.of.Linked, x.of.Index, rest[:n], laze.Reserved, valid.Work(&p.work))
 		if err != nil {
 			return failed("a value that is not valid: " + err.Error())
 		}

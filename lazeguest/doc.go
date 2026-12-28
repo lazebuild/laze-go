@@ -3,12 +3,12 @@
 //
 // The code that templates/go-wasm generates for a world calls this package. Each export of the
 // guest calls Export with a laze.Implementation of its interface. Each interface that the guest
-// imports is an Import, a laze.Implementation over the wasm imports, so a typed client calls
-// it. World gives the host the guest's link info.
+// imports is an Import, a laze.Implementation over the wasm imports. World gives the host the guest's
+// link info.
 //
 // The package also holds the views of laze:guest, whose interface info every guest exports: its
 // value funcs names each func of the guest with its func hash, so a host checks them once, at
-// instantiate. A host reads it with InfoClient.
+// instantiate. A host reads it with NewInfo.
 //
 // A panic traps, and the host drops a guest that traps. So a call traps on what breaks the ABI,
 // on an implementation's error, and on a result that does not fit in its arena. A domain error

@@ -37,14 +37,14 @@ func run(ctx context.Context) error {
 		return err
 	}
 	export, _ := instance.Export("pages")
-	client, err := pages.NewPagesClient(export)
+	site, err := pages.NewPages(export)
 	if err != nil {
 		return err
 	}
 
 	// For each request.
 	var arena laze.Arena // the reply
-	var work laze.Arena  // scratch space for the render
+	var work laze.Work   // what the render works in
 	reply, err := hello.NewReply(&arena)
 	if err != nil {
 		return err
@@ -58,5 +58,5 @@ func run(ctx context.Context) error {
 		log.Print(lazehtml.Report{VIEW: v})
 		return nil
 	})
-	return client.Home(ctx, &work, reply, os.Stdout, reports)
+	return site.Home(ctx, &work, reply, pages.PagesHomeOutput{Out: os.Stdout, Reports: reports})
 }

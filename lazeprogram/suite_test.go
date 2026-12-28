@@ -50,10 +50,9 @@ type checked struct {
 }
 
 // runCheck checks v with r in work, as the suites write what it found.
-func runCheck(r *Rules, work *laze.Arena, v laze.Value) (checked, error) {
+func runCheck(r *Rules, work *laze.Work, v laze.Value) (checked, error) {
 	var got checked
-	var spent laze.Spent
-	for x, err := range (CheckOptions{Spent: &spent}).Check(r, work, v) {
+	for x, err := range r.Check(work, v) {
 		var le *CheckError
 		switch {
 		case errors.As(err, &le):
@@ -64,7 +63,7 @@ func runCheck(r *Rules, work *laze.Arena, v laze.Value) (checked, error) {
 			got.Violations = append(got.Violations, violationOf(x))
 		}
 	}
-	got.Steps, got.Bytes = spent.Steps, spent.Bytes
+	got.Steps, got.Bytes = work.Spent.Steps, work.Spent.Bytes
 	return got, nil
 }
 
@@ -151,7 +150,7 @@ func runCase(t *testing.T, l *laze.Linked, c *programCase) string {
 	raw := lazetest.Unhex(t, c.Arena)
 	a := laze.MakeArena(raw, uint32(len(raw)))
 	v := laze.Value{Type: ty, View: laze.View{Arena: &a, Offset: c.Root}}
-	var work laze.Arena
+	var work laze.Work
 	r, err := NewRules(ty)
 	if err != nil {
 		t.Fatal(err)
@@ -170,7 +169,7 @@ func runCase(t *testing.T, l *laze.Linked, c *programCase) string {
 	if !reflect.DeepEqual(got, want) {
 		return fmt.Sprintf("got %+v, want %+v", got, want)
 	}
-	// A check that finds nothing allocates nothing once the work arena has grown. Averaging
+	// A check that finds nothing allocates nothing once the Work has grown. Averaging
 	// over 10 runs hides only an allocation of another goroutine of the process.
 	if len(got.Violations) == 0 && got.Limit == "" {
 		if n := testing.AllocsPerRun(10, func() {

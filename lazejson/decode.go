@@ -96,11 +96,11 @@ type decoder struct {
 	// look is where the object starts that a tagged variant reads again once it finds its tag, and key
 	// where a text starts that the decoder still reads in the window. Each is none if there is none.
 	look, key uint32
-	// src is what is left of a text that is read, until it ends, and work the arena whose free space
+	// src is what is left of a text that is read, until it ends, and work the memory whose free space
 	// holds the window. failed is the fault that reading ended with, if it did, whatever came of the
 	// text before it, and err is src's error that it is for.
 	src    io.Reader
-	work   *arena.Arena
+	work   *arena.Work
 	failed fault
 	err    error
 	a      *arena.Arena
@@ -136,9 +136,9 @@ func (d *decoder) decode(t laze.Type, in []byte, a *laze.Arena) (uint32, fault) 
 
 // decodeFrom decodes what r reads as decode does it in memory, through a window in work. It returns
 // r's error if that ended it.
-func (d *decoder) decodeFrom(t laze.Type, r io.Reader, work *arena.Arena, a *laze.Arena) (uint32, fault, error) {
-	work.Borrow()
-	defer work.Return()
+func (d *decoder) decodeFrom(t laze.Type, r io.Reader, work *arena.Work, a *laze.Arena) (uint32, fault, error) {
+	work.Begin()
+	defer work.End()
 	work.GrowFree(windowSize)
 	d.src, d.work = r, work
 	off, e := d.decode(t, work.Free()[:0], a)

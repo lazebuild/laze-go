@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -64,21 +63,17 @@ func (e echo) Interface() laze.Interface { return e.x }
 
 func (echo) Height() uint32 { return 0 }
 
-func (e echo) Call(_ context.Context, a *laze.Arena, member uint32, args []laze.Arg, _ laze.CallOptions) (uint64, error) {
+func (e echo) Call(_ context.Context, _ *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
 	if e.x.MemberName(member) == "say" {
 		_, err := args[1].Sink.Write(args[0].Bytes)
-		return 0, err
+		return err
 	}
-	h, err := a.New(8, 4)
+	s, err := out.Arena.NewString(string(args[0].Bytes))
 	if err != nil {
-		return 0, err
+		return err
 	}
-	s, err := a.NewString(string(args[0].Bytes))
-	if err != nil {
-		return 0, err
-	}
-	h.PutStr(0, s)
-	return 0, nil
+	out.PutStr(0, s)
+	return nil
 }
 
 // must returns v, and panics, failing the test, if err is not nil.
@@ -168,7 +163,7 @@ func given(t laze.Type, v json.RawMessage) (laze.Arg, func() any) {
 	case port.Values != nil:
 		took := []any{}
 		put := func(v laze.View) error {
-			took = append(took, string(must(new(lazejson.Codec).MarshalAppend(nil, new(laze.Arena), laze.Value{Type: t.Elem(), View: v}))))
+			took = append(took, string(must(new(lazejson.Codec).MarshalAppend(nil, new(laze.Work), laze.Value{Type: t.Elem(), View: v}))))
 			return nil
 		}
 		return laze.Arg{Kind: laze.ArgValues, Values: laze.ValuesFunc(put)}, func() any { return took }
@@ -210,18 +205,24 @@ func TestSuites(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				var out laze.Arena
+				var a laze.Arena
+				var work laze.Work
 				for _, call := range c.Calls {
 					j, _ := x.Member(call.Member)
 					var args []laze.Arg
 					var took []func() any
 					for p, v := range call.Args {
-						a, f := given(x.ParamType(j, uint32(p)), v)
-						if args = append(args, a); f != nil {
+						arg, f := given(x.ParamType(j, uint32(p)), v)
+						if args = append(args, arg); f != nil {
 							took = append(took, f)
 						}
 					}
-					bits, err := laze.Call(ctx, export, &out, j, args, laze.CallOptions{})
+					ty, returns := x.MemberType(j)
+					var out laze.View
+					if returns {
+						out = must(ty.New(&a))
+					}
+					err := export.Call(ctx, &work, j, args, out)
 					switch {
 					case call.Error == "refused":
 						if e := (*laze.CallError)(nil); !errors.As(err, &e) || e.Code != "refused" || !errors.Is(err, errGone) {
@@ -234,7 +235,7 @@ func TestSuites(t *testing.T) {
 					case err != nil:
 						t.Fatal(err)
 					case call.Result != "":
-						if got := result(x, j, bits, &out); got != call.Result {
+						if got := result(ty, out); got != call.Result {
 							t.Errorf("%s, want %s", got, call.Result)
 						}
 					}
@@ -255,21 +256,16 @@ func equalJSON(a, b []byte) bool {
 	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
 }
 
-// result returns the JSON of the result bits of member j of x: a u32, or the offset of a value in out.
-func result(x laze.Interface, j uint32, bits uint64, out *laze.Arena) string {
-	ty, _ := x.MemberType(j)
-	if ty.ArgKind() == laze.ArgScalar {
-		return strconv.FormatUint(bits, 10)
-	}
-	v := laze.Value{Type: ty, View: laze.View{Arena: out, Offset: uint32(bits)}}
-	return string(must(new(lazejson.Codec).MarshalAppend(nil, new(laze.Arena), v)))
+// result returns the JSON of the result of type ty at out.
+func result(ty laze.Type, out laze.View) string {
+	return string(must(new(lazejson.Codec).MarshalAppend(nil, new(laze.Work), laze.Value{Type: ty, View: out})))
 }
 
 // books is the host's shelf of one book.
 type books struct{ book bookstore.Book }
 
-func (b books) Find(_ context.Context, _ *laze.Arena, path []byte, out bookstore.BookOption) error {
-	if bytes.Equal(b.book.Path().Bytes(), path) {
+func (b books) Find(_ context.Context, _ *laze.Work, in []byte, out bookstore.BookOption) error {
+	if bytes.Equal(b.book.Path().Bytes(), in) {
 		return laze.CopyAt(out.Init().VIEW, b.book.VALUE())
 	}
 	return nil
@@ -334,11 +330,12 @@ func TestGuests(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		client, err := bookstore.NewBookstoreClient(export)
+		store, err := bookstore.NewBookstore(export)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var out laze.Arena
+		var work laze.Work
 		for _, garbage := range []uint32{0, 13} {
 			for _, w := range want {
 				var a laze.Arena
@@ -347,11 +344,11 @@ func TestGuests(t *testing.T) {
 				req.SetPath(must(a.NewString("a path that the request no longer has")))
 				req.SetPath(must(a.NewString(w[0])))
 				for _, to := range []*laze.Arena{&out, &a} {
-					res, err := client.GetBook(ctx, to, req)
-					if err != nil {
+					res := must(bookstore.NewGetBookResult(to))
+					if err := store.GetBook(ctx, &work, req, res); err != nil {
 						t.Fatalf("%s: %v", name, err)
 					}
-					got, err := new(lazejson.Codec).MarshalAppend(nil, new(laze.Arena), res.VALUE())
+					got, err := new(lazejson.Codec).MarshalAppend(nil, new(laze.Work), res.VALUE())
 					if err != nil || string(got) != w[1] {
 						t.Errorf("%s, %s, after %d bytes: %s, %v", name, w[0], garbage, got, err)
 					}
@@ -364,7 +361,8 @@ func TestGuests(t *testing.T) {
 // A request whose path was set twice is not contained, so it crosses as a typed copy, without the
 // first path.
 func TestReplacedTextStaysBehind(t *testing.T) {
-	var a, work, cp laze.Arena
+	var a, cp laze.Arena
+	var work laze.Work
 	req := must(bookstore.NewGetBookRequest(&a))
 	req.SetPath(must(a.NewString("publishers/secret/books/first")))
 	req.SetPath(must(a.NewString("publishers/lazebuild/books/good-omens")))
@@ -387,8 +385,8 @@ func (b *back) Interface() laze.Interface { return probe }
 
 func (b *back) Height() uint32 { return 0 }
 
-func (b *back) Call(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg, o laze.CallOptions) (uint64, error) {
-	return b.export.Call(ctx, a, member, args, o)
+func (b *back) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
+	return b.export.Call(ctx, work, member, args, out)
 }
 
 var probeInfo = []funcInfo{{"example:abi/probe#echo", "echo", false}, {"example:abi/probe#point", "point", false}}
@@ -414,8 +412,8 @@ func TestBusy(t *testing.T) {
 	if b.export, err = in.Export(probe); err != nil {
 		t.Fatal(err)
 	}
-	var out laze.Arena
-	_, err = b.export.Call(ctx, &out, 0, []laze.Arg{{Kind: laze.ArgText, Bytes: []byte("hi")}}, laze.CallOptions{})
+	ty, _ := probe.MemberType(0)
+	err = b.export.Call(ctx, new(laze.Work), 0, []laze.Arg{{Kind: laze.ArgText, Bytes: []byte("hi")}}, must(ty.New(new(laze.Arena))))
 	if err == nil || !strings.Contains(err.Error(), "busy") {
 		t.Errorf("%v, want busy", err)
 	}
@@ -442,8 +440,8 @@ func TestBusyInRealloc(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out laze.Arena
-	if _, err := export.Call(ctx, &out, 1, nil, laze.CallOptions{}); err == nil || !strings.Contains(err.Error(), "busy") {
+	ty, _ := probe.MemberType(1)
+	if err := export.Call(ctx, new(laze.Work), 1, nil, must(ty.New(new(laze.Arena)))); err == nil || !strings.Contains(err.Error(), "busy") {
 		t.Errorf("%v, want busy", err)
 	}
 }
@@ -477,12 +475,11 @@ func TestRefusedArgumentsLeaveNoBuffer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out laze.Arena
+	var work laze.Work
 	call := func(on byte) error {
 		mem := laze.MakeArena([]byte{0, 0, 0, 0, 0, 0, 0, 0, on}, 9)
 		args := []laze.Arg{{Kind: laze.ArgText, Bytes: []byte("hi")}, {Kind: laze.ArgValue, Value: laze.View{Arena: &mem, Offset: laze.Reserved}}}
-		_, err := export.Call(ctx, &out, 0, args, laze.CallOptions{})
-		return err
+		return export.Call(ctx, &work, 0, args, laze.View{})
 	}
 	for range 3 {
 		var e *laze.CallError

@@ -48,11 +48,11 @@ func satAdd(a, b uint64) uint64 {
 	return a + b
 }
 
-// Spent is what a run spent of its Limits.
+// Spent is what checks and renders spent of their Limits.
 type Spent struct {
-	// Steps is the steps it took.
+	// Steps is the steps they took.
 	Steps uint64
-	// Bytes is the bytes of the values it built. A check's are the most that one rule built.
+	// Bytes is the bytes of the values they built. A check's are the most that one rule built.
 	Bytes uint64
 }
 

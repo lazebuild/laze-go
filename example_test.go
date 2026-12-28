@@ -78,7 +78,8 @@ func ExampleBuilder() {
 // Two fields that are set to one handle share its bytes. Validate refuses such a value, and Copy
 // gives each field bytes of its own.
 func ExampleCopy() {
-	var a, work, out laze.Arena
+	var a, out laze.Arena
+	var work laze.Work
 	author, err := books.NewAuthor(&a)
 	if err != nil {
 		panic(err)
@@ -105,8 +106,8 @@ func ExampleCopy() {
 
 type greeter struct{}
 
-func (greeter) Greet(ctx context.Context, a *laze.Arena, who hello.User, out hello.Reply) error {
-	greeting, err := a.NewString("Hello, " + who.Name().String())
+func (greeter) Greet(ctx context.Context, work *laze.Work, in hello.User, out hello.Reply) error {
+	greeting, err := out.VIEW.Arena.NewString("Hello, " + in.Name().String())
 	if err != nil {
 		return err
 	}
@@ -114,11 +115,11 @@ func (greeter) Greet(ctx context.Context, a *laze.Arena, who hello.User, out hel
 	return nil
 }
 
-// For the interface greeter of a schema, laze gen writes the Go interface Greeter, which host code
-// implements, and GreeterClient, which calls any Implementation: this host code, an export of a
-// template set, or a wasm guest.
+// For the interface greeter of a schema, laze gen writes the Go interface Greeter. Host code implements
+// it, and NewGreeter returns one that calls any Implementation: this host code, an export of a template
+// set, or a wasm guest.
 func ExampleImplementation() {
-	client, err := hello.NewGreeterClient(hello.ImplementGreeter(greeter{}))
+	g, err := hello.NewGreeter(hello.ImplementGreeter(greeter{}))
 	if err != nil {
 		panic(err)
 	}
@@ -133,8 +134,12 @@ func ExampleImplementation() {
 	}
 	user.SetName(name)
 
-	reply, err := client.Greet(context.Background(), &out, user)
+	reply, err := hello.NewReply(&out)
 	if err != nil {
+		panic(err)
+	}
+	var work laze.Work
+	if err := g.Greet(context.Background(), &work, user, reply); err != nil {
 		panic(err)
 	}
 	fmt.Println(reply.Greeting())

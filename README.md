@@ -84,7 +84,7 @@ func main() {
 func greet(rules *lazeprogram.Rules, request []byte) ([]byte, error) {
 	// A server keeps these for each goroutine, and resets arena for each request.
 	var arena laze.Arena // the request and its reply
-	var work laze.Arena  // scratch space for the check and the codec
+	var work laze.Work   // what the check and the codec work in
 	var codec lazejson.Codec
 
 	// Decode the JSON into the arena.
@@ -142,14 +142,14 @@ for i, author := range book.Authors().All() {
 
 ## Interfaces
 
-A schema declares funcs too, in interfaces. For `greeter`, the generated code has the Go interface
-`Greeter`, which your code implements, and `GreeterClient`, which calls any implementation of it:
+A schema declares funcs too, in interfaces. Each func reads its `in` and writes its `out`. For `greeter`, the
+generated code has the Go interface `Greeter`, which your code implements:
 
 ```go
 type greeter struct{}
 
-func (greeter) Greet(ctx context.Context, a *laze.Arena, who hello.User, out hello.Reply) error {
-	greeting, err := a.NewString("Hello, " + who.Name().String())
+func (greeter) Greet(ctx context.Context, work *laze.Work, in hello.User, out hello.Reply) error {
+	greeting, err := out.VIEW.Arena.NewString("Hello, " + in.Name().String())
 	if err != nil {
 		return err
 	}
@@ -158,27 +158,27 @@ func (greeter) Greet(ctx context.Context, a *laze.Arena, who hello.User, out hel
 }
 ```
 
+`NewGreeter` returns a `Greeter` that calls any implementation. It is host code here, and it may be a template
+or a Wasm guest:
+
 ```go
-client, err := hello.NewGreeterClient(hello.ImplementGreeter(greeter{}))
+g, err := hello.NewGreeter(hello.ImplementGreeter(greeter{}))
 if err != nil {
 	return err
 }
-var arena laze.Arena // one for each goroutine
 
-for _, user := range users {
-	arena.Reset()
-	reply, err := client.Greet(ctx, &arena, user)
-	if err != nil {
-		return err
-	}
-	fmt.Println(reply.Greeting())
+reply, err := hello.NewReply(&arena)
+if err != nil {
+	return err
 }
+if err := g.Greet(ctx, &work, user, reply); err != nil {
+	return err
+}
+fmt.Println(reply.Greeting())
 ```
 
-The reply is allocated in the arena that you pass. Each call adds to it, so earlier replies stay until you reset
-it. A request may be in the same arena, and then a reset drops the request too.
-
-The caller does not know what runs the func. It is host code here, and it may be a template or a Wasm guest.
+You make the reply, so it is in the arena that you choose. `work` is only the memory that the call needs while it
+runs.
 
 ## Templates
 
@@ -201,14 +201,14 @@ go tool laze compile --html -t templates -use schema.json -o pages.laze
 set, err := lazeprogram.LoadSet(file, &pages.Compiled)
 instance, err := lazeprogram.Instantiate(ctx, set)
 export, _ := instance.Export("pages")
-client, err := pages.NewPagesClient(export)
+site, err := pages.NewPages(export)
 
-// The page goes to w, so the arena is only scratch space.
-err = client.Home(ctx, &work, reply, w, reports) // <h1>Hello, Ada</h1>
+out := pages.PagesHomeOutput{Out: w, Reports: reports}
+err = site.Home(ctx, &work, reply, out) // <h1>Hello, Ada</h1>
 ```
 
 A set of HTML templates escapes each value for its place in the page. A render that takes too many steps
-or too much memory stops at a limit, which `export.Limits` sets. [`examples/pages`](examples/pages) is the
+or too much memory stops at a limit, which `work.Limits` sets. [`examples/pages`](examples/pages) is the
 whole program.
 
 ## Wasm guests

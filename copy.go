@@ -47,25 +47,28 @@ func copyTo(t Type, dst *arena.Arena, src []byte, off uint32) (uint32, error) {
 	return at, nil
 }
 
-// appendTo adds the values of mem, a valid contained value of type t, to dst, and returns the value's
-// offset there. It copies the bytes whole, and adds the distance they moved to each pointer. It fails
-// with ErrTooLarge if dst has no room.
-func appendTo(t Type, mem []byte, dst *arena.Arena) (uint32, error) {
-	at, ok := dst.Alloc(uint32(len(mem)-Reserved), 8)
+// moveTo moves mem, a valid contained value of type t, to the zero value at off of dst, and adds what
+// it points to to dst. It copies the bytes whole, and adds the distance they moved to each pointer. It
+// fails with ErrTooLarge if dst has no room.
+func moveTo(t Type, mem []byte, dst *arena.Arena, off uint32) error {
+	t = t.Deref()
+	// What the value points to is past it, and keeps its place from a multiple of 8.
+	end := Reserved + t.node().size()
+	pad := end % 8
+	at, ok := dst.Alloc(pad+uint32(len(mem))-end, 8)
 	if !ok {
-		return 0, ErrTooLarge
+		return ErrTooLarge
 	}
-	b := dst.Bytes()[at-Reserved:]
-	copy(b[Reserved:], mem[Reserved:])
-	if at != Reserved {
-		var work [32]copyWork
-		r := relocator{mem: b, delta: at - Reserved, work: work[:0]}
-		r.run(t.Deref())
-	}
-	return at, nil
+	b := dst.Bytes()
+	copy(b[at+pad:], mem[end:])
+	copy(b[off:], mem[Reserved:end])
+	var work [32]copyWork
+	r := relocator{mem: b, delta: at + pad - end, work: append(work[:0], copyWork{t: t, off: off, n: 1})}
+	r.run()
+	return nil
 }
 
-// relocator adds delta to each pointer of a value in mem, whose offsets count from its start.
+// relocator adds delta to each pointer of a value in mem, once the values pointed to have moved as far.
 type relocator struct {
 	mem   []byte
 	delta uint32
@@ -73,9 +76,8 @@ type relocator struct {
 	work []copyWork
 }
 
-// run moves the pointers of the value of type t at Reserved.
-func (r *relocator) run(t Type) {
-	r.work = append(r.work, copyWork{t: t, off: Reserved, n: 1})
+// run moves the pointers of the values in work.
+func (r *relocator) run() {
 	for len(r.work) > 0 {
 		w := &r.work[len(r.work)-1]
 		t, off := w.t, w.off
@@ -120,12 +122,13 @@ func (r *relocator) value(t Type, off uint32) {
 	}
 }
 
-// pointer moves the pointer at off to count values, and returns where they are in mem. A pointer to
-// none points at no region, and stays.
+// pointer moves the pointer at off to count values, and returns it. A pointer to none points at no
+// region, and stays.
 func (r *relocator) pointer(off, count uint32) uint32 {
 	ptr := binary.LittleEndian.Uint32(r.mem[off:])
 	if count > 0 {
-		binary.LittleEndian.PutUint32(r.mem[off:], ptr+r.delta)
+		ptr += r.delta
+		binary.LittleEndian.PutUint32(r.mem[off:], ptr)
 	}
 	return ptr
 }

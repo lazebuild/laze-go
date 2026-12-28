@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"laze.build/laze"
-	"laze.build/laze/internal/arena"
 	"laze.build/laze/internal/lazetest"
 	"laze.build/laze/internal/valid"
 	"laze.build/laze/lazejson"
@@ -36,7 +35,7 @@ func TestContained(t *testing.T) {
 	}
 	lazetest.ReadSuite(t, "abi/contained.json", &suite)
 	l := link(t, suite.Schema)
-	var work laze.Arena
+	var work laze.Work
 	for _, c := range suite.Cases {
 		ty, ok := l.Lookup(c.Type)
 		if !ok {
@@ -57,7 +56,7 @@ func TestContained(t *testing.T) {
 			a := laze.MakeArena(b, uint32(len(b)))
 			v = laze.Value{Type: ty, View: laze.View{Arena: &a, Offset: c.Off}}
 		}
-		contained, err := valid.IsContained(ty.Linked, ty.Index, v.View.Arena.Bytes(), v.View.Offset, (*arena.Arena)(&work))
+		contained, err := valid.IsContained(ty.Linked, ty.Index, v.View.Arena.Bytes(), v.View.Offset, valid.Work(&work))
 		switch {
 		case c.Error != "":
 			if err == nil || err.Error() != c.Error {
@@ -138,8 +137,7 @@ func TestBadText(t *testing.T) {
 	g := new(guest)
 	h := lazewasm.NewHost(g)
 	call := func(text string) error {
-		_, err := h.Call(context.Background(), x, new(laze.Arena), 0, []laze.Arg{{Kind: laze.ArgText, Bytes: []byte(text)}})
-		return err
+		return h.Export(x).Call(context.Background(), new(laze.Work), 0, []laze.Arg{{Kind: laze.ArgText, Bytes: []byte(text)}}, laze.View{})
 	}
 	if err := call("a\xff"); err == nil || g.calls != 0 {
 		t.Errorf("text that is not UTF-8: %v after %d calls", err, g.calls)

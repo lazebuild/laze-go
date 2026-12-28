@@ -44,7 +44,7 @@ func TestRealloc(t *testing.T) {
 }
 
 // fill is host code of the interface probe, whose func echo writes a result of size bytes, and whose
-// func point writes the point 1, 2 after a string of size bytes and before another string.
+// func point writes the point 1, 2 and a string that it does not hold.
 type fill struct {
 	x    laze.Interface
 	size uint32
@@ -54,32 +54,21 @@ func (f fill) Interface() laze.Interface { return f.x }
 
 func (f fill) Height() uint32 { return 0 }
 
-func (f fill) Call(_ context.Context, a *laze.Arena, member uint32, args []laze.Arg, _ laze.CallOptions) (uint64, error) {
+func (f fill) Call(_ context.Context, _ *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
 	if member == 1 {
-		if _, err := a.NewString(strings.Repeat("x", int(f.size))); err != nil {
-			return 0, err
-		}
-		v, err := a.New(8, 4)
-		if err != nil {
-			return 0, err
-		}
-		v.PutU32(0, 1)
-		v.PutU32(4, 2)
-		_, err = a.NewString("after")
-		return uint64(v.Offset), err
+		out.PutU32(0, 1)
+		out.PutU32(4, 2)
+		_, err := out.Arena.NewString("unused")
+		return err
 	}
-	h, err := a.New(8, 4)
+	b, err := out.Arena.NewList(f.size, 1, 1)
 	if err != nil {
-		return 0, err
-	}
-	b, err := a.NewList(f.size, 1, 1)
-	if err != nil {
-		return 0, err
+		return err
 	}
 	copy(b.Bytes(), args[0].Bytes)
-	h.PutU32(0, b.Offset())
-	h.PutU32(4, uint32(len(args[0].Bytes)))
-	return uint64(h.Offset), nil
+	out.PutU32(0, b.Offset())
+	out.PutU32(4, uint32(len(args[0].Bytes)))
+	return nil
 }
 
 // The guest gives a result's text, and a value at laze.Reserved of bytes that hold nothing else. It
@@ -102,14 +91,12 @@ func TestExport(t *testing.T) {
 		t.Errorf("a result of %d bytes at %d, with the pair %v", r.n, r.at, pair)
 	}
 	Realloc(r.at, r.n, 1, 0)
-	for _, before := range []uint32{0, 6} {
-		Export(fill{probe, before}, 1, nil)
-		r = state.held[1]
-		if want := []byte{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0}; !bytes.Equal(r.b[:r.n], want) {
-			t.Errorf("a point of the bytes %v, want %v", r.b[:r.n], want)
-		}
-		Realloc(r.at, r.n, 1, 0)
+	Export(fill{x: probe}, 1, nil)
+	r = state.held[1]
+	if want := []byte{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0}; !bytes.Equal(r.b[:r.n], want) {
+		t.Errorf("a point of the bytes %v, want %v", r.b[:r.n], want)
 	}
+	Realloc(r.at, r.n, 1, 0)
 	traps(t, "no room", func() { Export(fill{probe, lazewasm.MaxLen}, 0, []uint64{uint64(p), uint64(len(in))}) })
 	Realloc(p, uint32(len(in)), 1, 0)
 }
@@ -121,10 +108,9 @@ type broken struct {
 	refused bool
 }
 
-func (b broken) Call(_ context.Context, a *laze.Arena, _ uint32, _ []laze.Arg, _ laze.CallOptions) (uint64, error) {
+func (b broken) Call(context.Context, *laze.Work, uint32, []laze.Arg, laze.View) error {
 	state.refused = b.refused
-	v, err := a.New(4, 4)
-	return uint64(v.Offset), err
+	return nil
 }
 
 // A result that is not valid traps, but not after a refusal, when the host discards the result.
@@ -145,8 +131,7 @@ func TestExportInvalidResult(t *testing.T) {
 	state.refused = false
 }
 
-// An Import passes the address of an argument that is in the call's arena, which validating the next
-// argument must not move.
+// An Import passes the address of a contained argument, not of a copy.
 func TestImportArgumentStays(t *testing.T) {
 	doc := `{"$schema":"laze:schema","$package":"example:abi","names":{"$type":"list","of":"string"},"probe":{"$type":"interface","f":{"$type":"func","params":{"x":"names","y":"names"}}}}`
 	l, err := lazetest.Build(doc, lazetest.NoDocuments)
@@ -168,11 +153,11 @@ func TestImportArgumentStays(t *testing.T) {
 	f := NewImport(probe, func(raw []uint64) uint64 {
 		called = true
 		if uint32(raw[0]) != addr(a.Bytes()) || uint32(raw[2]) != addr(b.Bytes()) {
-			t.Error("an argument moved after it was lowered")
+			t.Error("an argument is a copy")
 		}
 		return 0
 	})
-	if _, err := laze.Call(context.Background(), f, &a, 0, args, laze.CallOptions{}); err != nil || !called {
+	if err := f.Call(context.Background(), new(laze.Work), 0, args, laze.View{}); err != nil || !called {
 		t.Errorf("called %v, %v", called, err)
 	}
 }

@@ -197,18 +197,18 @@ var (
 )
 
 // Lower returns the bytes that arg, of type t in memory, passes as: the text, the bytes of a list
-// of u8, or a contained value's arena. It validates a value with work as its work arena, and copies
-// one that is not contained into cp, which it empties first. So is a value that shares memory, whose
+// of u8, or a contained value's arena. It validates a value, and copies one that is not contained into
+// cp, which it empties first. So is a value that shares memory, whose
 // copy holds a copy of each shared place.
 //
 // It fails too_large if the bytes are MaxLen or more, or work or cp has no room, and call_failed if
 // arg is not valid. Text must be UTF-8.
-func Lower(t laze.Type, arg laze.Arg, work, cp *laze.Arena) ([]byte, error) {
+func Lower(t laze.Type, arg laze.Arg, work *laze.Work, cp *laze.Arena) ([]byte, error) {
 	return lower(t, arg, work, cp, "an argument")
 }
 
 // lower is Lower of arg, which errors call name.
-func lower(t laze.Type, arg laze.Arg, work, cp *laze.Arena, name string) ([]byte, error) {
+func lower(t laze.Type, arg laze.Arg, work *laze.Work, cp *laze.Arena, name string) ([]byte, error) {
 	if arg.Kind != t.ArgKind() {
 		return nil, mismatch
 	}
@@ -225,7 +225,7 @@ func lower(t laze.Type, arg laze.Arg, work, cp *laze.Arena, name string) ([]byte
 			v = arg.List.View()
 		}
 		a, err := valid.Contained(t.Linked, t.Index, uint8(arg.Kind), (*arena.Arena)(v.Arena), v.Offset, arg.List.Len(),
-			(*arena.Arena)(work), (*arena.Arena)(cp))
+			valid.Work(work), (*arena.Arena)(cp))
 		if err == laze.ErrTooLarge {
 			return nil, errTooLarge
 		}
@@ -242,7 +242,7 @@ func lower(t laze.Type, arg laze.Arg, work, cp *laze.Arena, name string) ([]byte
 
 // LowerResult returns the bytes that v, a result in memory of type t, passes as, in the way that Lower
 // does for an argument. They hold the result alone, and nothing else of v's arena.
-func LowerResult(t laze.Type, v laze.View, work, cp *laze.Arena) ([]byte, error) {
+func LowerResult(t laze.Type, v laze.View, work *laze.Work, cp *laze.Arena) ([]byte, error) {
 	var arg laze.Arg
 	switch k := t.ArgKind(); k {
 	case laze.ArgText, laze.ArgBytes:
@@ -253,32 +253,26 @@ func LowerResult(t laze.Type, v laze.View, work, cp *laze.Arena) ([]byte, error)
 	return lower(t, arg, work, cp, "the result")
 }
 
-// Lift adds the result in memory of type t, the bytes b that a call returned, to out, and returns its
-// offset there: a value with its pointers moved, or text or the bytes of a list of u8 as a value. Text
-// must be UTF-8. A value must be valid, so a caller that does not trust the other side validates it
-// in b first.
+// Lift writes the result in memory of type t, the bytes b that a call returned, to out, a zero value of
+// t, and adds what it points to to out's arena. Text must be UTF-8. A value must be valid, so a caller
+// that does not trust the other side validates it in b first.
 //
-// It fails too_large if out has no room.
-func Lift(t laze.Type, b []byte, out *laze.Arena) (uint64, error) {
+// It fails too_large if out's arena has no room.
+func Lift(t laze.Type, b []byte, out laze.View) error {
 	switch t.ArgKind() {
 	case laze.ArgText, laze.ArgBytes:
 		if t.ArgKind() == laze.ArgText && !utf8.Valid(b) {
-			return 0, errText
+			return errText
 		}
-		v, err := out.New(8, 4)
+		l, err := out.Arena.NewBytes(b)
 		if err != nil {
-			return 0, errTooLarge
+			return errTooLarge
 		}
-		l, err := out.NewBytes(b)
-		if err != nil {
-			return 0, errTooLarge
-		}
-		v.PutList(0, l)
-		return uint64(v.Offset), nil
+		out.PutList(0, l)
+		return nil
 	}
-	off, err := valid.Append(t.Linked, t.Index, b, (*arena.Arena)(out))
-	if err != nil {
-		return 0, errTooLarge
+	if valid.Move(t.Linked, t.Index, b, (*arena.Arena)(out.Arena), out.Offset) != nil {
+		return errTooLarge
 	}
-	return uint64(off), nil
+	return nil
 }

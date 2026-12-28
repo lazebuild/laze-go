@@ -8,10 +8,10 @@ JSON.
 
 | Path | Holds |
 | --- | --- |
-| `gen/go/bookstore` | `laze gen`'s views of `example:bookstore` and its `.laze` file, with the `Bookstore` and `Shelf` interfaces, their `Implement` funcs and their clients |
+| `gen/go/bookstore` | `laze gen`'s views of `example:bookstore` and its `.laze` file, with the `Bookstore` and `Shelf` interfaces and their `Implement` and `New` funcs |
 | `go-guest/guest_wasip1.go` | `laze gen`'s guest of the world `guest`, from `templates/go-wasm` |
-| `go-guest/main_wasip1.go` | the guest's code: `Bookstore` over a `ShelfClient` of the host's shelf |
-| `wasmhost` | laze-go's `lazewasm.Host` on wazero: `Instantiate` links a guest to host code of its imports, and `Export` gives a `laze.Implementation` that a client calls |
+| `go-guest/main_wasip1.go` | the guest's code: `Bookstore`, which calls the host's `Shelf` |
+| `wasmhost` | laze-go's `lazewasm.Host` on wazero: `Instantiate` links a guest to host code of its imports, and `Export` gives a `laze.Implementation` |
 | `go-host` | the host |
 
 It builds against this repository through a `replace`, and reads the release of laze that

@@ -7,7 +7,6 @@ import (
 	"sync"
 
 	"laze.build/laze"
-	"laze.build/laze/internal/arena"
 	"laze.build/laze/internal/valid"
 )
 
@@ -30,7 +29,7 @@ type Guest interface {
 	Func(ctx context.Context, x laze.Interface, member uint32, params []uint64) (uint64, error)
 }
 
-// Host is the host's side of the call ABI for one instance of a guest: Call calls the guest's
+// Host is the host's side of the call ABI for one instance of a guest: Export gives the guest's
 // exports, and Serve serves the calls of its imports. Ports serves the guest's fd_write and fd_read
 // of the sinks and sources of the call in progress.
 //
@@ -42,8 +41,6 @@ type Host struct {
 	guest Guest
 	// mu is held by a call of an export, and guards what follows and Ports.
 	mu sync.Mutex
-	// work is the work arena that validates arguments and results.
-	work laze.Arena
 	// copies are the arenas of the arguments that are not contained, copied.
 	copies [maxMemory]laze.Arena
 	// broken is why the instance is broken, once it is.
@@ -51,18 +48,20 @@ type Host struct {
 
 	// serving is held by a call of an import, which is in a call of an export.
 	serving sync.Mutex
-	// out holds the result of the import's code, with the arenas of its validation and its copy,
-	// and arenas and args hold its arguments.
-	out, check, copied laze.Arena
-	arenas             [maxMemory]laze.Arena
-	args               [maxParams]laze.Arg
+	// work is what the import's code works in, out holds its result, copied a copy of it, and arenas
+	// and args its arguments.
+	work        laze.Work
+	out, copied laze.Arena
+	arenas      [maxMemory]laze.Arena
+	args        [maxParams]laze.Arg
 }
 
 // NewHost returns the host's side of guest.
 func NewHost(guest Guest) *Host { return &Host{guest: guest} }
 
-// Export returns x, an interface that the guest exports, as an implementation whose calls are those
-// of Call. The caller has compared the guest's func hashes of x's members with x's own
+// Export returns x, an interface that the guest exports, as an implementation. A call validates each
+// argument in memory, and copies it into the guest. Then it validates the result where the guest has it,
+// and copies it out. The caller of Export has compared the guest's func hashes of x's members with x's own
 // (laze spec/abi.md Link check).
 func (h *Host) Export(x laze.Interface) laze.Implementation { return &export{h, x} }
 
@@ -76,38 +75,34 @@ func (e *export) Interface() laze.Interface { return e.x }
 // Height returns 1: the calls pass through the instance.
 func (e *export) Height() uint32 { return 1 }
 
-func (e *export) Call(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg, _ laze.CallOptions) (uint64, error) {
-	return e.h.Call(ctx, e.x, a, member, args)
+func (e *export) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
+	h := e.h
+	if !h.mu.TryLock() {
+		return &laze.CallError{Code: "busy"}
+	}
+	defer h.mu.Unlock()
+	if h.broken != "" {
+		return failed("the instance is broken: " + h.broken)
+	}
+	if uint32(len(args)) != e.x.Params(member) {
+		return mismatch
+	}
+	err := h.call(ctx, e.x, work, member, args, out)
+	if e := h.Ports.Close(); e != nil && h.broken == "" {
+		if e.(*laze.CallError).Code == "refused" {
+			return e
+		}
+		return h.broke(e)
+	}
+	return err
 }
 
 // held is a region that the guest holds for the host.
 type held struct{ ptr, n uint32 }
 
-// Call calls the guest's export of member of x, as laze.Implementation's Call does. It validates
-// each argument in memory, and copies it into the guest. Then it validates a result in memory where
-// the guest has it, adds it to the arena, and frees the regions it gave the guest and the result's.
-func (h *Host) Call(ctx context.Context, x laze.Interface, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
-	if !h.mu.TryLock() {
-		return 0, &laze.CallError{Code: "busy"}
-	}
-	defer h.mu.Unlock()
-	if h.broken != "" {
-		return 0, failed("the instance is broken: " + h.broken)
-	}
-	if uint32(len(args)) != x.Params(member) {
-		return 0, mismatch
-	}
-	r, err := h.call(ctx, x, a, member, args)
-	if e := h.Ports.Close(); e != nil && h.broken == "" {
-		if e.(*laze.CallError).Code == "refused" {
-			return 0, e
-		}
-		return 0, h.broke(e)
-	}
-	return r, err
-}
-
-func (h *Host) call(ctx context.Context, x laze.Interface, out *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
+// call calls the guest's export of member of x, and frees the regions it gave the guest and the
+// result's.
+func (h *Host) call(ctx context.Context, x laze.Interface, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
 	var params [maxParams]uint64
 	// Each argument is checked before the guest holds a buffer.
 	var lowered [maxMemory]struct {
@@ -120,21 +115,21 @@ func (h *Host) call(ctx context.Context, x laze.Interface, out *laze.Arena, memb
 		switch t.ArgKind() {
 		case laze.ArgScalar:
 			if a.Kind != laze.ArgScalar {
-				return 0, mismatch
+				return mismatch
 			}
 			params[n] = core(Result(t), a.Bits)
 			n++
 		case laze.ArgSink, laze.ArgValues, laze.ArgSource:
 			fd, err := h.Ports.Open(t, a)
 			if err != nil {
-				return 0, err
+				return err
 			}
 			params[n] = uint64(fd)
 			n++
 		default:
-			b, err := Lower(t, a, &h.work, &h.copies[k])
+			b, err := Lower(t, a, work, &h.copies[k])
 			if err != nil {
-				return 0, err
+				return err
 			}
 			lowered[k].at, lowered[k].b = n, b
 			n, k = n+2, k+1
@@ -145,11 +140,11 @@ func (h *Host) call(ctx context.Context, x laze.Interface, out *laze.Arena, memb
 		size := uint32(len(l.b))
 		ptr, err := h.guest.Realloc(ctx, 0, 0, 1, size)
 		if err != nil {
-			return 0, h.broke(err)
+			return h.broke(err)
 		}
 		region, err := Region(h.guest.Memory(), ptr, size)
 		if err != nil {
-			return 0, h.broke(err)
+			return h.broke(err)
 		}
 		copy(region, l.b)
 		params[l.at], params[l.at+1] = uint64(ptr), uint64(size)
@@ -157,38 +152,43 @@ func (h *Host) call(ctx context.Context, x laze.Interface, out *laze.Arena, memb
 	}
 	r, err := h.guest.Func(ctx, x, member, params[:n])
 	if err != nil {
-		return 0, h.broke(err)
+		return h.broke(err)
 	}
 	t, ok := x.MemberType(member)
-	inMemory := ok && t.ArgKind() != laze.ArgScalar
-	if inMemory {
+	switch {
+	case !ok:
+	case t.ArgKind() == laze.ArgScalar:
+		// A refused call's result is not read.
+		if !h.Ports.Refused() {
+			if err := t.PutBits(out, r); err != nil {
+				return h.broke(err)
+			}
+		}
+	default:
 		var b []byte
 		if given[k], b, err = pair(h.guest.Memory(), uint32(r)); err != nil {
-			return 0, h.broke(err)
+			return h.broke(err)
 		}
-		// A refused call's result is not read.
-		if k, r = k+1, 0; !h.Ports.Refused() {
+		if k++; !h.Ports.Refused() {
 			if t.ArgKind() != laze.ArgText && t.ArgKind() != laze.ArgBytes {
-				_, _, err := valid.In(t.Linked, t.Index, b, laze.Reserved, (*arena.Arena)(&h.work), nil)
-				if err != nil {
-					return 0, h.broke(errors.New("the result is not valid: " + err.Error()))
+				if _, _, err := valid.In(t.Linked, t.Index, b, laze.Reserved, valid.Work(work), nil); err != nil {
+					return h.broke(errors.New("the result is not valid: " + err.Error()))
 				}
 			}
-			r, err = Lift(t, b, out)
+			err = Lift(t, b, out)
 		}
 	}
 	for _, g := range given[:k] {
 		if _, e := h.guest.Realloc(ctx, g.ptr, g.n, 1, 0); e != nil {
-			return 0, h.broke(e)
+			return h.broke(e)
 		}
 	}
 	if err != nil {
 		if e := err.(*laze.CallError); e.Code == "call_failed" {
-			return 0, h.broke(e)
+			return h.broke(e)
 		}
-		return 0, err
 	}
-	return r, nil
+	return err
 }
 
 // broke breaks the instance because of err, and returns the error of the call.
@@ -245,23 +245,28 @@ func (h *Host) Serve(ctx context.Context, impl laze.Implementation, member uint3
 		}
 		i, k = i+2, k+1
 	}
-	h.out.Reset()
-	r, err := laze.Call(ctx, impl, &h.out, member, h.args[:n], laze.CallOptions{})
-	clear(h.args[:n])
-	if h.Ports.Refused() {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, err
-	}
+	var out laze.View
 	t, ok := x.MemberType(member)
-	if !ok {
+	if ok {
+		h.out.Reset()
+		var err error
+		if out, err = t.New(&h.out); err != nil {
+			return 0, err
+		}
+	}
+	err := impl.Call(ctx, &h.work, member, h.args[:n], out)
+	clear(h.args[:n])
+	switch {
+	case h.Ports.Refused():
 		return 0, nil
+	case err != nil:
+		return 0, err
+	case !ok:
+		return 0, nil
+	case t.ArgKind() == laze.ArgScalar:
+		return core(Result(t), t.Bits(out)), nil
 	}
-	if t.ArgKind() == laze.ArgScalar {
-		return core(Result(t), r), nil
-	}
-	b, err := LowerResult(t, laze.View{Arena: &h.out, Offset: uint32(r)}, &h.check, &h.copied)
+	b, err := LowerResult(t, out, &h.work, &h.copied)
 	if err != nil {
 		return 0, err
 	}

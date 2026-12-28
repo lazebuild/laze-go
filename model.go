@@ -181,6 +181,12 @@ func (t Type) follow() Type {
 	}
 }
 
+// New allocates a zero value of t in a, as a generated NewX does.
+func (t Type) New(a *Arena) (View, error) {
+	n := t.Deref().node()
+	return a.New(n.size(), n.align())
+}
+
 // Elem returns the type of the elements of t, a list, an option, a box, a sink or a source, or of the
 // entries of a map, each a tuple of a key and a value. It panics for any other type.
 func (t Type) Elem() Type {

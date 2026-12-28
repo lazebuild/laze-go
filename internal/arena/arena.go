@@ -28,51 +28,6 @@ const MaxListBytes = 1<<28 - 1
 type Arena struct {
 	buf               []byte
 	lo, hi, base, max uint32
-	// borrowed is whether the arena is the work arena of an operation in progress.
-	borrowed bool
-	hold     Hold
-	// Scratch is state an operation that takes the arena as its work arena keeps from one call to
-	// the next: laze.Validate's frame stack, made by its first call.
-	Scratch any
-	// Program is the state lazeprogram keeps in a work arena from one check or render to the
-	// next: its machine, its JSON encoder and the arenas of a render's calls, made by the first.
-	Program any
-	// Frame is the first free frame of arguments that laze.Call keeps for the next call in the arena.
-	Frame any
-}
-
-// Hold protects the values below n while a call that adds to the arena runs.
-type Hold struct {
-	n  uint32
-	on bool
-}
-
-// Hold protects the arena's values from Reset and Truncate until Release. It returns the hold that it
-// replaces, for Release to restore.
-func (a *Arena) Hold() Hold {
-	outer := a.hold
-	a.hold = Hold{a.lo, true}
-	return outer
-}
-
-// Release ends a hold, and restores outer.
-func (a *Arena) Release(outer Hold) { a.hold = outer }
-
-// Borrow marks the arena as the work arena of an operation. Until Return, allocating in it, dropping
-// its values or borrowing it again panics.
-func (a *Arena) Borrow() {
-	a.Lendable()
-	a.borrowed = true
-}
-
-// Return ends what Borrow started.
-func (a *Arena) Return() { a.borrowed = false }
-
-// Lendable panics if the arena is borrowed.
-func (a *Arena) Lendable() {
-	if a.borrowed {
-		panic("laze: a work arena used while an operation runs in it")
-	}
 }
 
 // Make is laze.MakeArena.
@@ -119,18 +74,13 @@ func (a *Arena) SetLen(n uint32) { a.lo = n }
 
 // Reset drops the values past the caller's and the top, keeping the buffer.
 func (a *Arena) Reset() {
-	a.Lendable()
-	if a.hold.on {
-		panic("laze: a Reset of the arena that a call appends to")
-	}
 	a.Rewind(a.base)
 	a.hi = uint32(len(a.buf))
 }
 
 // Truncate drops the values from n on.
 func (a *Arena) Truncate(n uint32) {
-	a.Lendable()
-	if n < max(a.base, a.hold.n) || n > a.lo || n > 0 && n < Reserved {
+	if n < a.base || n > a.lo || n > 0 && n < Reserved {
 		panic("laze: truncation out of range")
 	}
 	a.Rewind(n)
@@ -168,15 +118,14 @@ func (a *Arena) Reserve(size, align uint32) (uint32, bool) {
 	}
 	mask := uint64(align) - 1
 	start := (uint64(a.lo) + mask) &^ mask
-	if start+uint64(size) > uint64(a.hi) || start == 0 || a.borrowed {
+	if start+uint64(size) > uint64(a.hi) || start == 0 {
 		return a.reserveSlow(size, mask)
 	}
 	return uint32(start), true
 }
 
-// reserveSlow is Reserve when the buffer must open or grow, or the arena is borrowed.
+// reserveSlow is Reserve when the buffer must open or grow.
 func (a *Arena) reserveSlow(size uint32, mask uint64) (uint32, bool) {
-	a.Lendable()
 	if a.lo == 0 {
 		start := (Reserved + mask) &^ mask
 		return uint32(start), a.open(start + uint64(size))
@@ -224,8 +173,7 @@ func (a *Arena) grow(n uint64) bool {
 	return true
 }
 
-// Free returns the free space, between the values and the top: the working memory of an
-// operation that takes the arena as its work arena. Its bytes are stale.
+// Free returns the free space, between the values and the top. Its bytes are stale.
 func (a *Arena) Free() []byte { return a.buf[a.lo:a.hi:a.hi] }
 
 // GrowFree grows the free space to at least n bytes, keeping the bytes it holds, and opens an
@@ -277,7 +225,6 @@ func (a *Arena) TopLen() uint32 { return uint32(len(a.buf)) - a.hi }
 // PushTop pushes n zero bytes on the top and returns their distance from the end, the new
 // TopLen(). It reports false if values and top would pass the limit.
 func (a *Arena) PushTop(n uint32) (uint32, bool) {
-	a.Lendable()
 	if n > a.hi-a.lo && !a.grow(uint64(n)) {
 		return 0, false
 	}

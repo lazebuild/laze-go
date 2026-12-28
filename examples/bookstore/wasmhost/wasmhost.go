@@ -3,9 +3,9 @@
 //
 // Instantiate runs a guest with an implementation of each interface that it imports, and reads the
 // guest's link info. Instance.Export checks the func hashes of an interface that the guest
-// exports, and gives it as a laze.Implementation, which a typed client calls. Calls on one
-// instance run one at a time, and one that arrives during another fails busy. An instance that
-// traps or breaks the ABI is broken, and every later call fails.
+// exports, and gives it as a laze.Implementation. Calls on one instance run one at a time, and one
+// that arrives during another fails busy. An instance that traps or breaks the ABI is broken, and
+// every later call fails.
 package wasmhost
 
 import (
@@ -108,13 +108,18 @@ func (in *Instance) instantiate(ctx context.Context, wasmBytes []byte, imports [
 	if err != nil {
 		return err
 	}
-	client, err := lazeguest.NewInfoClient(info)
+	funcs, err := lazeguest.NewInfo(info)
 	if err != nil {
 		return err
 	}
-	if in.info, err = client.Funcs(ctx, new(laze.Arena)); err != nil {
+	out, err := lazeguest.NewFuncInfoListBox(new(laze.Arena))
+	if err != nil {
 		return err
 	}
+	if err := funcs.Funcs(ctx, new(laze.Work), out); err != nil {
+		return err
+	}
+	in.info = out.Get()
 	for _, impl := range imports {
 		x := impl.Interface()
 		for j := range x.Members() {

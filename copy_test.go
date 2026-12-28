@@ -84,7 +84,7 @@ func TestCopySameArena(t *testing.T) {
 	c := layout.Layout{VIEW: lazetest.Must(laze.Copy(&a, n.VALUE())).View}
 	checkBook(t, n)
 	checkBook(t, c)
-	if _, err := laze.Validate(new(laze.Arena), c.VALUE()); err != nil {
+	if _, err := laze.Validate(new(laze.Work), c.VALUE()); err != nil {
 		t.Fatal(err)
 	}
 	if c.VIEW.Offset <= n.VIEW.Offset {
@@ -104,7 +104,7 @@ func TestCopyAt(t *testing.T) {
 		}
 		checkBook(t, n)
 		checkBook(t, slot)
-		if _, err := laze.Validate(new(laze.Arena), slot.VALUE()); err != nil {
+		if _, err := laze.Validate(new(laze.Work), slot.VALUE()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -118,8 +118,8 @@ func TestCopyAt(t *testing.T) {
 	}
 }
 
-// A contained value goes after the values of another arena, and is the same value there.
-func TestAppend(t *testing.T) {
+// A contained value moves after the values of another arena, and is the same value there.
+func TestMove(t *testing.T) {
 	a := new(laze.Arena)
 	from := lazetest.Must(laze.Copy(a, bookLayout(new(laze.Arena)).VALUE()))
 	for _, before := range []string{"", "a", "eight by", "nine byte"} {
@@ -127,13 +127,11 @@ func TestAppend(t *testing.T) {
 		if before != "" {
 			lazetest.Must(dst.NewString(before))
 		}
-		n := dst.Len()
-		at := lazetest.Must(valid.Append(from.Type.Linked, from.Type.Index, a.Bytes(), (*arena.Arena)(dst)))
-		moved := laze.Value{Type: from.Type, View: laze.View{Arena: dst, Offset: at}}
-		if at < n {
-			t.Fatalf("a value at %d, after %d bytes", at, n)
+		moved := laze.Value{Type: from.Type, View: lazetest.Must(from.Type.New(dst))}
+		if err := valid.Move(from.Type.Linked, from.Type.Index, a.Bytes(), (*arena.Arena)(dst), moved.View.Offset); err != nil {
+			t.Fatal(err)
 		}
-		if _, err := laze.Validate(new(laze.Arena), moved); err != nil {
+		if _, err := laze.Validate(new(laze.Work), moved); err != nil {
 			t.Fatal(err)
 		}
 		again := new(laze.Arena)
@@ -142,10 +140,11 @@ func TestAppend(t *testing.T) {
 			t.Errorf("after %q the value differs", before)
 		}
 	}
-	full := laze.MakeArena(nil, a.Len()+7)
+	full := laze.MakeArena(nil, a.Len())
 	lazetest.Must(full.NewString("a"))
-	if _, err := valid.Append(from.Type.Linked, from.Type.Index, a.Bytes(), (*arena.Arena)(&full)); err != laze.ErrTooLarge || full.Len() != laze.Reserved+1 {
-		t.Errorf("without room: %v, and %d bytes", err, full.Len())
+	out, n := lazetest.Must(from.Type.New(&full)), full.Len()
+	if err := valid.Move(from.Type.Linked, from.Type.Index, a.Bytes(), (*arena.Arena)(&full), out.Offset); err != laze.ErrTooLarge || full.Len() != n {
+		t.Errorf("without room: %v, and %d bytes, want %d", err, full.Len(), n)
 	}
 }
 
@@ -228,7 +227,7 @@ func TestCopyZeroesUnused(t *testing.T) {
 			append(make([]byte, 8), 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)},
 	} {
 		v := laze.Value{Type: lookup(t, m, c.ty), View: view(c.src, 8)}
-		if _, err := laze.Validate(new(laze.Arena), v); err != nil {
+		if _, err := laze.Validate(new(laze.Work), v); err != nil {
 			t.Fatalf("%s: %v", c.ty, err)
 		}
 		dst := new(laze.Arena)
@@ -249,7 +248,7 @@ func TestCopyDeepLinkedList(t *testing.T) {
 		ws = append(ws, 1, 8+(i+1)*8)
 	}
 	src := words(append(ws, 0, 0)...)
-	if _, err := laze.Validate(new(laze.Arena), laze.Value{Type: ty, View: view(src, 8)}); err != nil {
+	if _, err := laze.Validate(new(laze.Work), laze.Value{Type: ty, View: view(src, 8)}); err != nil {
 		t.Fatal(err)
 	}
 	dst := new(laze.Arena)
@@ -321,13 +320,13 @@ func TestCopyPointerShapes(t *testing.T) {
 	m := model(t, doc(richTypes))
 	ty := lookup(t, m, "rich")
 	src, strs := richValue(t, m)
-	if _, err := laze.Validate(new(laze.Arena), laze.Value{Type: ty, View: src}); err != nil {
+	if _, err := laze.Validate(new(laze.Work), laze.Value{Type: ty, View: src}); err != nil {
 		t.Fatal(err)
 	}
 	dst := new(laze.Arena)
 	lazetest.Must(dst.New(100, 1))
 	moved := lazetest.Must(laze.Copy(dst, laze.Value{Type: ty, View: src}))
-	if _, err := laze.Validate(new(laze.Arena), moved); err != nil {
+	if _, err := laze.Validate(new(laze.Work), moved); err != nil {
 		t.Fatalf("copy is invalid: %v", err)
 	}
 	clear(src.Arena.Bytes())

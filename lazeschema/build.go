@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"laze.build/laze"
-	"laze.build/laze/internal/arena"
 	"laze.build/laze/internal/layout"
 	"laze.build/laze/internal/lib"
 	"laze.build/laze/internal/program"
@@ -30,7 +29,8 @@ type Document struct {
 // most 63 levels deep, one fewer than other values, as it is part of its package's .laze file. Parse
 // finds only what decoding does, and Build checks the rest.
 func Parse(text []byte) (Document, error) {
-	var a, work laze.Arena
+	var a laze.Arena
+	var work laze.Work
 	var c lazejson.Codec
 	v, err := c.Unmarshal(meta.TypeSchema, text, &a)
 	if err != nil {
@@ -38,9 +38,9 @@ func Parse(text []byte) (Document, error) {
 	}
 	// In a list, the document is a level deeper, as it is in the file.
 	list := lib.InterfaceSchemas.ParamType(0, 0)
-	if _, _, err := valid.List(list.Linked, list.Index, a.Bytes(), v.View.Offset, 1, (*arena.Arena)(&work), nil); err != nil {
+	if _, _, err := valid.List(list.Linked, list.Index, a.Bytes(), v.View.Offset, 1, valid.Work(&work), nil); err != nil {
 		inList := append(append([]byte("["), text...), ']')
-		_, err := c.Unmarshal(list, inList, &work)
+		_, err := c.Unmarshal(list, inList, new(laze.Arena))
 		var e *lazejson.Error
 		if !errors.As(err, &e) {
 			return Document{}, err
@@ -112,7 +112,13 @@ func Build(root Document, uses ...Document) (*laze.Linked, error) {
 		fault = &Error{e.Package().String(), e.Code().String(), e.Pointer().String(), e.Message().String()}
 		return nil
 	})
-	res, err := wasmlib.New().Schemas.Build(context.Background(), &out, roots, used, report)
+	res, err := lib.NewSchemasBuildResult(&out)
+	if err != nil {
+		return nil, err
+	}
+	err = wasmlib.New().Schemas.Build(context.Background(), new(laze.Work),
+		lib.SchemasBuildInput{Roots: roots, Uses: used},
+		lib.SchemasBuildOutput{Diagnostics: report, RESULT: res})
 	if err != nil {
 		return nil, err
 	}

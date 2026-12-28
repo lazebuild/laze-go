@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"laze.build/laze"
-	"laze.build/laze/internal/arena"
+	"laze.build/laze/internal/valid"
 )
 
 // maxDepth is how many levels deep a value nests (spec layout.md Validation), and so how deeply
@@ -77,7 +77,7 @@ func (e *Error) Error() string {
 
 // Codec is the JSON codec's working memory: its decoder's and encoder's frames, and the schemas a
 // call reaches. Its zero value is ready to use. It is for one goroutine and one call at a time, so
-// a server keeps one per goroutine, with a work arena.
+// a server keeps one per goroutine, with a laze.Work.
 type Codec struct {
 	d decoder
 	e encoder
@@ -102,12 +102,11 @@ func (c *Codec) Unmarshal(t laze.Type, in []byte, a *laze.Arena) (laze.Value, er
 // memory: it gives the same value, or an error of the same code and offset. An error of r is returned
 // as it is.
 //
-// It reads through a window in the free space of work, an arena apart from a. The window is 16 KiB at
-// first, and holds only what the decoder reads again: the string or number in progress, and the object
+// It reads through a window in work. The window is 16 KiB at first, and holds only what the decoder reads again: the string or number in progress, and the object
 // a tagged variant is in while it looks for the tag. So the maxes of a and work bound a call, whatever
 // r gives. If work can't hold the window, UnmarshalRead fails with too_large.
-func (c *Codec) UnmarshalRead(t laze.Type, r io.Reader, work, a *laze.Arena) (laze.Value, error) {
-	off, f, err := c.d.decodeFrom(t, r, (*arena.Arena)(work), a)
+func (c *Codec) UnmarshalRead(t laze.Type, r io.Reader, work *laze.Work, a *laze.Arena) (laze.Value, error) {
+	off, f, err := c.d.decodeFrom(t, r, valid.Work(work), a)
 	if err != nil {
 		return laze.Value{}, err
 	}
@@ -122,16 +121,12 @@ func (c *Codec) UnmarshalRead(t laze.Type, r io.Reader, work, a *laze.Arena) (la
 //
 // A value that no JSON text decodes to, such as one of a trusted type, fails with unrepresentable.
 //
-// An entries list whose keys are not in ascending order is checked for a repeated key in the free
-// space of work, 4 bytes for each entry, and work is left with the values and top it had. If work
-// can't hold them, MarshalAppend fails with too_large. With a dst and a work arena that have held
-// the value, it allocates nothing.
-func (c *Codec) MarshalAppend(dst []byte, work *laze.Arena, v laze.Value) ([]byte, error) {
-	free := (*arena.Arena)(work)
-	free.Borrow()
-	defer free.Return()
+// An entries list whose keys are not in ascending order is checked for a repeated key in work,
+// 4 bytes for each entry. If work can't hold them, MarshalAppend fails with too_large. With a dst and a
+// work that have held the value, it allocates nothing.
+func (c *Codec) MarshalAppend(dst []byte, work *laze.Work, v laze.Value) ([]byte, error) {
 	start := len(dst)
-	out, code := c.e.encode(v.Type, v.View, dst, nil, free)
+	out, code := c.e.encode(v.Type, v.View, dst, nil, valid.Work(work))
 	if code != 0 {
 		return out[:start], &Error{code.String(), int64(len(out) - start), pointer(out[start:])}
 	}
@@ -141,8 +136,8 @@ func (c *Codec) MarshalAppend(dst []byte, work *laze.Arena, v laze.Value) ([]byt
 // MarshalWrite writes v to w as MarshalAppend gives it, in pieces of about 4 KiB, which the Codec
 // gathers. On failure, what it wrote is the start of the text, which the caller discards. An error of
 // w is returned as it is, and nothing is written after it.
-func (c *Codec) MarshalWrite(w io.Writer, work *laze.Arena, v laze.Value) error {
-	code, err := c.e.write(v.Type, v.View, w, (*arena.Arena)(work))
+func (c *Codec) MarshalWrite(w io.Writer, work *laze.Work, v laze.Value) error {
+	code, err := c.e.write(v.Type, v.View, w, valid.Work(work))
 	if err != nil || code == 0 {
 		return err
 	}

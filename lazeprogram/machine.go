@@ -11,6 +11,7 @@ import (
 	"laze.build/laze/internal/arena"
 	"laze.build/laze/internal/layout"
 	"laze.build/laze/internal/program"
+	"laze.build/laze/internal/valid"
 	"laze.build/laze/lazejson"
 )
 
@@ -47,13 +48,12 @@ type run struct {
 	out    *render                // where a render writes
 }
 
-// machine is the state of one run: its memory in the free space of the caller's work arena, its
-// counters, and the func running.
+// machine is the state of one run: its memory in the caller's laze.Work, its counters, and the func running.
 //
 // Memory holds everything a run keeps in proportion to its program and its values: the slot stack,
 // the values it builds, the scratch of its operations and validations, a render's output stack and
 // define calls, a check's frames, and the frames of the walks of equality, arguments and JSON. A run
-// that needs more than the work arena's max stops with stopArena.
+// that needs more than the work's max stops with stopArena.
 type machine struct {
 	memory
 	r      run
@@ -89,18 +89,18 @@ type paused struct {
 	failed       bool
 }
 
-// state is what a work arena keeps for lazeprogram from one run to the next, in its Program: the
-// machine, which a validation in its memory refers to, a render's JSON encoder, what it writes to, and
-// the arenas of its calls: the callee's out, the arguments the render writes, the results in memory,
-// which only grow during a render, and the output of a call that is a value. Each call reuses the rest.
+// state is what a laze.Work keeps for lazeprogram from one run to the next, in its Program: the
+// machine, a render's JSON encoder and what it writes to, and what its calls use.
 type state struct {
-	m      machine
-	enc    lazejson.Encoder
-	out    render
+	m   machine
+	enc lazejson.Encoder
+	out render
+	// calls are the arenas of a call: its result, the arguments the render writes, the results in
+	// memory, which only grow during a render, and the output of a call that is a value.
 	calls  [4]laze.Arena
-	limits laze.Limits // of the last call it made
-	spent  laze.Spent  // by the last call it made
-	args   [maxParams + 2]laze.Arg
+	work   laze.Work   // what the callee works in
+	limits laze.Limits // of work
+	args   [maxParams]laze.Arg
 	// These are the sinks a call writes to.
 	through through
 	collect collect
@@ -109,49 +109,53 @@ type state struct {
 }
 
 // begin returns the state of work, made by its first run, for a check or render that ends with
-// end. Its machine is that of the last run. It panics if one runs in work already, as when a loop
-// body uses the arena its loop runs in.
-func begin(work *laze.Arena) *state {
-	w := (*arena.Arena)(work)
-	w.Borrow()
-	s, _ := w.Program.(*state)
+// end. Its machine is that of the last run.
+func begin(w *laze.Work) (*state, *arena.Work) {
+	work := valid.Work(w)
+	work.Begin()
+	s, _ := work.Program.(*state)
 	if s == nil {
 		s = new(state)
-		w.Program = s
+		work.Program = s
 	}
-	return s
+	return s, work
 }
 
-// end ends the run in work that begin began. It keeps the arenas of calls for the next run, unless
-// their buffers, and those of the calls of the sets they called, are larger than the work arena's max
-// together.
-func (s *state) end(work *laze.Arena) {
+// end ends the run in work that begin began, and adds what it spent to w. It keeps the memory of calls
+// for the next run, unless their buffers, and those of the calls of the sets they called, are larger
+// than the work's max together.
+func (s *state) end(w *laze.Work, work *arena.Work) {
 	held := uint64(0)
-	// Only the first of the four, a callee's out, has calls of its own.
-	for c := s; c != nil; c, _ = (*arena.Arena)(&c.calls[0]).Program.(*state) {
+	for c := s; c != nil; {
 		for i := range c.calls {
 			held += uint64(cap((*arena.Arena)(&c.calls[i]).Buf()))
 		}
+		callee := valid.Work(&c.work)
+		held += uint64(cap(callee.Buf()))
+		c, _ = callee.Program.(*state)
 	}
-	if held > 0 && held > s.m.work.Max() {
-		s.calls = [4]laze.Arena{}
+	if held > 0 && held > work.Max() {
+		s.calls, s.work = [4]laze.Arena{}, laze.Work{}
 	}
-	(*arena.Arena)(work).Return()
+	spent := s.m.spent()
+	w.Spent.Steps += spent.Steps
+	w.Spent.Bytes += spent.Bytes
+	work.End()
 }
 
 // runPlan returns the plan of a run of programs of at most s: room on the stack for args
 // arguments and a frame of the largest func, scratch for the largest regex, and room for the bytes
-// need gives each other region, and for those want gives if the work arena's max allows.
+// need gives each other region, and for those want gives if the work's max allows.
 func runPlan(s sizes, args int, need, want [regions]int) plan {
 	need[regStack] = 16 * (args + int(s.stack+s.locals))
 	need[regRegex] = reScratch(s.regex)
 	return newPlan(need, want)
 }
 
-// ready readies the run in work's free space to run within l, its memory laid out as p gives it,
-// with the regex scratch in use. It reports false with stopArena if the work arena can't hold what
-// the plan needs, before any value is read.
-func (m *machine) ready(work *arena.Arena, p *plan, l laze.Limits) bool {
+// ready readies the run in work to run within l, its memory laid out as p gives it,
+// with the regex scratch in use. It reports false with stopArena if work can't hold what the
+// plan needs, before any value is read.
+func (m *machine) ready(work *arena.Work, p *plan, l laze.Limits) bool {
 	m.limit(l)
 	m.stop, m.err = stopNone, nil
 	m.open(work)

@@ -126,11 +126,11 @@ func TestCodecViewsValidateCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := new(lazejson.Codec).MarshalAppend(nil, new(laze.Arena), v)
+	out, err := new(lazejson.Codec).MarshalAppend(nil, new(laze.Work), v)
 	if err != nil || string(out) != shelfJSON {
 		t.Fatalf("encodes as %s, %v", out, err)
 	}
-	if _, err := laze.Validate(new(laze.Arena), v); err != nil {
+	if _, err := laze.Validate(new(laze.Work), v); err != nil {
 		t.Fatal(err)
 	}
 	shelf := Shelf{VIEW: v.View}
@@ -146,11 +146,11 @@ func TestCodecViewsValidateCopy(t *testing.T) {
 	}
 
 	moved := lazetest.Must(laze.Copy(new(laze.Arena), v))
-	if again, _ := new(lazejson.Codec).MarshalAppend(nil, new(laze.Arena), moved); string(again) != shelfJSON || moved.Type != TypeShelf {
+	if again, _ := new(lazejson.Codec).MarshalAppend(nil, new(laze.Work), moved); string(again) != shelfJSON || moved.Type != TypeShelf {
 		t.Errorf("copy encodes as %s", again)
 	}
 	moved = lazetest.Must(laze.Copy(new(laze.Arena), shelf.VALUE()))
-	if again, _ := new(lazejson.Codec).MarshalAppend(nil, new(laze.Arena), moved); string(again) != shelfJSON {
+	if again, _ := new(lazejson.Codec).MarshalAppend(nil, new(laze.Work), moved); string(again) != shelfJSON {
 		t.Errorf("copy of the view encodes as %s", again)
 	}
 	book := lazetest.Must(laze.Copy(new(laze.Arena), laze.Value{Type: TypeBook, View: b.VIEW}))
@@ -167,7 +167,7 @@ func TestCodecViewsValidateCopy(t *testing.T) {
 	if b, ok := (Item{VIEW: v.View}).Book(); !ok || b.Title().String() != "Dune" {
 		t.Error("item's book")
 	}
-	if out, _ := new(lazejson.Codec).MarshalAppend(nil, new(laze.Arena), v); string(out) != itemJSON {
+	if out, _ := new(lazejson.Codec).MarshalAppend(nil, new(laze.Work), v); string(out) != itemJSON {
 		t.Errorf("item encodes as %s", out)
 	}
 }
@@ -186,7 +186,7 @@ func TestOptionOfImportedBox(t *testing.T) {
 		if ok != (in != "{}") || ok && box.Get().Format() != api.FormatEbook {
 			t.Errorf("%s: head %v", in, ok)
 		}
-		if out, _ := new(lazejson.Codec).MarshalAppend(nil, new(laze.Arena), v); string(out) != in {
+		if out, _ := new(lazejson.Codec).MarshalAppend(nil, new(laze.Work), v); string(out) != in {
 			t.Errorf("encodes as %s", out)
 		}
 	}
@@ -211,7 +211,7 @@ func violations(v laze.Value) ([]string, error) {
 		return nil, err
 	}
 	var out []string
-	for x, err := range r.Check(new(laze.Arena), v) {
+	for x, err := range r.Check(new(laze.Work), v) {
 		if err != nil {
 			return out, err
 		}
@@ -312,7 +312,7 @@ func TestValueTypes(t *testing.T) {
 	}
 	b := Book{VIEW: v.View}
 	for _, ty := range []laze.Type{TypeBook, TypeTagged, api.TypeBook} {
-		if out, err := new(lazejson.Codec).MarshalAppend(nil, new(laze.Arena), laze.Value{Type: ty, View: b.VIEW}); err != nil || string(out) != in {
+		if out, err := new(lazejson.Codec).MarshalAppend(nil, new(laze.Work), laze.Value{Type: ty, View: b.VIEW}); err != nil || string(out) != in {
 			t.Errorf("encodes as %s, %v", out, err)
 		}
 	}
@@ -327,8 +327,8 @@ func TestValueTypes(t *testing.T) {
 
 type packer struct{}
 
-func (packer) Pack(_ context.Context, a *laze.Arena, dims api.Dims, labels api.Labels, out api.Labels) error {
-	s, err := a.NewString(fmt.Sprint(labels.At(0), dims.At(0), dims.At(1), dims.At(2)))
+func (packer) Pack(_ context.Context, _ *laze.Work, in PackerPackInput, out api.Labels) error {
+	s, err := out.VIEW.Arena.NewString(fmt.Sprint(in.Labels.At(0), in.Dims.At(0), in.Dims.At(1), in.Dims.At(2)))
 	if err != nil {
 		return err
 	}
@@ -345,13 +345,13 @@ func TestImportedFixedLists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := NewPackerClient(ImplementPacker(packer{}))
+	p, err := NewPacker(ImplementPacker(packer{}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	parcel := Parcel{VIEW: v.View}
-	packed, err := client.Pack(t.Context(), &out, parcel.Dims(), parcel.Labels())
-	if err != nil {
+	packed := lazetest.Must(api.NewLabels(&out))
+	if err := p.Pack(t.Context(), new(laze.Work), PackerPackInput{Dims: parcel.Dims(), Labels: parcel.Labels()}, packed); err != nil {
 		t.Fatal(err)
 	}
 	if got := packed.At(0).String(); got != "box 1 2 3" {

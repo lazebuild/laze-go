@@ -19,9 +19,8 @@ import (
 	"laze.build/laze/lazeschema"
 )
 
-// The renders of a chain of sets, each calling the next, share the max of one work arena. So the
-// longest text each can pass on is a share of it, the same in a new arena as in one that rendered
-// before, and all their buffers, as they grow, take a few times the max.
+// The renders of a chain of sets, each calling the next, share the max of one Work. So the longest text
+// each can pass on is a share of it, the same in a new Work as in one that rendered before, and all their buffers, as they grow, take a few times the max.
 func TestNestedSetsShareOneMax(t *testing.T) {
 	const sets = 16
 	const most = 1 << 20
@@ -50,14 +49,14 @@ func TestNestedSetsShareOneMax(t *testing.T) {
 		next, _ = in.Export("i")
 	}
 	list := next.Interface().ParamType(0, 0)
-	fits := func(work *laze.Arena, n int) bool {
+	fits := func(work *laze.Work, n int) bool {
 		var x laze.Arena
 		v, err := new(lazejson.Codec).Unmarshal(list, []byte(`["`+strings.Repeat("x", n)+`"]`), &x)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var out bytes.Buffer
-		switch _, err := next.Render(ctx, work, 0, []laze.Arg{{Kind: laze.ArgList, List: v.View.List(0)}, {Kind: laze.ArgSink, Sink: &out}}); {
+		switch err := render(next, work, laze.Arg{Kind: laze.ArgList, List: v.View.List(0)}, laze.Arg{Kind: laze.ArgSink, Sink: &out}); {
 		case errors.Is(err, laze.ErrTooLarge):
 			return false
 		case err != nil:
@@ -69,7 +68,7 @@ func TestNestedSetsShareOneMax(t *testing.T) {
 		}
 		return true
 	}
-	warm := laze.MakeArena(nil, most)
+	warm := laze.Work{Max: most}
 	var stats runtime.MemStats
 	var sizes []int
 	for k := 1; k < 60; k++ {
@@ -83,15 +82,14 @@ func TestNestedSetsShareOneMax(t *testing.T) {
 	for _, n := range sizes {
 		runtime.ReadMemStats(&stats)
 		before := stats.TotalAlloc
-		work := laze.MakeArena(nil, most)
-		fresh := fits(&work, n)
+		fresh := fits(&laze.Work{Max: most}, n)
 		runtime.ReadMemStats(&stats)
 		// A buffer that grows moves to a new one, and the collector frees the old.
 		if took := stats.TotalAlloc - before; took >= 7*most {
 			t.Errorf("%d bytes take %d", n, took)
 		}
 		if got := fits(&warm, n); got != fresh {
-			t.Errorf("%d bytes fit %v in an arena that rendered before, %v in a new one", n, got, fresh)
+			t.Errorf("%d bytes fit %v in a Work that rendered before, %v in a new one", n, got, fresh)
 		}
 		if fresh != (n < share) {
 			t.Errorf("%d bytes fit %v, share %d", n, fresh, share)
@@ -119,7 +117,7 @@ func loadSet(t testing.TB, docs map[string][]byte, doc, src string) (*laze.Linke
 }
 
 // answer is host code that runs the members of an interface.
-type answer func(a *laze.Arena, member uint32, args []laze.Arg) (uint64, error)
+type answer func(member uint32, args []laze.Arg, out laze.View) error
 
 // fn is an implementation whose calls answer gives.
 type fn struct {
@@ -131,8 +129,18 @@ func (f *fn) Interface() laze.Interface { return f.iface }
 
 func (f *fn) Height() uint32 { return 0 }
 
-func (f *fn) Call(_ context.Context, a *laze.Arena, member uint32, args []laze.Arg, _ laze.CallOptions) (uint64, error) {
-	return f.answer(a, member, args)
+func (f *fn) Call(_ context.Context, _ *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
+	return f.answer(member, args, out)
+}
+
+// putText writes text at out.
+func putText(out laze.View, text string) error {
+	s, err := out.Arena.NewString(text)
+	if err != nil {
+		return err
+	}
+	out.PutStr(0, s)
+	return nil
 }
 
 // exportMain compiles a set of the package example:set, which declares decls beside an interface page
@@ -152,38 +160,41 @@ func exportMain(t testing.TB, decls, body string, answer answer) (*lazeprogram.E
 }
 
 // renderMain renders the func main of exportMain to out in work.
-func renderMain(t *testing.T, decls, body string, answer answer, work *laze.Arena, out io.Writer) error {
+func renderMain(t *testing.T, decls, body string, answer answer, work *laze.Work, out io.Writer) error {
 	t.Helper()
 	e, err := exportMain(t, decls, body, answer)
 	if err != nil {
 		return err
 	}
-	_, err = e.Render(context.Background(), work, 0, []laze.Arg{{Kind: laze.ArgSink, Sink: out}})
-	return err
+	return render(e, work, laze.Arg{Kind: laze.ArgSink, Sink: out})
 }
 
-// An argument with no room in the work arena stops the render too_large before host code runs.
+// render calls the first func of e with args in work.
+func render(e *lazeprogram.Export, work *laze.Work, args ...laze.Arg) error {
+	return laze.Call(context.Background(), e, work, 0, args, laze.View{})
+}
+
+// An argument with no room in the Work stops the render too_large before host code runs.
 func TestArgumentWithoutRoomStops(t *testing.T) {
 	decls := `"strs":{"$type":"list","of":"string"},"h":{"$type":"interface","f":{"$type":"func","params":{"x":"strs"},"result":"u32"}}`
 	called := false
-	answer := func(*laze.Arena, uint32, []laze.Arg) (uint64, error) {
+	answer := func(uint32, []laze.Arg, laze.View) error {
 		called = true
-		return 0, nil
+		return nil
 	}
 	long := `"` + strings.Repeat("b", 20_000) + `"`
 	body := "{{ h.f([" + strings.Repeat(long+",", 3) + long + "]) }}"
 	var got strings.Builder
-	if err := renderMain(t, decls, body, answer, new(laze.Arena), &got); got.String() != "0" || err != nil || !called {
+	if err := renderMain(t, decls, body, answer, new(laze.Work), &got); got.String() != "0" || err != nil || !called {
 		t.Fatalf("%q, %v, called %v", &got, err, called)
 	}
 	called = false
-	work := laze.MakeArena(nil, 60_000)
-	if err := renderMain(t, decls, body, answer, &work, io.Discard); !errors.Is(err, laze.ErrTooLarge) || called {
+	if err := renderMain(t, decls, body, answer, &laze.Work{Max: 60_000}, io.Discard); !errors.Is(err, laze.ErrTooLarge) || called {
 		t.Errorf("%v, called %v", err, called)
 	}
 }
 
-// A string builtin on a long string allocates nothing in an arena that has rendered before.
+// A string builtin on a long string allocates nothing in a Work that has rendered before.
 func TestStringBuiltinAllocs(t *testing.T) {
 	doc := `{"$schema":"laze:schema","$package":"example:set","page":{"$type":"interface","main":{"$type":"func","params":{"x":"string","out":{"$type":"sink","of":"u8"}}}},"web":{"$type":"world","exports":["page"]}}`
 	_, set := loadSet(t, nil, doc, "{% define main %}{{ strings.quote(x.upperAscii().replace('A', 'bé')).trim().split('b').join('c').substring(9) }}{% end %}")
@@ -192,10 +203,10 @@ func TestStringBuiltinAllocs(t *testing.T) {
 		t.Fatal(err)
 	}
 	e, _ := in.Export("page")
-	var work laze.Arena
+	var work laze.Work
 	args := []laze.Arg{{Kind: laze.ArgText, Bytes: bytes.Repeat([]byte("a"), 1000)}, {Kind: laze.ArgSink, Sink: io.Discard}}
 	if n := testing.AllocsPerRun(10, func() {
-		if _, err := e.Render(context.Background(), &work, 0, args); err != nil {
+		if err := render(e, &work, args...); err != nil {
 			t.Fatal(err)
 		}
 	}); n > 0 {
@@ -204,7 +215,7 @@ func TestStringBuiltinAllocs(t *testing.T) {
 }
 
 // Text that is not UTF-8 is not a string argument. A render that took it would write bytes that an
-// earlier render left in the work arena.
+// earlier render left in the Work.
 func TestTextArgumentNotUTF8(t *testing.T) {
 	doc := `{"$schema":"laze:schema","$package":"example:set","page":{"$type":"interface","main":{"$type":"func","params":{"x":"string","out":{"$type":"sink","of":"u8"}}}},"web":{"$type":"world","exports":["page"]}}`
 	_, set := loadSet(t, nil, doc, "{% define main %}{{ strings.quote(x) }}{% end %}")
@@ -215,12 +226,12 @@ func TestTextArgumentNotUTF8(t *testing.T) {
 	e, _ := in.Export("page")
 	var out strings.Builder
 	args := []laze.Arg{{Kind: laze.ArgText, Bytes: []byte("\xff\xff")}, {Kind: laze.ArgSink, Sink: &out}}
-	want := "page.main's argument x: text that is not UTF-8"
-	if _, err := e.Render(context.Background(), new(laze.Arena), 0, args); err == nil || err.Error() != want || out.Len() != 0 {
+	want := "call_failed: page.main's argument x: text that is not UTF-8"
+	if err := render(e, new(laze.Work), args...); err == nil || err.Error() != want || out.Len() != 0 {
 		t.Errorf("render: %v after %q, want %s", err, &out, want)
 	}
 	want = "call_failed: an argument is not valid: text that is not UTF-8"
-	if err := e.Interface().CheckArgs(0, args, new(laze.Arena)); err == nil || err.Error() != want {
+	if err := e.Interface().CheckArgs(0, args, new(laze.Work)); err == nil || err.Error() != want {
 		t.Errorf("CheckArgs: %v, want %s", err, want)
 	}
 }
@@ -228,25 +239,32 @@ func TestTextArgumentNotUTF8(t *testing.T) {
 // A result that is not a value of its type fails its call.
 func TestInvalidResults(t *testing.T) {
 	decls := `"h":{"$type":"interface","b":{"$type":"func","result":"bool"},"s":{"$type":"func","result":"string"},"l":{"$type":"func","result":{"$type":"list","of":"s64"}},"f":{"$type":"func","result":"rights"}},"rights":{"$type":"flags","flags":["on"]}`
-	// A bool of 2, flags with a bit past the last, and a string and a list at an offset where the arena
-	// holds nothing.
-	answer := func(_ *laze.Arena, member uint32, _ []laze.Arg) (uint64, error) {
-		return [...]uint64{2, 8, 8, 2}[member], nil
+	// A bool of 2, flags with a bit past the last, and a string and a list of 5 where the arena holds
+	// nothing.
+	answer := func(member uint32, _ []laze.Arg, out laze.View) error {
+		switch member {
+		case 0, 3:
+			out.PutU8(0, 2)
+		default:
+			out.PutU32(0, 1<<20)
+			out.PutU32(4, 5)
+		}
+		return nil
 	}
 	for _, c := range []struct{ call, want string }{
 		{"h.b() ? 1 : 2", "2:4: call_failed: h.b: its result is not a value of its type"},
-		{"h.s()", "2:4: call_failed: h.s: its result is not valid: out_of_bounds at offset 0"},
-		{"size(h.l())", "2:9: call_failed: h.l: its result is not valid: out_of_bounds at offset 0"},
+		{"h.s()", "2:4: call_failed: h.s: its result is not valid: out_of_bounds at offset 1048576"},
+		{"size(h.l())", "2:9: call_failed: h.l: its result is not valid: out_of_bounds at offset 1048576"},
 		{"h.f().on ? 1 : 2", "2:4: call_failed: h.f: its result is not valid: bad_flags at offset 8"},
 	} {
-		err := renderMain(t, decls, "{{ "+c.call+" }}", answer, new(laze.Arena), io.Discard)
-		if err == nil || err.Error() != "s.tmpl:"+c.want {
+		err := renderMain(t, decls, "{{ "+c.call+" }}", answer, new(laze.Work), io.Discard)
+		if err == nil || err.Error() != "call_failed: s.tmpl:"+c.want {
 			t.Errorf("%s: %v, want %s", c.call, err, c.want)
 		}
 	}
 	// A value whose bits are no value of its type fails the instance.
-	err := renderMain(t, `"h":{"$type":"interface","v":"bool"}`, "{{ h.v ? 1 : 2 }}", answer, new(laze.Arena), io.Discard)
-	if want := "the value h.v: call_failed: it is not a value of its type"; err == nil || err.Error() != want {
+	err := renderMain(t, `"h":{"$type":"interface","v":"bool"}`, "{{ h.v ? 1 : 2 }}", answer, new(laze.Work), io.Discard)
+	if want := "the value h.v: call_failed: its value is not valid: bad_bool at offset 8"; err == nil || err.Error() != want {
 		t.Errorf("%v, want %s", err, want)
 	}
 }
@@ -255,31 +273,24 @@ func TestInvalidResults(t *testing.T) {
 // render too_large.
 func TestResultWithoutRoomStops(t *testing.T) {
 	decls := `"strs":{"$type":"list","of":"string"},"h":{"$type":"interface","f":{"$type":"func","result":"strs"}}`
-	answer := func(a *laze.Arena, _ uint32, _ []laze.Arg) (uint64, error) {
-		v, err := a.New(8, 4)
+	answer := func(_ uint32, _ []laze.Arg, out laze.View) error {
+		l, err := out.Arena.NewList(2, 8, 4)
 		if err != nil {
-			return 0, err
+			return err
 		}
-		l, err := a.NewList(2, 8, 4)
-		if err != nil {
-			return 0, err
-		}
-		v.PutList(0, l)
+		out.PutList(0, l)
 		for i, x := range []string{"a", strings.Repeat("b", 100_000)} {
-			s, err := a.NewString(x)
-			if err != nil {
-				return 0, err
+			if err := putText(l.Index(uint32(i), 8), x); err != nil {
+				return err
 			}
-			l.Index(uint32(i), 8).PutStr(0, s)
 		}
-		return uint64(v.Offset), nil
+		return nil
 	}
 	var got strings.Builder
-	if err := renderMain(t, decls, "{{ size(h.f()[1]) }}", answer, new(laze.Arena), &got); got.String() != "100000" || err != nil {
+	if err := renderMain(t, decls, "{{ size(h.f()[1]) }}", answer, new(laze.Work), &got); got.String() != "100000" || err != nil {
 		t.Fatalf("%q, %v", &got, err)
 	}
-	work := laze.MakeArena(nil, 60_000)
-	if err := renderMain(t, decls, "{{ size(h.f()[1]) }}", answer, &work, io.Discard); !errors.Is(err, laze.ErrTooLarge) {
+	if err := renderMain(t, decls, "{{ size(h.f()[1]) }}", answer, &laze.Work{Max: 60_000}, io.Discard); !errors.Is(err, laze.ErrTooLarge) {
 		t.Fatal(err)
 	}
 }
@@ -308,17 +319,16 @@ func chain(t *testing.T, pad, body string) *lazeprogram.Export {
 // A call whose output is a value spends its caller's bytes, and past them stops it with memory_limit. A
 // streamed call spends none, and past the output limit stops its caller at the call.
 func TestExportsSpendTheirCallersLimits(t *testing.T) {
-	ctx := context.Background()
-	render := func(e *lazeprogram.Export, bytes uint64, output uint32) (string, error) {
-		e.Limits = &laze.Limits{Steps: 1 << 30, Bytes: bytes, Output: output, Depth: 64}
+	run := func(e *lazeprogram.Export, bytes uint64, output uint32) (string, error) {
+		work := laze.Work{Limits: &laze.Limits{Steps: 1 << 30, Bytes: bytes, Output: output, Depth: 64}}
 		var out strings.Builder
-		_, err := e.Render(ctx, new(laze.Arena), 0, []laze.Arg{{Kind: laze.ArgSink, Sink: &out}})
-		return out.String(), err
+		err := render(e, &work, laze.Arg{Kind: laze.ArgSink, Sink: &out})
+		return out.String(), errors.Unwrap(err)
 	}
 	// The value takes 8 bytes and its own.
 	value := chain(t, "xxxx", "{{ size(ui.ui.pad()) }}")
 	for bytes := uint64(0); bytes <= 12; bytes++ {
-		switch out, err := render(value, bytes, 1<<20); {
+		switch out, err := run(value, bytes, 1<<20); {
 		case bytes == 12 && (err != nil || out != "4"):
 			t.Errorf("%d bytes: %q, %v", bytes, out, err)
 		case bytes < 12 && (err == nil || err.Error() != "s.tmpl:1:21: memory_limit"):
@@ -326,70 +336,101 @@ func TestExportsSpendTheirCallersLimits(t *testing.T) {
 		}
 	}
 	streamed := chain(t, "xxxx", "a{{ ui.ui.pad() }}")
-	if out, err := render(streamed, 0, 5); out != "axxxx" || err != nil {
+	if out, err := run(streamed, 0, 5); out != "axxxx" || err != nil {
 		t.Errorf("%q, %v", out, err)
 	}
-	if _, err := render(streamed, 0, 4); err == nil || err.Error() != "s.tmpl:1:22: the output is larger than 4 bytes" {
+	if _, err := run(streamed, 0, 4); err == nil || err.Error() != "s.tmpl:1:22: the output is larger than 4 bytes" {
 		t.Errorf("%v", err)
 	}
 }
 
-// Each call has all of its limits, those for untrusted values if it has none. One step less than a call
-// spends stops it, with its place.
-func TestCallLimits(t *testing.T) {
+// Each render has all of its Work's limits, those for untrusted values if it has none, and Spent adds up
+// what they spent. One step less than a render spends stops it, with its place.
+func TestLimits(t *testing.T) {
 	e := chain(t, "xxxx", "{{ size(ui.ui.pad()) }}")
-	var arena laze.Arena
-	var spent laze.Spent
-	o := laze.CallOptions{Spent: &spent}
-	render := func() error {
-		_, err := laze.Call(context.Background(), e, &arena, 0, []laze.Arg{{Kind: laze.ArgSink, Sink: io.Discard}}, o)
-		return err
+	var work laze.Work
+	run := func() error {
+		work.Spent = laze.Spent{}
+		return render(e, &work, laze.Arg{Kind: laze.ArgSink, Sink: io.Discard})
 	}
-	if err := render(); err != nil {
+	if err := run(); err != nil {
 		t.Fatal(err)
 	}
-	want := spent
+	want := work.Spent
 	limits := laze.UntrustedLimits(0)
 	limits.Steps = want.Steps
-	o.Limits = &limits
+	work.Limits = &limits
 	for range 2 {
-		if err := render(); err != nil || spent != want || want.Steps == 0 {
-			t.Fatalf("%v, spent %v, want %v", err, spent, want)
+		if err := run(); err != nil || work.Spent != want || want.Steps == 0 {
+			t.Fatalf("%v, spent %v, want %v", err, work.Spent, want)
 		}
 	}
-	if n := testing.AllocsPerRun(10, func() { render() }); n != 0 {
-		t.Errorf("a warm call allocates %v times", n)
+	if n := testing.AllocsPerRun(10, func() { run() }); n != 0 {
+		t.Errorf("a warm render allocates %v times", n)
+	}
+	if err := render(e, &work, laze.Arg{Kind: laze.ArgSink, Sink: io.Discard}); err != nil || work.Spent != (laze.Spent{Steps: 2 * want.Steps, Bytes: 2 * want.Bytes}) {
+		t.Errorf("%v, spent %v in two renders, want twice %v", err, work.Spent, want)
 	}
 	limits.Steps--
-	stops := func(what string) {
-		t.Helper()
-		var limit laze.Limit
-		var re *lazeprogram.RenderError
-		if err := render(); !errors.As(err, &limit) || limit != laze.CostLimit || !errors.As(err, &re) || re.Line != 1 || err.Error() != "cost_limit" {
-			t.Errorf("%s: %v", what, err)
-		}
-	}
-	stops("the call's limits")
-	// The export's limits hold too: the lower of each.
-	own := laze.UntrustedLimits(0)
-	e.Limits = &own
-	stops("the call's limits, below the export's")
-	limits.Steps, own.Steps = want.Steps, want.Steps-1
-	stops("the export's limits, below the call's")
-	o.Limits = nil
-	stops("the export's limits")
-	own.Steps, o.Limits = want.Steps, &limits
-	if n := testing.AllocsPerRun(10, func() {
-		if err := render(); err != nil {
-			t.Error(err)
-		}
-	}); n != 0 {
-		t.Errorf("a warm call with both limits allocates %v times", n)
+	var limit laze.Limit
+	var re *lazeprogram.RenderError
+	if err := run(); !errors.As(err, &limit) || limit != laze.CostLimit || !errors.As(err, &re) || re.Line != 1 || err.Error() != "cost_limit" {
+		t.Errorf("one step less: %v", err)
 	}
 }
 
-// A call's arguments may be in its arena, whose free space the render uses.
-func TestArgumentInTheCallsArena(t *testing.T) {
+// checker is host code whose one func checks a user in the Work it is given.
+type checker struct {
+	fn
+	rules *lazeprogram.Rules
+	user  laze.Value
+}
+
+func (c *checker) Call(_ context.Context, work *laze.Work, _ uint32, _ []laze.Arg, _ laze.View) error {
+	for _, err := range c.rules.Check(work, c.user) {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// What host code spends in the Work of its call counts as the render's.
+func TestHostCodeSpendsTheRendersLimits(t *testing.T) {
+	doc := `{"$schema":"laze:schema","$package":"example:set","h":{"$type":"interface","f":{"$type":"func","result":"bool"}},
+		"page":{"$type":"interface","main":{"$type":"func","params":{"out":{"$type":"sink","of":"u8"}}}},
+		"web":{"$type":"world","imports":["h"],"exports":["page"]}}`
+	pkg, set := loadSet(t, nil, doc, "{% define main %}{{ h.f() ? 1 : 0 }}{% end %}")
+	h, _ := pkg.Interface("h")
+	user := lazetest.Must(hello.NewUser(new(laze.Arena))).VALUE()
+	rules := lazetest.Must(lazeprogram.NewRules(hello.TypeUser))
+	spend := func(impl laze.Implementation, limits *laze.Limits) (laze.Spent, error) {
+		e, _ := lazetest.Must(lazeprogram.Instantiate(context.Background(), set, impl)).Export("page")
+		work := laze.Work{Limits: limits}
+		err := render(e, &work, laze.Arg{Kind: laze.ArgSink, Sink: io.Discard})
+		return work.Spent, err
+	}
+	var check laze.Work
+	for range rules.Check(&check, user) {
+	}
+	idle, err := spend(&fn{h, func(uint32, []laze.Arg, laze.View) error { return nil }}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := &checker{fn{iface: h}, rules, user}
+	got, err := spend(host, nil)
+	if err != nil || check.Spent.Steps == 0 || got.Steps != idle.Steps+check.Spent.Steps || got.Bytes != idle.Bytes+check.Spent.Bytes {
+		t.Errorf("%v, spent %v, want %v and the check's %v", err, got, idle, check.Spent)
+	}
+	limits := laze.UntrustedLimits(0)
+	limits.Steps = check.Spent.Steps - 1
+	if _, err := spend(host, &limits); err == nil || err.Error() != "cost_limit" {
+		t.Errorf("a check past the render's limits: %v", err)
+	}
+}
+
+// A render reads its arguments in place, also after it wrote those of a call.
+func TestArgumentAfterACall(t *testing.T) {
 	doc := `{"$schema":"laze:schema","$package":"example:set","strs":{"$type":"list","of":"string"},"h":{"$type":"interface","f":{"$type":"func","params":{"x":"strs"},"result":"string"}},
 		"page":{"$type":"interface","main":{"$type":"func","params":{"x":"strs","out":{"$type":"sink","of":"u8"}}}},
 		"web":{"$type":"world","imports":["h"],"exports":["page"]}}`
@@ -397,14 +438,8 @@ func TestArgumentInTheCallsArena(t *testing.T) {
 	h, _ := pkg.Interface("h")
 	strs, _ := pkg.Lookup("strs")
 	// f returns the first string of its argument.
-	in, err := lazeprogram.Instantiate(context.Background(), set, &fn{h, func(a *laze.Arena, _ uint32, args []laze.Arg) (uint64, error) {
-		v, err := a.New(8, 4)
-		if err != nil {
-			return 0, err
-		}
-		s, err := a.NewString(args[0].List.Index(0, 8).Str(0).String())
-		v.PutStr(0, s)
-		return uint64(v.Offset), err
+	in, err := lazeprogram.Instantiate(context.Background(), set, &fn{h, func(_ uint32, args []laze.Arg, out laze.View) error {
+		return putText(out, args[0].List.Index(0, 8).Str(0).String())
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -416,67 +451,42 @@ func TestArgumentInTheCallsArena(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := strings.Repeat("x", 2000) + ";" + strings.Repeat("x", 1000)
+	var work laze.Work
 	for range 2 {
 		var out strings.Builder
-		_, err := laze.Call(context.Background(), e, &a, 0, []laze.Arg{{Kind: laze.ArgList, List: v.View.List(0)}, {Kind: laze.ArgSink, Sink: &out}}, laze.CallOptions{})
+		err := render(e, &work, laze.Arg{Kind: laze.ArgList, List: v.View.List(0)}, laze.Arg{Kind: laze.ArgSink, Sink: &out})
 		if err != nil || out.String() != want {
 			t.Errorf("%d bytes, want %d, %v", out.Len(), len(want), err)
 		}
 	}
 }
 
-// A sink and the body of a loop over violations can't use the work arena of the run they are in.
-func TestWorkArenaInUse(t *testing.T) {
-	var work laze.Arena
-	if _, err := work.NewString("kept"); err != nil {
-		t.Fatal(err)
-	}
-	n := work.Len()
+// A sink, and the body of a loop over violations, can't start an operation in the Work that writes to it.
+func TestWorkInUse(t *testing.T) {
+	var work laze.Work
 	page := chain(t, "xxxx", "a{{ ui.ui.pad() }}")
-	rules, err := lazeprogram.NewRules(hello.TypeUser)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var in laze.Arena
-	user, err := hello.NewUser(&in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	uses := map[string]func(){
-		"New":      func() { work.New(4, 4) },
-		"Builder":  func() { b := work.Build(4, 4); b.Append() },
-		"Reset":    func() { work.Reset() },
-		"Truncate": func() { work.Truncate(n) },
-		"Validate": func() {
-			laze.Validate(&work, user.VALUE())
+	rules := lazetest.Must(lazeprogram.NewRules(hello.TypeUser))
+	user := lazetest.Must(hello.NewUser(new(laze.Arena))).VALUE()
+	use := func() { laze.Validate(&work, user) }
+	sink := writerFunc(func(b []byte) (int, error) { use(); return len(b), nil })
+	for name, run := range map[string]func(){
+		"render": func() { render(page, &work, laze.Arg{Kind: laze.ArgSink, Sink: sink}) },
+		"check": func() {
+			for range rules.Check(&work, user) {
+				use()
+			}
 		},
-	}
-	for name, use := range uses {
-		used := func(run func()) (p any) {
+		"encode": func() { new(lazejson.Codec).MarshalWrite(sink, &work, user) },
+	} {
+		p := func() (p any) {
 			defer func() { p = recover() }()
 			run()
 			return nil
+		}()
+		if p != "laze: a Work used by two operations at once" {
+			t.Errorf("%s: %v", name, p)
 		}
-		want := "laze: a work arena used while an operation runs in it"
-		sink := writerFunc(func(b []byte) (int, error) { use(); return len(b), nil })
-		if p := used(func() { page.Render(context.Background(), &work, 0, []laze.Arg{{Kind: laze.ArgSink, Sink: sink}}) }); p != want {
-			t.Errorf("%s in a render: %v", name, p)
-		}
-		violations := 0
-		if p := used(func() {
-			for range rules.Check(&work, user.VALUE()) {
-				violations++
-				use()
-			}
-		}); p != want || violations != 1 {
-			t.Errorf("%s in a check: %v after %d violations", name, p, violations)
-		}
-		if p := used(func() { new(lazejson.Codec).MarshalWrite(sink, &work, user.VALUE()) }); p != want {
-			t.Errorf("%s in an encode: %v", name, p)
-		}
-		if work.Len() != n {
-			t.Fatalf("%s: %d bytes, want %d", name, work.Len(), n)
-		}
+		use() // The panic left the Work free.
 	}
 }
 
@@ -505,8 +515,8 @@ func TestSinkErrorEndsRender(t *testing.T) {
 	want := errors.New("the client is gone")
 	e := chain(t, "xxxx", "a{{ ui.ui.pad() }}b")
 	for n := range 4 {
-		_, err := e.Render(context.Background(), new(laze.Arena), 0, []laze.Arg{{Kind: laze.ArgSink, Sink: &failing{n, want}}})
-		if n < 3 && err != want || n == 3 && err != nil {
+		err := render(e, new(laze.Work), laze.Arg{Kind: laze.ArgSink, Sink: &failing{n, want}})
+		if n < 3 && (!errors.Is(err, want) || err.Error() != "refused: the client is gone") || n == 3 && err != nil {
 			t.Errorf("after %d writes: %v", n, err)
 		}
 	}
@@ -522,25 +532,22 @@ func TestArgumentsByHandle(t *testing.T) {
 			"f":{"$type":"func","params":{"p":"points","a":"ages","n":"next","b":"blobs"},"result":"string"}}`
 	json := map[string]string{"points": `[{"x":1},{"x":2}]`, "ages": `{"ada":36}`, "next": `{"x":7}`, "blob": `[3,4]`}
 	var iface laze.Interface
-	answer := func(a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
+	answer := func(member uint32, args []laze.Arg, out laze.View) error {
 		name := iface.MemberName(member)
 		if v, ok := json[name]; ok {
 			ty, _ := iface.MemberType(member)
-			x, err := new(lazejson.Codec).Unmarshal(ty, []byte(v), a)
-			return uint64(x.View.Offset), err
+			x, err := new(lazejson.Codec).Unmarshal(ty, []byte(v), new(laze.Arena))
+			if err != nil {
+				return err
+			}
+			return laze.CopyAt(out, x)
 		}
-		if err := iface.CheckArgs(member, args, new(laze.Arena)); err != nil {
-			return 0, err
+		if err := iface.CheckArgs(member, args, new(laze.Work)); err != nil {
+			return err
 		}
 		p, ages, n, b := args[0].List, args[1].List, args[2].Value, args[3].List
 		s := fmt.Sprint(p.Len(), p.Index(p.Len()-1, 1).U8(0), ages.Index(0, 12).Str(0), ages.Index(0, 12).U32(8), n.U8(0), b.Index(0, 8).List(0).Bytes())
-		h, err := a.New(8, 4)
-		if err != nil {
-			return 0, err
-		}
-		r, err := a.NewString(s)
-		h.PutStr(0, r)
-		return uint64(h.Offset), err
+		return putText(out, s)
 	}
 	doc := `{"$schema":"laze:schema","$package":"example:set",` + decls + `,"page":{"$type":"interface","main":{"$type":"func","params":{"out":{"$type":"sink","of":"u8"}}}},"web":{"$type":"world","imports":["h"],"exports":["page"]}}`
 	for _, c := range []struct{ call, want string }{
@@ -555,7 +562,7 @@ func TestArgumentsByHandle(t *testing.T) {
 		}
 		e, _ := in.Export("page")
 		var out strings.Builder
-		if _, err := e.Render(context.Background(), new(laze.Arena), 0, []laze.Arg{{Kind: laze.ArgSink, Sink: &out}}); err != nil || out.String() != c.want {
+		if err := render(e, new(laze.Work), laze.Arg{Kind: laze.ArgSink, Sink: &out}); err != nil || out.String() != c.want {
 			t.Errorf("%s: %q, %v, want %q", c.call, &out, err, c.want)
 		}
 	}
@@ -570,15 +577,16 @@ func TestWrittenArguments(t *testing.T) {
 		"web":{"$type":"world","imports":["h"],"exports":["page"]}}`
 	pkg, set := loadSet(t, nil, doc, "{% define main %}{{ h.f(b, ['']) ? 1 : 0 }}{% end %}")
 	iface, _ := pkg.Interface("h")
-	answer := func(_ *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
-		if err := iface.CheckArgs(member, args, new(laze.Arena)); err != nil {
-			return 0, err
+	answer := func(member uint32, args []laze.Arg, out laze.View) error {
+		if err := iface.CheckArgs(member, args, new(laze.Work)); err != nil {
+			return err
 		}
 		c, n := args[0].Value, args[1].List.Index(0, 8)
 		if got := []uint8{c.U8(0), c.U8(1), c.U8(2)}; !bytes.Equal(got, []byte{7, 8, 9}) || n.U32(0) != 1 || n.U32(4) != 0 {
 			t.Errorf("%v and a string at (%d, %d), want [7 8 9] and (1, 0)", got, n.U32(0), n.U32(4))
 		}
-		return 1, nil
+		out.PutU8(0, 1)
+		return nil
 	}
 	in, err := lazeprogram.Instantiate(context.Background(), set, &fn{iface, answer})
 	if err != nil {
@@ -586,7 +594,7 @@ func TestWrittenArguments(t *testing.T) {
 	}
 	e, _ := in.Export("page")
 	args := []laze.Arg{{Kind: laze.ArgBytes, Bytes: []byte{7, 8, 9}}, {Kind: laze.ArgSink, Sink: io.Discard}}
-	if _, err := e.Render(context.Background(), new(laze.Arena), 0, args); err != nil {
+	if err := render(e, new(laze.Work), args...); err != nil {
 		t.Fatal(err)
 	}
 }

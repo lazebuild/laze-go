@@ -150,7 +150,7 @@ const (
 	stopNone    uint8 = iota
 	stopCost          // the steps limit
 	stopMemory        // the bytes limit
-	stopArena         // the work arena can't hold what the run needs
+	stopArena         // the work can't hold what the run needs
 	stopCall          // member m.host of a set's hosts, called at m.pos, failed with m.code and m.msg
 	stopRender        // a render stopped with m.msg at the instruction running
 	stopAt            // a render stopped with m.msg at source position m.pos

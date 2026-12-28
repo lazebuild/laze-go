@@ -7,8 +7,8 @@ import (
 	"laze.build/laze/internal/arena"
 )
 
-// A run's memory is the free space of the caller's work arena, as 16-byte cells counted from the
-// start of the arena, so a cell's index and a string's offset stay the same as the free space
+// A run's memory is the free space of the caller's laze.Work, as 16-byte cells counted from the
+// start of its arena, so a cell's index and a string's offset stay the same as the free space
 // grows.
 //
 // Built values fill it from the start: list and map blocks, each at a cell, and the bytes of
@@ -22,8 +22,7 @@ import (
 // least twice its size and at most its max. When even that is too small, each region is packed to
 // the bytes it holds, and one that must grow takes half of what is left. Past that the run stops
 // with stopArena. So whether a run fits depends only on
-// the arena's max and the run, not on what ran in the arena before. The run writes only the free
-// space, so the arena's values and top are as they were when it ends.
+// the arena's max and the run, not on what ran in the arena before.
 //
 // A render shares the arena's max with the arenas of its calls. While they hold bytes, memory may
 // take only the rest (share).
@@ -44,7 +43,7 @@ const (
 type region struct{ at, cap, used, need int }
 
 // plan is the cells each region of a run takes, which layOut lays out at once: those it wants if
-// the work arena's max allows, else those it needs.
+// the work's max allows, else those it needs.
 type plan struct {
 	need, want   [regions]int
 	needs, wants int
@@ -68,8 +67,8 @@ func newPlan(need, want [regions]int) plan {
 
 // memory is where everything is in a run's memory.
 type memory struct {
-	work *arena.Arena
-	buf  []byte // the work arena's bytes
+	work *arena.Work
+	buf  []byte // its bytes
 	regs [regions]region
 	// stack is the cells of regStack, kept as the regions move, so a slot of the stack is one
 	// index into it.
@@ -81,17 +80,17 @@ type memory struct {
 	// budget is the bytes the arena's max gives memory and the arenas of its calls together.
 	budget int
 	// laid is the plan of the last check, whose layout the next check of its rules takes as it is
-	// if the work arena is as it was, or nil after a render.
+	// if the work is as it was, or nil after a render.
 	laid *plan
 }
 
 // budgetOf returns the budget of a run in work, which an int may not hold on a 32-bit platform.
-func budgetOf(work *arena.Arena) int {
+func budgetOf(work *arena.Work) int {
 	return int(min(uint64(work.Len())+work.FreeMax(), math.MaxInt))
 }
 
 // open makes memory the free space of work, empty, opening the arena if it is not yet.
-func (m *memory) open(work *arena.Arena) {
+func (m *memory) open(work *arena.Work) {
 	if work.Len() == 0 {
 		work.GrowFree(0)
 	}
@@ -155,7 +154,7 @@ func (m *memory) fit(want, need [regions]int, free int) bool {
 	return true
 }
 
-// reach grows the work arena's free space so memory ends at cell end or later, keeping what it
+// reach grows the work's free space so memory ends at cell end or later, keeping what it
 // holds, or reports false if the arena's max can't hold it.
 func (m *memory) reach(end int) bool {
 	if end <= m.end {
@@ -355,7 +354,7 @@ func (m *memory) layOut(p *plan) bool {
 
 // relay empties memory and reports whether it is laid out as p gives it in the free space of work,
 // as the last check left it.
-func (m *memory) relay(work *arena.Arena, p *plan) bool {
+func (m *memory) relay(work *arena.Work, p *plan) bool {
 	b, lo := work.Buf(), int(work.Len())
 	if m.laid != p || m.work != work || len(b) != len(m.buf) || len(b) == 0 || &b[0] != &m.buf[0] ||
 		m.base != cells(lo) || m.end > (lo+len(work.Free()))/16 || m.budget != budgetOf(work) {

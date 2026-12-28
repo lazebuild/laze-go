@@ -57,10 +57,10 @@ type encoder struct {
 	// as "" and counts the strings' text in n.
 	html, count bool
 	n           uint64
-	// free is where an entries list's keys sort, and work, if not nil, the arena whose free space
+	// free is where an entries list's keys sort, and work, if not nil, the memory whose free space
 	// free is, grown when it is short.
 	free   []byte
-	work   *arena.Arena
+	work   *arena.Work
 	frames [maxDepth]encFrame
 	depth  uint32
 }
@@ -78,9 +78,9 @@ const chunk = 3 << 8
 
 // write encodes the value at v of type t to w, sorting in work's free space. It returns a failure's
 // code, or w's error.
-func (e *encoder) write(t laze.Type, v laze.View, w io.Writer, work *arena.Arena) (code, error) {
-	work.Borrow()
-	defer work.Return()
+func (e *encoder) write(t laze.Type, v laze.View, w io.Writer, work *arena.Work) (code, error) {
+	work.Begin()
+	defer work.End()
 	e.w, e.err = w, nil
 	out, c := e.encode(t, v, e.piece[:0], nil, work)
 	if c == 0 {
@@ -105,7 +105,7 @@ func (e *encoder) give(b []byte) {
 
 // encode appends the value at v of type t to out, and returns out as far as it got and a failure's
 // code. It sorts in free, and grows work's free space when free is short if work is not nil.
-func (e *encoder) encode(t laze.Type, v laze.View, out, free []byte, work *arena.Arena) ([]byte, code) {
+func (e *encoder) encode(t laze.Type, v laze.View, out, free []byte, work *arena.Work) ([]byte, code) {
 	e.t.reset(t.Linked)
 	e.mem, e.out, e.free, e.work, e.depth = v.Arena.Bytes(), out, free, work, 0
 	switch {

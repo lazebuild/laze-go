@@ -179,9 +179,9 @@ func (m *machine) callFail(code, message string) bool {
 	return false
 }
 
-// callHost makes the host call the run paused at, from ctx, in the arenas of calls st holds, and
-// returns its result. Each argument is walked, and pays for its values. The implementation's spending
-// comes out of what is left. A result in memory moves to the last memory of the run, kept, whose bytes
+// callHost makes the host call the run paused at, from ctx, with what st holds for calls, and returns
+// its result. Each argument is walked, and pays for its values. What the implementation spends in the
+// work it gets comes out of what is left. A result in memory moves to the last memory of the run, kept, whose bytes
 // only grow, and is read there in place. A func that renders writes into the output if the call
 // streams, and its result is then an empty string. Else its output is the result.
 func (m *machine) callHost(ctx context.Context, st *state, callees []callee, kept uint8) (slot, bool) {
@@ -193,8 +193,8 @@ func (m *machine) callHost(ctx context.Context, st *state, callees []callee, kep
 	if stream && !m.flush(o, true) {
 		return slot{}, false
 	}
-	// What memory, the results kept, the arguments written and the callee's out hold is within the
-	// work arena's max together, so each is given what the others leave.
+	// What memory, the results kept, the arguments written and the result hold is within the work's max
+	// together, so each is given what the others leave. The callee's work gets what the result does.
 	out, written, keep, collected := &st.calls[0], &st.calls[1], &st.calls[2], &st.calls[3]
 	out.Reset()
 	written.Reset()
@@ -212,7 +212,18 @@ func (m *machine) callHost(ctx context.Context, st *state, callees []callee, kep
 			return slot{}, false
 		}
 	}
-	(*arena.Arena)(out).SetMax(wa.FreeMax())
+	left := wa.FreeMax()
+	(*arena.Arena)(out).SetMax(left)
+	var to laze.View
+	if !renders {
+		var err error
+		r := &m.r.b.nodes[m.r.b.data[c.result]]
+		if to, err = out.New(r.size, r.align); err != nil {
+			m.stop = stopArena
+			return slot{}, false
+		}
+	}
+	st.work.Max, st.work.Limits, st.work.Spent = uint32(max(left, 1)), &st.limits, laze.Spent{}
 	// The sink sets the limit of the output.
 	st.limits = laze.Limits{Steps: m.limits.Steps - m.steps, Bytes: m.limits.Bytes - m.bytes, Output: math.MaxUint32, Depth: 64}
 	n := q.args
@@ -230,11 +241,11 @@ func (m *machine) callHost(ctx context.Context, st *state, callees []callee, kep
 			n++
 		}
 	}
-	bits, err := laze.Call(ctx, c.impl, out, c.member, st.args[:n], laze.CallOptions{Limits: &st.limits, Spent: &st.spent})
+	err := c.impl.Call(ctx, &st.work, c.member, st.args[:n], to)
 	clear(st.args[:n])
 	o.written = o.output - st.through.left
 	// What the implementation spent, also if it failed, paid as the run's own.
-	if !m.pay(st.spent.Steps) || !m.alloc(st.spent.Bytes) {
+	if spent := st.work.Spent; !m.pay(spent.Steps) || !m.alloc(spent.Bytes) {
 		return slot{}, false
 	}
 	switch {
@@ -265,7 +276,7 @@ func (m *machine) callHost(ctx context.Context, st *state, callees []callee, kep
 		}
 		r, ok = m.giveText(text)
 	default:
-		r, ok = m.result(st, c, bits, kept)
+		r, ok = m.result(st, c, to, kept)
 	}
 	// The render goes on without what the call held.
 	return r, ok && m.fail(m.share(int(keep.Len())))
@@ -274,9 +285,16 @@ func (m *machine) callHost(ctx context.Context, st *state, callees []callee, kep
 // callError stops the run for err, the error of a host call, and returns false.
 func (m *machine) callError(err error) bool {
 	var ce *laze.CallError
+	var limit laze.Limit
 	switch {
 	case errors.Is(err, laze.ErrTooLarge):
 		m.stop = stopArena
+		return false
+	case errors.As(err, &limit):
+		m.stop = stopCost
+		if limit == laze.MemoryLimit {
+			m.stop = stopMemory
+		}
 		return false
 	case !errors.As(err, &ce):
 		return m.callFail("call_failed", err.Error())
@@ -466,25 +484,18 @@ func (m *machine) scalarBits(s slot, d uint32) (bits uint64, code, msg string) {
 	return s.b, "", ""
 }
 
-// result returns the slot of the result of a call of c: bits, or the value at Reserved of the callee's
-// out arena, which is validated first. A value in memory moves to the memory kept, and is given in place
-// there. A scalar's or text's value is given as itself, a string copied in (laze spec/template.md Calls).
-func (m *machine) result(st *state, c *callee, bits uint64, kept uint8) (slot, bool) {
+// result returns the slot of the result of a call of c, the value at of the first arena of calls, which
+// is validated first. A value in memory moves to the memory kept, and is given in place there. A
+// scalar's or text's value is given as itself, a string copied in (laze spec/template.md Calls).
+func (m *machine) result(st *state, c *callee, at laze.View, kept uint8) (slot, bool) {
 	b := m.r.b
 	d := b.data[c.result]
 	n := &b.nodes[d]
 	out, keep := &st.calls[0], &st.calls[2]
-	at := laze.View{Arena: out, Offset: uint32(bits)}
-	switch {
-	case n.kind == layout.NodeKindFlags:
-		// Flags are an object, which is read in memory.
-		var err error
-		if at, err = storeScalar(n, bits, out); err != nil {
-			m.stop = stopArena
-			return slot{}, false
-		}
-	case n.kind <= layout.NodeKindChar || n.kind == layout.NodeKindEnum:
-		s, ok := scalarSlot(b, d, bits)
+	ty := b.typeOf(c.result)
+	// Flags are an object, which is read in memory.
+	if n.kind <= layout.NodeKindChar || n.kind == layout.NodeKindEnum {
+		s, ok := scalarSlot(b, d, ty.Bits(at))
 		if !ok {
 			return slot{}, m.callFail("call_failed", "its result is not a value of its type")
 		}
@@ -496,7 +507,6 @@ func (m *machine) result(st *state, c *callee, bits uint64, kept uint8) (slot, b
 	if !text && !m.fail(m.share(int(keep.Len())+len(mem))) {
 		return slot{}, false
 	}
-	ty := b.typeOf(c.result)
 	size, span, err := valid.In(ty.Linked, ty.Index, mem, at.Offset, m.work, &m.memory)
 	switch {
 	case errors.Is(err, valid.ErrArena):

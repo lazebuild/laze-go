@@ -51,8 +51,7 @@ func TestReadWindow(t *testing.T) {
 	if _, err := c.Unmarshal([]byte(text), whole); err != nil {
 		t.Fatal(err)
 	}
-	fixed := laze.MakeArena(nil, laze.Reserved+window)
-	c.work = &fixed
+	c.work = &laze.Work{Max: laze.Reserved + window}
 	for _, sizes := range [][]int{{1}, {3, 7}, {window - 1, 5}, {window}} {
 		a := new(laze.Arena)
 		if _, err := c.UnmarshalRead(&sized{r: strings.NewReader(text), sizes: sizes}, a); err != nil || !bytes.Equal(a.Bytes(), whole.Bytes()) {

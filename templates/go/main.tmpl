@@ -122,14 +122,12 @@ const (
 
 // {{ n }} is a view of the {{ t.kind }} {{ strings.quote(path) }}.{{ more(g.doc) }}
 type {{ n }} struct{ VIEW laze.View }
-            {% if i < int(nd()) %}
 
 // New{{ n }} allocates a zero {{ n }}.
 func New{{ n }}(a *laze.Arena) ({{ n }}, error) {
 	v, err := a.New({{ t.size }}, {{ t.align }})
 	return {{ n }}{VIEW: v}, err
 }
-            {% end %}
 {{ common(n, i) }}
             {% if t.kind in ["record", "tuple"] %}
                 {% for j, f in t.shape.record.fields %}
@@ -383,35 +381,18 @@ func (b *{{ n }}Builder) Finish() ({{ n }}, error) {
                 {% end %}
 func (b *{{ n }}Builder) Discard() { b.b.Discard() }
             {% elif t.kind == "box" %}
-
-// {{ n }} is {{ what }}: the handle of the value it points to, which a field of its type is set to.{{ dd }}
-type {{ n }} struct{ VIEW laze.View }
-
-// New{{ n }} allocates a zero {{ vtype(ei, ep) }} for a box to point to.
-func New{{ n }}(a *laze.Arena) ({{ n }}, error) {
-	v, err := a.New({{ e.size }}, {{ e.align }})
-	return {{ n }}{VIEW: v}, err
-}
-
-// Get returns the boxed value.
-func (x {{ n }}) Get() {{ et }} { return {{ rv(ei, ep, "x.VIEW", 0u) }} }
-                {% if wk(ei, ep) != "inline" %}
-
-// Set writes v as the boxed value.
-func (x {{ n }}) Set(v {{ et }}) { {{ wv(ei, ep, "x.VIEW", 0u, "v") }} }
-                {% end %}
+{{ box(n, what + ": the handle of the value it points to, which a field of its type is set to." + dd, ei,
+    ep) }}
             {% else %}
 
 // {{ n }} is a view of {{ what }}.{{ dd }}
 type {{ n }} struct{ VIEW laze.View }
-                {% if i < int(nd()) %}
 
 // New{{ n }} allocates a zero {{ n }}.
 func New{{ n }}(a *laze.Arena) ({{ n }}, error) {
 	v, err := a.New({{ t.size }}, {{ t.align }})
 	return {{ n }}{VIEW: v}, err
 }
-                {% end %}
 {{ common(n, i) }}
                 {% if t.kind == "list" %}
                     {% let at = "x.VIEW.Fixed(i, " + string(t.shape.elem.len) + ", " + string(e.size) + ")" %}
@@ -473,7 +454,30 @@ func (x {{ n }}) Clear() { x.VIEW.Clear(0, {{ t.size }}) }
 {{ gen.input.nodes[i].doc == "" ? "" : doc(gen.input.nodes[i].doc) + "\n" }}type {{ gname(k) }} = {{ atype(i) }}
         {% end %}
     {% end %}
-{{ interfaces() }}{% end %}
+{{ interfaces(cs) }}{% end %}
+{# A box named n of node i at path, whose doc says that it is what. A func writes a result of a trusted
+   type as its handle. #}
+{% define box(n: string, what: string, i: s64, path: string) %}
+    {% let t = gen.input.layout.types[i] %}
+    {% let vt = vtype(i, path) %}
+
+// {{ n }} is {{ what }}
+type {{ n }} struct{ VIEW laze.View }
+
+// New{{ n }} allocates a zero {{ vt }} for a box to point to.
+func New{{ n }}(a *laze.Arena) ({{ n }}, error) {
+	v, err := a.New({{ t.size }}, {{ t.align }})
+	return {{ n }}{VIEW: v}, err
+}
+
+// Get returns the boxed value.
+func (x {{ n }}) Get() {{ vt }} { return {{ rv(i, path, "x.VIEW", 0u) }} }
+    {% if wk(i, path) != "inline" %}
+
+// Set writes v as the boxed value.
+func (x {{ n }}) Set(v {{ vt }}{{ endkind(i) == "trusted" ? "Ref" : "" }}) { {{ wv(i, path, "x.VIEW", 0u, "v") }} }
+    {% end %}
+{% end %}
 {# The types of the trusted declaration n, with its $doc d: its text, and the handle of a result. #}
 {% define trusted(n: string, d: string) %}
 
@@ -502,5 +506,5 @@ func (x {{ n }}Ref) Str() laze.String { return x.s }
 {% end %}
 {# Whether a param of an interface's member is a sink or a source of bytes, whose type is of io. #}
 {% define streams() %}{% for x in gen.input.layout.interfaces %}{% for m in x.members %}{% for p in m.params %}{{ gen.input.nodes[int(p.type)].arg in ["sink", "source"] ? "y" : "" }}{% end %}{% end %}{% end %}{% end %}
-{# Whether a param or result of an interface's member is a float, which its code converts with math. #}
-{% define floats() %}{% for x in gen.input.layout.interfaces %}{% for m in x.members %}{% for p in m.params %}{{ endkind(int(p.type)) in ["f32", "f64"] ? "y" : "" }}{% end %}{{ m.type.hasValue() && endkind(int(m.type.value())) in ["f32", "f64"] ? "y" : "" }}{% end %}{% end %}{% end %}
+{# Whether a param of an interface's member is a float, which its code converts with math. #}
+{% define floats() %}{% for x in gen.input.layout.interfaces %}{% for m in x.members %}{% for p in m.params %}{{ endkind(int(p.type)) in ["f32", "f64"] ? "y" : "" }}{% end %}{% end %}{% end %}{% end %}

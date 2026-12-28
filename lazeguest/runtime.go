@@ -40,6 +40,8 @@ var state struct {
 	refused bool
 	// copies are the arenas into which an Import copies arguments that are not contained.
 	copies [maxMemory]laze.Arena
+	// work is what the implementation of an export works in.
+	work laze.Work
 	// result is where the host writes the pair of the result in memory of an Import's call.
 	result [8]byte
 }
@@ -205,13 +207,20 @@ func Export(impl laze.Implementation, member uint32, raw []uint64) uint64 {
 		i, k = i+2, k+1
 	}
 	state.refused = false
-	out := laze.MakeArena(nil, lazewasm.MaxLen-1)
-	r, err := laze.Call(context.Background(), impl, &out, member, args[:n], laze.CallOptions{})
+	var out laze.View
+	t, ok := x.MemberType(member)
+	inMemory := ok && t.ArgKind() != laze.ArgScalar
+	if ok {
+		result := laze.MakeArena(nil, lazewasm.MaxLen-1)
+		var err error
+		if out, err = t.New(&result); err != nil {
+			panic("laze: " + err.Error())
+		}
+	}
+	err := impl.Call(context.Background(), &state.work, member, args[:n], out)
 	for j := range state.ports[:n] {
 		state.ports[j].fd = 0
 	}
-	t, ok := x.MemberType(member)
-	inMemory := ok && t.ArgKind() != laze.ArgScalar
 	switch {
 	case state.refused:
 		if inMemory {
@@ -222,12 +231,14 @@ func Export(impl laze.Implementation, member uint32, raw []uint64) uint64 {
 		panic("laze: the result's arena had no room")
 	case err != nil:
 		panic("laze: " + err.Error())
+	case !ok:
+		return 0
 	case !inMemory:
-		return r
+		return t.Bits(out)
 	}
-	// The implementation may leave more in out than its result, which the host must not get.
-	work, copied := laze.Arena{}, laze.MakeArena(nil, lazewasm.MaxLen-1)
-	b, err := lazewasm.LowerResult(t, laze.View{Arena: &out, Offset: uint32(r)}, &work, &copied)
+	// The implementation may leave more in out's arena than its result, which the host must not get.
+	copied := laze.MakeArena(nil, lazewasm.MaxLen-1)
+	b, err := lazewasm.LowerResult(t, out, &state.work, &copied)
 	if err != nil {
 		panic("laze: " + err.Error())
 	}
@@ -259,21 +270,19 @@ func (m *Import) Height() uint32 { return 0 }
 
 // Call calls the import of member. An argument in memory passes as a pointer into the guest's own
 // memory: a value that is not contained is copied first. A sink or a source is one that the host opened
-// for the export in progress. A result in memory is the buffer that the host made with Realloc, which
-// it adds to the arena. A host that refused a sink or a source of the export runs no import, and the
+// for the export in progress. A result in memory is the buffer that the host made with Realloc,
+// which it moves to out. A host that refused a sink or a source of the export runs no import, and the
 // call fails refused.
-func (m *Import) Call(_ context.Context, a *laze.Arena, member uint32, args []laze.Arg, _ laze.CallOptions) (uint64, error) {
+func (m *Import) Call(_ context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
 	if member >= m.x.Members() || uint32(len(args)) != m.x.Params(member) {
-		return 0, errArgs
+		return errArgs
 	}
 	var raw [maxParams]uint64
-	// Not a, which may hold an argument that is lowered already, and would move it to grow.
-	var work laze.Arena
 	i, k := 0, 0
 	for j, arg := range args {
 		t := m.x.ParamType(member, uint32(j))
 		if arg.Kind != t.ArgKind() {
-			return 0, errArgs
+			return errArgs
 		}
 		var to any
 		switch arg.Kind {
@@ -291,15 +300,15 @@ func (m *Import) Call(_ context.Context, a *laze.Arena, member uint32, args []la
 		if to != nil {
 			p, ok := to.(*port)
 			if !ok || p.fd == 0 {
-				return 0, &laze.CallError{Code: "call_failed", Message: "a sink or a source that the host did not open for this call"}
+				return &laze.CallError{Code: "call_failed", Message: "a sink or a source that the host did not open for this call"}
 			}
 			raw[i] = uint64(p.fd)
 			i++
 			continue
 		}
-		b, err := lazewasm.Lower(t, arg, &work, &state.copies[k])
+		b, err := lazewasm.Lower(t, arg, work, &state.copies[k])
 		if err != nil {
-			return 0, err
+			return err
 		}
 		raw[i], raw[i+1] = uint64(addr(b)), uint64(len(b))
 		i, k = i+2, k+1
@@ -312,19 +321,22 @@ func (m *Import) Call(_ context.Context, a *laze.Arena, member uint32, args []la
 		i++
 	}
 	r := m.funcs[member](raw[:i])
-	if !inMemory {
-		return r, nil
+	switch {
+	case !ok:
+		return nil
+	case !inMemory:
+		return t.PutBits(out, r)
 	}
 	// The host wrote the pair during the call, through its address, unless it ran no import.
 	ptr := binary.LittleEndian.Uint32(state.result[:])
 	if ptr == 0 {
 		state.refused = true
-		return 0, &laze.CallError{Code: "refused"}
+		return &laze.CallError{Code: "refused"}
 	}
 	h := find(ptr, binary.LittleEndian.Uint32(state.result[4:]))
 	b := h.b[:h.n]
 	*h = held{}
-	return lazewasm.Lift(t, b, a)
+	return lazewasm.Lift(t, b, out)
 }
 
 // errArgs is the error of arguments that are not those of the member.
@@ -338,23 +350,24 @@ type World struct {
 
 // Funcs writes each func of the world, with its func hash: those of the interfaces it exports,
 // then those of the interfaces it imports.
-func (w *World) Funcs(_ context.Context, a *laze.Arena) (FuncInfoList, error) {
+func (w *World) Funcs(_ context.Context, _ *laze.Work, out FuncInfoListBox) error {
 	n := uint32(0)
 	for _, x := range slices.Concat(w.Exports, w.Imports) {
 		n += x.Members()
 	}
-	out, err := NewFuncInfoList(a, n)
+	a := out.VIEW.Arena
+	list, err := NewFuncInfoList(a, n)
 	if err != nil {
-		return FuncInfoList{}, err
+		return err
 	}
 	k := uint32(0)
 	for i, x := range slices.Concat(w.Exports, w.Imports) {
 		for j := range x.Members() {
 			name, err := a.NewString(lazewasm.ExportName(x, j))
 			if err != nil {
-				return FuncInfoList{}, err
+				return err
 			}
-			f := out.At(k)
+			f := list.At(k)
 			f.SetName(name)
 			f.SetImport(i >= len(w.Exports))
 			h := f.Hash()
@@ -364,5 +377,6 @@ func (w *World) Funcs(_ context.Context, a *laze.Arena) (FuncInfoList, error) {
 			k++
 		}
 	}
-	return out, nil
+	out.Set(list)
+	return nil
 }
