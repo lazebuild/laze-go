@@ -13,23 +13,24 @@
 var {{ c }} = laze.Interface{Linked: &Compiled, Index: {{ k }}}
 
 // {{ n }} is {{ c }} as Go code. Host code implements it, and New{{ n }} returns one that calls any
-// laze.Implementation. Goroutines may share one, each with a laze.Work of its own.
+// laze.Implementation. Each call takes a new out. Goroutines may share one, each with a laze.Work and
+// an arena for out of its own.
 type {{ n }} interface {
         {% for j, m in x.members %}
             {% let is = m.params.filter(p, issink(int(p.type)) == "") %}
             {% if j > 0 %}
 
             {% end %}
-	// {{ gname(m.name) }} is the {{ m.kind }} {{ strings.quote(m.name) }}.{{ size(is) == 1
+	// {{ method(m.name) }} is the {{ m.kind }} {{ strings.quote(m.name) }}.{{ size(is) == 1
      ? " Its in is the param " + strings.quote(is[0].name) + "."
      : "" }}{{ more(docs[j]) }}
-	{{ gname(m.name) }}({{ sig(n, m) }}) error
+	{{ method(m.name) }}({{ sig(n, m) }}) error
         {% end %}
 }
         {% for m in x.members %}
             {% if size(m.params.filter(p, issink(int(p.type)) == "")) > 1 %}
 
-// {{ n }}{{ gname(m.name) }}Input is what {{ n }}.{{ gname(m.name) }} reads.
+// {{ n }}{{ gname(m.name) }}Input is what {{ n }}.{{ method(m.name) }} reads.
 type {{ n }}{{ gname(m.name) }}Input struct {
                 {% for p in m.params %}
                     {% if issink(int(p.type)) == "" %}
@@ -40,7 +41,7 @@ type {{ n }}{{ gname(m.name) }}Input struct {
             {% end %}
             {% if outs(m) == "many" %}
 
-// {{ n }}{{ gname(m.name) }}Output is where {{ n }}.{{ gname(m.name) }} writes.
+// {{ n }}{{ gname(m.name) }}Output is where {{ n }}.{{ method(m.name) }} writes.
 type {{ n }}{{ gname(m.name) }}Output struct {
                 {% for p in m.params %}
                     {% if issink(int(p.type)) != "" %}
@@ -56,15 +57,15 @@ type {{ n }}{{ gname(m.name) }}Output struct {
 
 // Implement{{ n }} returns a laze.Implementation of {{ c }} that calls host, after
 // laze.Interface.CheckArgs.
-func Implement{{ n }}(host {{ n }}) laze.Implementation { return implement{{ n }}{host} }
+func Implement{{ n }}(host {{ n }}) laze.Implementation { return {{ keys[i] }}Host{host} }
 
-type implement{{ n }} struct{ host {{ n }} }
+type {{ keys[i] }}Host struct{ host {{ n }} }
 
-func (x implement{{ n }}) Interface() laze.Interface { return {{ c }} }
+func (x {{ keys[i] }}Host) Interface() laze.Interface { return {{ c }} }
 
-func (x implement{{ n }}) Height() uint32 { return 0 }
+func (x {{ keys[i] }}Host) Height() uint32 { return 0 }
 
-func (x implement{{ n }}) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
+func (x {{ keys[i] }}Host) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
 	if member >= {{ size(x.members) }} {
 		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
@@ -74,7 +75,7 @@ func (x implement{{ n }}) Call(ctx context.Context, work *laze.Work, member uint
 	switch member {
         {% for j, m in x.members %}
 	case {{ j }}:
-		return x.host.{{ gname(m.name) }}({{ hostargs(n, m) }})
+		return x.host.{{ method(m.name) }}({{ hostargs(n, m) }})
         {% end %}
 	}
 	return nil
@@ -88,18 +89,18 @@ func New{{ n }}(impl laze.Implementation) ({{ n }}, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &call{{ n }}{impl: impl}
+	c := &{{ keys[i] }}Caller{impl: impl}
 	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 
-type call{{ n }} struct {
+type {{ keys[i] }}Caller struct {
 	impl    laze.Implementation
 	members [{{ size(x.members) }}]uint32
 }
         {% for j, m in x.members %}
 
-func (c *call{{ n }}) {{ gname(m.name) }}({{ sig(n, m) }}) error {
+func (c *{{ keys[i] }}Caller) {{ method(m.name) }}({{ sig(n, m) }}) error {
             {% if size(m.params) > 0 %}
 	args := []laze.Arg{
                 {% for p in m.params %}
@@ -122,11 +123,9 @@ func (c *call{{ n }}) {{ gname(m.name) }}({{ sig(n, m) }}) error {
     {% end %}
     {% let bs = boxes().split("\n").filter(b, b != "") %}
     {% for b in bs %}
-        {% let p = b.split("\t") %}
-        {% if bs.filter(o, o.startsWith(p[0] + "\t"))[0] == b && !cs.exists(c, c.split("\t")[1] == p[0]) %}
-            {% let i = int(p[1]) %}
-            {% let path = gen.input.nodes[i].path %}
-{{ box(p[0], "a box of " + vtype(i, path) + ", which a func writes its result to.", i, path) }}
+        {% if firstbox(bs, cs, b) != "" %}
+            {% let p = b.split("\t") %}
+{{ box(p[0], "a box of " + p[1] + ", which a func writes its result to.", int(p[2]), gen.input.nodes[int(p[2])].path) }}
         {% end %}
     {% end %}
 {% end %}
@@ -156,9 +155,17 @@ func (c *call{{ n }}) {{ gname(m.name) }}({{ sig(n, m) }}) error {
 {% define result(i: s64) %}{% let path = gen.input.nodes[i].path %}{{ wk(i, path) == "inline"
     ? vtype(i, path)
     : cname(i, path) + "Box" }}{% end %}
-{# The boxes that members write their results to, a line each: the name, the node, and the member. #}
-{% define boxes() %}{% for k, x in gen.input.layout.interfaces %}{% for j, m in x.members %}{% if m.type.hasValue()
-    && wk(int(m.type.value()), gen.input.nodes[int(m.type.value())].path) != "inline" %}{{ result(int(m.type.value())) + "\t" + string(m.type.value()) + "\t" + string(k) + "." + string(j) + "\n" }}{% end %}{% end %}{% end %}{% end %}
+{# The boxes that members write their results to, a line each: the name, the Go type it holds, the node,
+   and the member. #}
+{% define boxes() %}{% for x in gen.input.layout.interfaces %}{% for m in x.members %}{% if m.type.hasValue()
+    && wk(int(m.type.value()), gen.input.nodes[int(m.type.value())].path) != "inline" %}{{ result(int(m.type.value())) + "\t" + vtype(int(m.type.value()), gen.input.nodes[int(m.type.value())].path) + "\t" + string(m.type.value()) + "\t" + key(int(x.node)) + "." + m.name + "\n" }}{% end %}{% end %}{% end %}{% end %}
+{# Whether line b of the boxes bs is the first of its name and type, and none of the containers cs is
+   that box. #}
+{% define firstbox(bs: list<string>, cs: list<string>, b: string) %}{% let p = b.split("\t") %}{{ bs.filter(o,
+    o.startsWith(p[0] + "\t" + p[1] + "\t"))[0] == b
+    && !cs.exists(c, c.contains("\t" + p[0] + "\tbox 0 " + p[1] + "\t"))
+    ? "y"
+    : "" }}{% end %}
 {# The kind of node i's end: its kind after aliases and refinements. #}
 {% define endkind(i: s64) %}{{ string(gen.input.layout.types[int(gen.input.nodes[i].end)].kind) }}{% end %}
 {# The Go type of a param of node i: a scalar's, []byte for a string and bytes, a trusted type's, a

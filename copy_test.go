@@ -7,11 +7,9 @@ import (
 	"testing"
 
 	"laze.build/laze"
-	"laze.build/laze/internal/arena"
 	"laze.build/laze/internal/layout"
 	"laze.build/laze/internal/lazetest"
 	meta "laze.build/laze/internal/schema"
-	"laze.build/laze/internal/valid"
 )
 
 // bookLayout builds a layout.json#layout with imports "h" and "", a record node with two fields, whose
@@ -118,33 +116,54 @@ func TestCopyAt(t *testing.T) {
 	}
 }
 
-// A contained value moves after the values of another arena, and is the same value there.
-func TestMove(t *testing.T) {
+// CopyAt takes a slot anywhere, also an element that a builder has staged.
+func TestCopyAtSlot(t *testing.T) {
 	a := new(laze.Arena)
 	from := lazetest.Must(laze.Copy(a, bookLayout(new(laze.Arena)).VALUE()))
-	for _, before := range []string{"", "a", "eight by", "nine byte"} {
-		dst := new(laze.Arena)
-		if before != "" {
-			lazetest.Must(dst.NewString(before))
-		}
-		moved := laze.Value{Type: from.Type, View: lazetest.Must(from.Type.New(dst))}
-		if err := valid.Move(from.Type.Linked, from.Type.Index, a.Bytes(), (*arena.Arena)(dst), moved.View.Offset); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := laze.Validate(new(laze.Work), moved); err != nil {
-			t.Fatal(err)
-		}
+	same := func(what string, got laze.View) {
+		t.Helper()
 		again := new(laze.Arena)
-		lazetest.Must(laze.Copy(again, moved))
+		lazetest.Must(laze.Copy(again, laze.Value{Type: from.Type, View: got}))
 		if !bytes.Equal(again.Bytes(), a.Bytes()) {
-			t.Errorf("after %q the value differs", before)
+			t.Errorf("%s: the value differs", what)
 		}
 	}
-	full := laze.MakeArena(nil, a.Len())
-	lazetest.Must(full.NewString("a"))
-	out, n := lazetest.Must(from.Type.New(&full)), full.Len()
-	if err := valid.Move(from.Type.Linked, from.Type.Index, a.Bytes(), (*arena.Arena)(&full), out.Offset); err != laze.ErrTooLarge || full.Len() != n {
-		t.Errorf("without room: %v, and %d bytes, want %d", err, full.Len(), n)
+	for _, before := range []string{"", "a", "eight by", "nine byte"} {
+		dst := new(laze.Arena)
+		lazetest.Must(dst.NewString(before))
+		out := lazetest.Must(from.Type.New(dst))
+		if err := laze.CopyAt(out, from); err != nil {
+			t.Fatal(err)
+		}
+		same("after "+before, out)
+	}
+	n := meta.NodeOf(from.Type)
+	dst := new(laze.Arena)
+	b := dst.Build(n.Size(), uint32(n.Align()))
+	for range 3 {
+		if err := laze.CopyAt(lazetest.Must(b.Append()), from); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := lazetest.Must(b.Finish())
+	for i := range list.Len() {
+		same("a staged element", list.Index(i, n.Size()))
+	}
+
+	if n := testing.AllocsPerRun(10, func() {
+		dst.Reset()
+		if err := laze.CopyAt(lazetest.Must(from.Type.New(dst)), from); err != nil {
+			t.Error(err)
+		}
+	}); n != 0 {
+		t.Errorf("a warm copy allocates %v times", n)
+	}
+	for size := laze.Reserved + n.Size(); size < a.Len(); size++ {
+		full := laze.MakeArena(nil, size)
+		out := lazetest.Must(from.Type.New(&full))
+		if err := laze.CopyAt(out, from); err != laze.ErrTooLarge {
+			t.Fatalf("in %d bytes: %v", size, err)
+		}
 	}
 }
 

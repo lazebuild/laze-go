@@ -588,7 +588,8 @@ func (x RackBox) Get() Rack { return Rack{VIEW: x.VIEW} }
 var InterfaceBookstore = laze.Interface{Linked: &Compiled, Index: 0}
 
 // Bookstore is InterfaceBookstore as Go code. Host code implements it, and NewBookstore returns one that calls any
-// laze.Implementation. Goroutines may share one, each with a laze.Work of its own.
+// laze.Implementation. Each call takes a new out. Goroutines may share one, each with a laze.Work and
+// an arena for out of its own.
 type Bookstore interface {
 	// GetBook is the func "getBook". Its in is the param "request".
 	GetBook(ctx context.Context, work *laze.Work, in GetBookRequest, out GetBookResult) error
@@ -596,15 +597,15 @@ type Bookstore interface {
 
 // ImplementBookstore returns a laze.Implementation of InterfaceBookstore that calls host, after
 // laze.Interface.CheckArgs.
-func ImplementBookstore(host Bookstore) laze.Implementation { return implementBookstore{host} }
+func ImplementBookstore(host Bookstore) laze.Implementation { return bookstoreHost{host} }
 
-type implementBookstore struct{ host Bookstore }
+type bookstoreHost struct{ host Bookstore }
 
-func (x implementBookstore) Interface() laze.Interface { return InterfaceBookstore }
+func (x bookstoreHost) Interface() laze.Interface { return InterfaceBookstore }
 
-func (x implementBookstore) Height() uint32 { return 0 }
+func (x bookstoreHost) Height() uint32 { return 0 }
 
-func (x implementBookstore) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
+func (x bookstoreHost) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
 	if member >= 1 {
 		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
@@ -626,17 +627,17 @@ func NewBookstore(impl laze.Implementation) (Bookstore, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &callBookstore{impl: impl}
+	c := &bookstoreCaller{impl: impl}
 	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 
-type callBookstore struct {
+type bookstoreCaller struct {
 	impl    laze.Implementation
 	members [1]uint32
 }
 
-func (c *callBookstore) GetBook(ctx context.Context, work *laze.Work, in GetBookRequest, out GetBookResult) error {
+func (c *bookstoreCaller) GetBook(ctx context.Context, work *laze.Work, in GetBookRequest, out GetBookResult) error {
 	args := []laze.Arg{
 		{Kind: laze.ArgValue, Value: in.VIEW},
 	}
@@ -649,7 +650,8 @@ func (c *callBookstore) GetBook(ctx context.Context, work *laze.Work, in GetBook
 var InterfaceShelf = laze.Interface{Linked: &Compiled, Index: 1}
 
 // Shelf is InterfaceShelf as Go code. Host code implements it, and NewShelf returns one that calls any
-// laze.Implementation. Goroutines may share one, each with a laze.Work of its own.
+// laze.Implementation. Each call takes a new out. Goroutines may share one, each with a laze.Work and
+// an arena for out of its own.
 type Shelf interface {
 	// Find is the func "find". Its in is the param "path".
 	//
@@ -659,15 +661,15 @@ type Shelf interface {
 
 // ImplementShelf returns a laze.Implementation of InterfaceShelf that calls host, after
 // laze.Interface.CheckArgs.
-func ImplementShelf(host Shelf) laze.Implementation { return implementShelf{host} }
+func ImplementShelf(host Shelf) laze.Implementation { return shelfHost{host} }
 
-type implementShelf struct{ host Shelf }
+type shelfHost struct{ host Shelf }
 
-func (x implementShelf) Interface() laze.Interface { return InterfaceShelf }
+func (x shelfHost) Interface() laze.Interface { return InterfaceShelf }
 
-func (x implementShelf) Height() uint32 { return 0 }
+func (x shelfHost) Height() uint32 { return 0 }
 
-func (x implementShelf) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
+func (x shelfHost) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
 	if member >= 1 {
 		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
@@ -689,17 +691,17 @@ func NewShelf(impl laze.Implementation) (Shelf, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &callShelf{impl: impl}
+	c := &shelfCaller{impl: impl}
 	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 
-type callShelf struct {
+type shelfCaller struct {
 	impl    laze.Implementation
 	members [1]uint32
 }
 
-func (c *callShelf) Find(ctx context.Context, work *laze.Work, in []byte, out BookOption) error {
+func (c *shelfCaller) Find(ctx context.Context, work *laze.Work, in []byte, out BookOption) error {
 	args := []laze.Arg{
 		{Kind: laze.ArgText, Bytes: in},
 	}

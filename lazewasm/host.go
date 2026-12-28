@@ -117,6 +117,9 @@ func (h *Host) call(ctx context.Context, x laze.Interface, work *laze.Work, memb
 			if a.Kind != laze.ArgScalar {
 				return mismatch
 			}
+			if err := t.CheckScalar(a.Bits); err != nil {
+				return err
+			}
 			params[n] = core(Result(t), a.Bits)
 			n++
 		case laze.ArgSink, laze.ArgValues, laze.ArgSource:
@@ -171,11 +174,16 @@ func (h *Host) call(ctx context.Context, x laze.Interface, work *laze.Work, memb
 		}
 		if k++; !h.Ports.Refused() {
 			if t.ArgKind() != laze.ArgText && t.ArgKind() != laze.ArgBytes {
-				if _, _, err := valid.In(t.Linked, t.Index, b, laze.Reserved, valid.Work(work), nil); err != nil {
-					return h.broke(errors.New("the result is not valid: " + err.Error()))
-				}
+				_, _, err = valid.In(t.Linked, t.Index, b, laze.Reserved, valid.Work(work), nil)
 			}
-			err = Lift(t, b, out)
+			switch err {
+			case nil:
+				err = Lift(t, b, out)
+			case laze.ErrTooLarge:
+				err = errTooLarge
+			default:
+				return h.broke(errors.New("the result is not valid: " + err.Error()))
+			}
 		}
 	}
 	for _, g := range given[:k] {

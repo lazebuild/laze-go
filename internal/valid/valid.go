@@ -44,10 +44,6 @@ var (
 // values): it is at laze.Reserved, and every byte of mem that it does not use is 0.
 var IsContained func(l any, index uint32, mem []byte, off uint32, work *arena.Work) (bool, error)
 
-// Move moves mem, a valid contained value of node index of l, a *laze.Linked, to the zero value at off
-// of dst, and adds what it points to to dst. It fails with ErrArena if dst has no room.
-var Move func(l any, index uint32, mem []byte, dst *arena.Arena, off uint32) error
-
 // Contained returns an arena that is a contained value of an argument of node index of l, a
 // *laze.Linked. Its laze.ArgKind is kind: ArgValue or ArgBox with its value at ptr of from, or
 // ArgList with its n elements or entries there. The arena is from if the argument is contained in

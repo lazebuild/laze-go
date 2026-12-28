@@ -65,7 +65,8 @@ func (x User) SetName(v laze.String) { x.VIEW.PutStr(0, v) }
 var InterfaceGreeter = laze.Interface{Linked: &Compiled, Index: 0}
 
 // Greeter is InterfaceGreeter as Go code. Host code implements it, and NewGreeter returns one that calls any
-// laze.Implementation. Goroutines may share one, each with a laze.Work of its own.
+// laze.Implementation. Each call takes a new out. Goroutines may share one, each with a laze.Work and
+// an arena for out of its own.
 type Greeter interface {
 	// Greet is the func "greet". Its in is the param "who".
 	Greet(ctx context.Context, work *laze.Work, in User, out Reply) error
@@ -73,15 +74,15 @@ type Greeter interface {
 
 // ImplementGreeter returns a laze.Implementation of InterfaceGreeter that calls host, after
 // laze.Interface.CheckArgs.
-func ImplementGreeter(host Greeter) laze.Implementation { return implementGreeter{host} }
+func ImplementGreeter(host Greeter) laze.Implementation { return greeterHost{host} }
 
-type implementGreeter struct{ host Greeter }
+type greeterHost struct{ host Greeter }
 
-func (x implementGreeter) Interface() laze.Interface { return InterfaceGreeter }
+func (x greeterHost) Interface() laze.Interface { return InterfaceGreeter }
 
-func (x implementGreeter) Height() uint32 { return 0 }
+func (x greeterHost) Height() uint32 { return 0 }
 
-func (x implementGreeter) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
+func (x greeterHost) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
 	if member >= 1 {
 		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
@@ -103,17 +104,17 @@ func NewGreeter(impl laze.Implementation) (Greeter, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &callGreeter{impl: impl}
+	c := &greeterCaller{impl: impl}
 	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 
-type callGreeter struct {
+type greeterCaller struct {
 	impl    laze.Implementation
 	members [1]uint32
 }
 
-func (c *callGreeter) Greet(ctx context.Context, work *laze.Work, in User, out Reply) error {
+func (c *greeterCaller) Greet(ctx context.Context, work *laze.Work, in User, out Reply) error {
 	args := []laze.Arg{
 		{Kind: laze.ArgValue, Value: in.VIEW},
 	}

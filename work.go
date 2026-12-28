@@ -6,7 +6,7 @@ import (
 )
 
 // Work is the memory that an operation needs while it runs: a call, a validation, a check or JSON. The
-// zero Work is ready to use. It holds no values, so there is nothing in it to read or to reset.
+// zero Work is ready to use. It holds no values.
 //
 // Keep one for each goroutine and pass it to every operation there, so that a warm one allocates
 // nothing. Do not copy it after its first use. A check, a render or an encode uses it until it ends, and

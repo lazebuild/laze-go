@@ -117,7 +117,7 @@ func kebab(b *strings.Builder, name string) {
 
 func failed(message string) error { return &laze.CallError{Code: "call_failed", Message: message} }
 
-var errTooLarge = &laze.CallError{Code: "too_large"}
+var errTooLarge = &laze.CallError{Code: "too_large", Err: laze.ErrTooLarge}
 
 // Region returns the n bytes at ptr of a memory mem. It fails call_failed if they are not all in
 // it, or are MaxLen or more. Their end may pass 2^32.
@@ -197,9 +197,8 @@ var (
 )
 
 // Lower returns the bytes that arg, of type t in memory, passes as: the text, the bytes of a list
-// of u8, or a contained value's arena. It validates a value, and copies one that is not contained into
-// cp, which it empties first. So is a value that shares memory, whose
-// copy holds a copy of each shared place.
+// of u8, or a contained value's arena. It validates a value, and copies one that is not contained, or
+// that shares memory, into cp, which it empties first. The copy shares nothing.
 //
 // It fails too_large if the bytes are MaxLen or more, or work or cp has no room, and call_failed if
 // arg is not valid. Text must be UTF-8.
@@ -271,7 +270,8 @@ func Lift(t laze.Type, b []byte, out laze.View) error {
 		out.PutList(0, l)
 		return nil
 	}
-	if valid.Move(t.Linked, t.Index, b, (*arena.Arena)(out.Arena), out.Offset) != nil {
+	from := laze.MakeArena(b, uint32(len(b)))
+	if laze.CopyAt(out, laze.Value{Type: t, View: laze.View{Arena: &from, Offset: laze.Reserved}}) != nil {
 		return errTooLarge
 	}
 	return nil

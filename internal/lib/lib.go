@@ -1144,7 +1144,8 @@ func (x ValuesCheckResult) SetError() LayoutError {
 var InterfaceJson = laze.Interface{Linked: &Compiled, Index: 0}
 
 // Json is InterfaceJson as Go code. Host code implements it, and NewJson returns one that calls any
-// laze.Implementation. Goroutines may share one, each with a laze.Work of its own.
+// laze.Implementation. Each call takes a new out. Goroutines may share one, each with a laze.Work and
+// an arena for out of its own.
 type Json interface {
 	// Decode is the func "decode".
 	//
@@ -1209,15 +1210,15 @@ type JsonEncodeToOutput struct {
 
 // ImplementJson returns a laze.Implementation of InterfaceJson that calls host, after
 // laze.Interface.CheckArgs.
-func ImplementJson(host Json) laze.Implementation { return implementJson{host} }
+func ImplementJson(host Json) laze.Implementation { return jsonHost{host} }
 
-type implementJson struct{ host Json }
+type jsonHost struct{ host Json }
 
-func (x implementJson) Interface() laze.Interface { return InterfaceJson }
+func (x jsonHost) Interface() laze.Interface { return InterfaceJson }
 
-func (x implementJson) Height() uint32 { return 0 }
+func (x jsonHost) Height() uint32 { return 0 }
 
-func (x implementJson) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
+func (x jsonHost) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
 	if member >= 4 {
 		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
@@ -1245,17 +1246,17 @@ func NewJson(impl laze.Implementation) (Json, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &callJson{impl: impl}
+	c := &jsonCaller{impl: impl}
 	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 
-type callJson struct {
+type jsonCaller struct {
 	impl    laze.Implementation
 	members [4]uint32
 }
 
-func (c *callJson) Decode(ctx context.Context, work *laze.Work, in JsonDecodeInput, out DecodeResult) error {
+func (c *jsonCaller) Decode(ctx context.Context, work *laze.Work, in JsonDecodeInput, out DecodeResult) error {
 	args := []laze.Arg{
 		{Kind: laze.ArgList, List: in.Schemas.L},
 		{Kind: laze.ArgValue, Value: in.Type.VIEW},
@@ -1266,7 +1267,7 @@ func (c *callJson) Decode(ctx context.Context, work *laze.Work, in JsonDecodeInp
 	return laze.Call(ctx, c.impl, work, c.members[0], args, out.VIEW)
 }
 
-func (c *callJson) DecodeFrom(ctx context.Context, work *laze.Work, in JsonDecodeFromInput, out DecodeResult) error {
+func (c *jsonCaller) DecodeFrom(ctx context.Context, work *laze.Work, in JsonDecodeFromInput, out DecodeResult) error {
 	args := []laze.Arg{
 		{Kind: laze.ArgList, List: in.Schemas.L},
 		{Kind: laze.ArgValue, Value: in.Type.VIEW},
@@ -1277,7 +1278,7 @@ func (c *callJson) DecodeFrom(ctx context.Context, work *laze.Work, in JsonDecod
 	return laze.Call(ctx, c.impl, work, c.members[1], args, out.VIEW)
 }
 
-func (c *callJson) Encode(ctx context.Context, work *laze.Work, in JsonEncodeInput, out JsonEncodeResult) error {
+func (c *jsonCaller) Encode(ctx context.Context, work *laze.Work, in JsonEncodeInput, out JsonEncodeResult) error {
 	args := []laze.Arg{
 		{Kind: laze.ArgList, List: in.Schemas.L},
 		{Kind: laze.ArgValue, Value: in.Type.VIEW},
@@ -1287,7 +1288,7 @@ func (c *callJson) Encode(ctx context.Context, work *laze.Work, in JsonEncodeInp
 	return laze.Call(ctx, c.impl, work, c.members[2], args, out.VIEW)
 }
 
-func (c *callJson) EncodeTo(ctx context.Context, work *laze.Work, in JsonEncodeToInput, out JsonEncodeToOutput) error {
+func (c *jsonCaller) EncodeTo(ctx context.Context, work *laze.Work, in JsonEncodeToInput, out JsonEncodeToOutput) error {
 	args := []laze.Arg{
 		{Kind: laze.ArgList, List: in.Schemas.L},
 		{Kind: laze.ArgValue, Value: in.Type.VIEW},
@@ -1304,7 +1305,8 @@ func (c *callJson) EncodeTo(ctx context.Context, work *laze.Work, in JsonEncodeT
 var InterfaceSchemas = laze.Interface{Linked: &Compiled, Index: 1}
 
 // Schemas is InterfaceSchemas as Go code. Host code implements it, and NewSchemas returns one that calls any
-// laze.Implementation. Goroutines may share one, each with a laze.Work of its own.
+// laze.Implementation. Each call takes a new out. Goroutines may share one, each with a laze.Work and
+// an arena for out of its own.
 type Schemas interface {
 	// Build is the func "build".
 	//
@@ -1326,15 +1328,15 @@ type SchemasBuildOutput struct {
 
 // ImplementSchemas returns a laze.Implementation of InterfaceSchemas that calls host, after
 // laze.Interface.CheckArgs.
-func ImplementSchemas(host Schemas) laze.Implementation { return implementSchemas{host} }
+func ImplementSchemas(host Schemas) laze.Implementation { return schemasHost{host} }
 
-type implementSchemas struct{ host Schemas }
+type schemasHost struct{ host Schemas }
 
-func (x implementSchemas) Interface() laze.Interface { return InterfaceSchemas }
+func (x schemasHost) Interface() laze.Interface { return InterfaceSchemas }
 
-func (x implementSchemas) Height() uint32 { return 0 }
+func (x schemasHost) Height() uint32 { return 0 }
 
-func (x implementSchemas) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
+func (x schemasHost) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
 	if member >= 1 {
 		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
@@ -1356,17 +1358,17 @@ func NewSchemas(impl laze.Implementation) (Schemas, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &callSchemas{impl: impl}
+	c := &schemasCaller{impl: impl}
 	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 
-type callSchemas struct {
+type schemasCaller struct {
 	impl    laze.Implementation
 	members [1]uint32
 }
 
-func (c *callSchemas) Build(ctx context.Context, work *laze.Work, in SchemasBuildInput, out SchemasBuildOutput) error {
+func (c *schemasCaller) Build(ctx context.Context, work *laze.Work, in SchemasBuildInput, out SchemasBuildOutput) error {
 	args := []laze.Arg{
 		{Kind: laze.ArgList, List: in.Roots.L},
 		{Kind: laze.ArgList, List: in.Uses.L},
@@ -1381,7 +1383,8 @@ func (c *callSchemas) Build(ctx context.Context, work *laze.Work, in SchemasBuil
 var InterfaceTemplates = laze.Interface{Linked: &Compiled, Index: 2}
 
 // Templates is InterfaceTemplates as Go code. Host code implements it, and NewTemplates returns one that calls any
-// laze.Implementation. Goroutines may share one, each with a laze.Work of its own.
+// laze.Implementation. Each call takes a new out. Goroutines may share one, each with a laze.Work and
+// an arena for out of its own.
 type Templates interface {
 	// Compile is the func "compile".
 	//
@@ -1425,15 +1428,15 @@ type TemplatesGenerateOutput struct {
 
 // ImplementTemplates returns a laze.Implementation of InterfaceTemplates that calls host, after
 // laze.Interface.CheckArgs.
-func ImplementTemplates(host Templates) laze.Implementation { return implementTemplates{host} }
+func ImplementTemplates(host Templates) laze.Implementation { return templatesHost{host} }
 
-type implementTemplates struct{ host Templates }
+type templatesHost struct{ host Templates }
 
-func (x implementTemplates) Interface() laze.Interface { return InterfaceTemplates }
+func (x templatesHost) Interface() laze.Interface { return InterfaceTemplates }
 
-func (x implementTemplates) Height() uint32 { return 0 }
+func (x templatesHost) Height() uint32 { return 0 }
 
-func (x implementTemplates) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
+func (x templatesHost) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
 	if member >= 2 {
 		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
@@ -1457,17 +1460,17 @@ func NewTemplates(impl laze.Implementation) (Templates, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &callTemplates{impl: impl}
+	c := &templatesCaller{impl: impl}
 	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 
-type callTemplates struct {
+type templatesCaller struct {
 	impl    laze.Implementation
 	members [2]uint32
 }
 
-func (c *callTemplates) Compile(ctx context.Context, work *laze.Work, in TemplatesCompileInput, out TemplatesCompileOutput) error {
+func (c *templatesCaller) Compile(ctx context.Context, work *laze.Work, in TemplatesCompileInput, out TemplatesCompileOutput) error {
 	args := []laze.Arg{
 		{Kind: laze.ArgList, List: in.Schemas.L},
 		{Kind: laze.ArgScalar, Bits: uint64(in.Package)},
@@ -1478,7 +1481,7 @@ func (c *callTemplates) Compile(ctx context.Context, work *laze.Work, in Templat
 	return laze.Call(ctx, c.impl, work, c.members[0], args, out.RESULT.VIEW)
 }
 
-func (c *callTemplates) Generate(ctx context.Context, work *laze.Work, in TemplatesGenerateInput, out TemplatesGenerateOutput) error {
+func (c *templatesCaller) Generate(ctx context.Context, work *laze.Work, in TemplatesGenerateInput, out TemplatesGenerateOutput) error {
 	args := []laze.Arg{
 		{Kind: laze.ArgValue, Value: in.Generator.VIEW},
 		{Kind: laze.ArgList, List: in.Schemas.L},
@@ -1496,7 +1499,8 @@ func (c *callTemplates) Generate(ctx context.Context, work *laze.Work, in Templa
 var InterfaceValues = laze.Interface{Linked: &Compiled, Index: 3}
 
 // Values is InterfaceValues as Go code. Host code implements it, and NewValues returns one that calls any
-// laze.Implementation. Goroutines may share one, each with a laze.Work of its own.
+// laze.Implementation. Each call takes a new out. Goroutines may share one, each with a laze.Work and
+// an arena for out of its own.
 type Values interface {
 	// Validate is the func "validate".
 	//
@@ -1533,15 +1537,15 @@ type ValuesCheckOutput struct {
 
 // ImplementValues returns a laze.Implementation of InterfaceValues that calls host, after
 // laze.Interface.CheckArgs.
-func ImplementValues(host Values) laze.Implementation { return implementValues{host} }
+func ImplementValues(host Values) laze.Implementation { return valuesHost{host} }
 
-type implementValues struct{ host Values }
+type valuesHost struct{ host Values }
 
-func (x implementValues) Interface() laze.Interface { return InterfaceValues }
+func (x valuesHost) Interface() laze.Interface { return InterfaceValues }
 
-func (x implementValues) Height() uint32 { return 0 }
+func (x valuesHost) Height() uint32 { return 0 }
 
-func (x implementValues) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
+func (x valuesHost) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
 	if member >= 2 {
 		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
@@ -1565,17 +1569,17 @@ func NewValues(impl laze.Implementation) (Values, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &callValues{impl: impl}
+	c := &valuesCaller{impl: impl}
 	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 
-type callValues struct {
+type valuesCaller struct {
 	impl    laze.Implementation
 	members [2]uint32
 }
 
-func (c *callValues) Validate(ctx context.Context, work *laze.Work, in ValuesValidateInput, out ValuesValidateResult) error {
+func (c *valuesCaller) Validate(ctx context.Context, work *laze.Work, in ValuesValidateInput, out ValuesValidateResult) error {
 	args := []laze.Arg{
 		{Kind: laze.ArgList, List: in.Schemas.L},
 		{Kind: laze.ArgValue, Value: in.Type.VIEW},
@@ -1585,7 +1589,7 @@ func (c *callValues) Validate(ctx context.Context, work *laze.Work, in ValuesVal
 	return laze.Call(ctx, c.impl, work, c.members[0], args, out.VIEW)
 }
 
-func (c *callValues) Check(ctx context.Context, work *laze.Work, in ValuesCheckInput, out ValuesCheckOutput) error {
+func (c *valuesCaller) Check(ctx context.Context, work *laze.Work, in ValuesCheckInput, out ValuesCheckOutput) error {
 	args := []laze.Arg{
 		{Kind: laze.ArgList, List: in.Schemas.L},
 		{Kind: laze.ArgValue, Value: in.Type.VIEW},

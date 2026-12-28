@@ -352,7 +352,8 @@ type Tagged = api.Book
 var InterfacePacker = laze.Interface{Linked: &Compiled, Index: 0}
 
 // Packer is InterfacePacker as Go code. Host code implements it, and NewPacker returns one that calls any
-// laze.Implementation. Goroutines may share one, each with a laze.Work of its own.
+// laze.Implementation. Each call takes a new out. Goroutines may share one, each with a laze.Work and
+// an arena for out of its own.
 type Packer interface {
 	// Pack is the func "pack".
 	Pack(ctx context.Context, work *laze.Work, in PackerPackInput, out api.Labels) error
@@ -366,15 +367,15 @@ type PackerPackInput struct {
 
 // ImplementPacker returns a laze.Implementation of InterfacePacker that calls host, after
 // laze.Interface.CheckArgs.
-func ImplementPacker(host Packer) laze.Implementation { return implementPacker{host} }
+func ImplementPacker(host Packer) laze.Implementation { return packerHost{host} }
 
-type implementPacker struct{ host Packer }
+type packerHost struct{ host Packer }
 
-func (x implementPacker) Interface() laze.Interface { return InterfacePacker }
+func (x packerHost) Interface() laze.Interface { return InterfacePacker }
 
-func (x implementPacker) Height() uint32 { return 0 }
+func (x packerHost) Height() uint32 { return 0 }
 
-func (x implementPacker) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
+func (x packerHost) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
 	if member >= 1 {
 		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
@@ -396,17 +397,17 @@ func NewPacker(impl laze.Implementation) (Packer, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &callPacker{impl: impl}
+	c := &packerCaller{impl: impl}
 	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 
-type callPacker struct {
+type packerCaller struct {
 	impl    laze.Implementation
 	members [1]uint32
 }
 
-func (c *callPacker) Pack(ctx context.Context, work *laze.Work, in PackerPackInput, out api.Labels) error {
+func (c *packerCaller) Pack(ctx context.Context, work *laze.Work, in PackerPackInput, out api.Labels) error {
 	args := []laze.Arg{
 		{Kind: laze.ArgValue, Value: in.Dims.VIEW},
 		{Kind: laze.ArgValue, Value: in.Labels.VIEW},

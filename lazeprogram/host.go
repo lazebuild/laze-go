@@ -140,17 +140,18 @@ func (t *through) Write(b []byte) (int, error) {
 type collect struct {
 	to   *arena.Arena
 	left uint64
-	over bool
+	stop uint8 // why it takes no more, or stopNone
 }
 
 func (c *collect) Write(b []byte) (int, error) {
-	n := uint32(len(b))
-	at, ok := uint32(0), uint64(len(b)) <= c.left
-	if ok {
-		at, ok = c.to.Reserve(n, 1)
+	if uint64(len(b)) > c.left {
+		c.stop = stopMemory
+		return 0, errRefused
 	}
+	n := uint32(len(b))
+	at, ok := c.to.Reserve(n, 1)
 	if !ok {
-		c.over = true
+		c.stop = stopArena
 		return 0, errRefused
 	}
 	copy(c.to.Buf()[at:], b)
@@ -166,6 +167,9 @@ type passed struct {
 }
 
 func (p *passed) Put(v laze.View) error {
+	if p.values == nil {
+		return nil
+	}
 	err := p.values.Put(v)
 	if err != nil {
 		p.err = err
@@ -193,8 +197,9 @@ func (m *machine) callHost(ctx context.Context, st *state, callees []callee, kep
 	if stream && !m.flush(o, true) {
 		return slot{}, false
 	}
-	// What memory, the results kept, the arguments written and the result hold is within the work's max
-	// together, so each is given what the others leave. The callee's work gets what the result does.
+	// What memory, the results kept, the arguments written, the result and the callee's work hold is
+	// within the work's max together. The last two each get half of what the others leave, or the work
+	// all of it if the call streams, as nothing then holds the result.
 	out, written, keep, collected := &st.calls[0], &st.calls[1], &st.calls[2], &st.calls[3]
 	out.Reset()
 	written.Reset()
@@ -213,7 +218,11 @@ func (m *machine) callHost(ctx context.Context, st *state, callees []callee, kep
 		}
 	}
 	left := wa.FreeMax()
-	(*arena.Arena)(out).SetMax(left)
+	if !stream {
+		left /= 2
+		(*arena.Arena)(out).SetMax(left)
+		(*arena.Arena)(collected).SetMax(left)
+	}
 	var to laze.View
 	if !renders {
 		var err error
@@ -236,7 +245,7 @@ func (m *machine) callHost(ctx context.Context, st *state, callees []callee, kep
 			st.args[n].Sink = &st.through
 		}
 		n++
-		if o.reports != nil {
+		if c.impl.Interface().Params(c.member) > uint32(n) {
 			st.args[n] = laze.Arg{Kind: laze.ArgValues, Values: &st.passed}
 			n++
 		}
@@ -244,16 +253,22 @@ func (m *machine) callHost(ctx context.Context, st *state, callees []callee, kep
 	err := c.impl.Call(ctx, &st.work, c.member, st.args[:n], to)
 	clear(st.args[:n])
 	o.written = o.output - st.through.left
-	// What the implementation spent, also if it failed, paid as the run's own.
-	if spent := st.work.Spent; !m.pay(spent.Steps) || !m.alloc(spent.Bytes) {
-		return slot{}, false
-	}
+	// What the implementation spent, also if it failed or went past what was left.
+	m.steps += st.work.Spent.Steps
+	m.bytes += st.work.Spent.Bytes
+	st.work.Spent = laze.Spent{}
 	switch {
+	case m.steps > m.limits.Steps:
+		m.stop = stopCost
+		return slot{}, false
+	case m.bytes > m.limits.Bytes:
+		m.stop = stopMemory
+		return slot{}, false
 	case st.through.over:
 		m.stop, m.msg = stopAt, o.larger()
 		return slot{}, false
-	case st.collect.over:
-		m.stop = stopMemory
+	case st.collect.stop != stopNone:
+		m.stop = st.collect.stop
 		return slot{}, false
 	case st.through.err != nil || st.passed.err != nil:
 		m.stop, m.err = stopRefused, cmp.Or(st.through.err, st.passed.err)
@@ -517,11 +532,6 @@ func (m *machine) result(st *state, c *callee, at laze.View, kept uint8) (slot, 
 	}
 	if text {
 		ptr, k := u32At(mem, at.Offset), u32At(mem, at.Offset+4)
-		// The result and its copy are both held until the call ends.
-		if uint64(k) > (*arena.Arena)(out).FreeMax() {
-			m.stop = stopArena
-			return slot{}, false
-		}
 		return m.giveText(mem[ptr : ptr+k])
 	}
 	// The result moves to the end of the memory kept, as a copy of its bytes.

@@ -133,7 +133,7 @@ func (x Interface) CheckArgs(i uint32, args []Arg, work *Work) error {
 				return errText
 			}
 		case ArgValue, ArgList, ArgBox:
-			err = t.validateArg(a, work.start())
+			err = t.validateArg(a, work.start(), false)
 		}
 		if err != nil {
 			return argError(err)
@@ -142,9 +142,11 @@ func (x Interface) CheckArgs(i uint32, args []Arg, work *Work) error {
 	return nil
 }
 
-// validateArg validates a, an argument of type t in memory, as Validate does.
-func (t Type) validateArg(a Arg, work *arena.Work) error {
+// validateArg validates a, an argument of type t in memory, as Validate does. With shares, a may
+// share memory, and fails with ErrTooLarge if a copy, which shares none, would be too large to send.
+func (t Type) validateArg(a Arg, work *arena.Work, shares bool) error {
 	x := validatorOf(work, nil)
+	x.shares = shares
 	switch t = t.Deref(); a.Kind {
 	case ArgList:
 		x.list(t, a.List.arena.Bytes(), a.List.ptr, a.List.n)
@@ -161,7 +163,7 @@ func argError(err error) error {
 	if e, ok := err.(*ValidateError); ok {
 		return &CallError{Code: "call_failed", Message: "an argument is not valid: " + e.Error()}
 	}
-	return &CallError{Code: "too_large"}
+	return &CallError{Code: "too_large", Err: err}
 }
 
 // contained is valid.Contained of a, an argument of type t of kind ArgValue, ArgList or ArgBox.
@@ -181,9 +183,12 @@ func (t Type) contained(a Arg, work *arena.Work, dst *Arena) (*Arena, error) {
 			return from, nil
 		}
 	} else {
-		err = t.validateArg(a, work)
+		err = t.validateArg(a, work, false)
 	}
-	if e, ok := err.(*ValidateError); err != nil && !(ok && e.Code == "overlap") {
+	if e, ok := err.(*ValidateError); ok && e.Code == "overlap" {
+		err = t.validateArg(a, work, true)
+	}
+	if err != nil {
 		return nil, err
 	}
 	dst.Reset()
@@ -320,9 +325,9 @@ func (t Type) PutBits(v View, bits uint64) error {
 }
 
 // CheckScalar returns nil if bits, an argument or a result of type t as Arg.Bits holds one, are a
-// value of t: 0 or 1 for a bool, a Unicode scalar value for a char, and the index of a case for an
-// enum. An integer takes the low bits, and any bits are a float or flags. Otherwise it fails
-// call_failed with a *CallError.
+// value of t: 0 or 1 for a bool, a Unicode scalar value for a char, the index of a case for an enum,
+// and no bit past the last flag for flags. An integer takes the low bits, and any bits are a float.
+// Otherwise it fails call_failed with a *CallError.
 func (t Type) CheckScalar(bits uint64) error {
 	n := t.Deref().node()
 	ok := true
@@ -333,6 +338,8 @@ func (t Type) CheckScalar(bits uint64) error {
 		ok = bits <= unicode.MaxRune && (bits < 0xd800 || bits > 0xdfff)
 	case kindEnum:
 		ok = bits < uint64(n.labels())
+	case kindFlags:
+		ok = bits>>n.labels() == 0
 	}
 	if ok {
 		return nil
@@ -401,9 +408,9 @@ func Call(ctx context.Context, impl Implementation, work *Work, member uint32, a
 
 // CallError is why a call failed. Code is "call_failed", "too_large", "busy", "refused",
 // "cost_limit" or "memory_limit". Message says more of a call_failed. Err, if not nil, is the cause,
-// which errors.Is and errors.As find: the error of the caller's sink or source for a call that is
-// refused, and a *lazeprogram.RenderError for one that a template instance failed, which holds a
-// Limit if it went past one.
+// which errors.Is and errors.As find: ErrTooLarge for a too_large, the error of the caller's sink or
+// source for a call that is refused, and a *lazeprogram.RenderError for one that a template instance
+// failed, which holds a Limit if it went past one.
 type CallError struct {
 	Code    string
 	Message string

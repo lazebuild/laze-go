@@ -34,8 +34,8 @@ func (e *ValidateError) Error() string {
 //
 // It marks the bytes it has seen in work, at most 2 bits for each byte the value spans.
 //
-// A failure is a *ValidateError, or ErrTooLarge if work has no room. It never panics on bad bytes. It trusts v.Type, as Linked says, and may panic if a layout or a link there
-// is wrong.
+// A failure is a *ValidateError, or ErrTooLarge if work has no room. It never panics on bad bytes.
+// It trusts v.Type, as Linked says, and may panic if a layout or a link there is wrong.
 func Validate(work *Work, v Value) (uint64, error) {
 	x := validatorOf(work.start(), nil)
 	x.validate(v.Type, v.View.Arena.Bytes(), v.View.Offset)
@@ -69,9 +69,6 @@ func init() {
 		return x.measured()
 	}
 	valid.IsContained = isContained
-	valid.Move = func(l any, index uint32, mem []byte, dst *arena.Arena, off uint32) error {
-		return moveTo(Type{l.(*Linked), index}, mem, dst, off)
-	}
 	valid.Contained = func(l any, index uint32, kind uint8, from *arena.Arena, ptr, n uint32, work *arena.Work, dst *arena.Arena) (*arena.Arena, error) {
 		a := Arg{Kind: ArgKind(kind), Value: View{(*Arena)(from), ptr}, List: List{(*Arena)(from), ptr, n}}
 		c, err := Type{l.(*Linked), index}.contained(a, work, (*Arena)(dst))
@@ -110,6 +107,7 @@ type validator struct {
 	size      uint64
 	low, high uint32
 	measure   bool // the value validated before, so the walk only measures it, and claims nothing
+	shares    bool // the value may share memory, so the walk claims nothing, and its size is limited
 	err       error
 	// stack holds, in its first depth, the frames on the path to the part being checked, but the
 	// innermost, that have parts left. Each is of a value a level deeper than the one before.
@@ -132,7 +130,7 @@ func validatorOf(work *arena.Work, claims valid.Claims) *validator {
 		v.space = &v.free
 	}
 	v.claims, v.lo, v.words, v.err, v.depth = nil, 0, 0, nil, 0
-	v.size, v.low, v.high, v.measure = 0, math.MaxUint32, 0, false
+	v.size, v.low, v.high, v.measure, v.shares = 0, math.MaxUint32, 0, false, false
 	return v
 }
 
@@ -497,13 +495,19 @@ func (v *validator) region(off uint32, n uint64, align uint32) *ValidateError {
 	}
 	v.size += n
 	v.low, v.high = min(v.low, off), max(v.high, off+uint32(n))
-	if v.measure {
+	switch {
+	case v.measure:
 		return nil
+	case !v.shares || off < Reserved:
+		return v.claim(off, uint32(n))
+	case v.size > arena.MaxListBytes:
+		v.err = ErrTooLarge
+		return errArena
 	}
-	return v.claim(off, uint32(n))
+	return nil
 }
 
-// errArena stops a walk whose work is full, after it set v.err.
+// errArena stops a walk that set v.err to ErrTooLarge.
 var errArena = &ValidateError{}
 
 // claim marks the n > 0 bytes at off as used. It fails overlap if any byte already was or is below

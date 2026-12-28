@@ -216,6 +216,11 @@ func TestCollisions(t *testing.T) {
 			`the constructor of "book" and type "newBook" make the Go name NewBook`},
 		{`"r": {"$type": "record", "x": {"$type": "record", "y": "u8"}}, "rX": "u8"`,
 			`type "rX" and the record at "r.x" make the Go name RX`},
+		{`"stringBox": {"$type": "box", "of": "u32"}, "i": {"$type": "interface", "f": {"$type": "func", "result": "string"}}`,
+			`type "stringBox" and the box of the result of "i.f" make the Go name StringBox`},
+		{`"stringBox": {"$type": "list", "of": "u8"}, "i": {"$type": "interface", "v": "string"}`,
+			`type "stringBox" and the box of the result of "i.v" make the Go name StringBox`},
+		{`"stringBox": {"$type": "box", "of": "string"}, "i": {"$type": "interface", "f": {"$type": "func", "result": "string"}, "v": "string"}`, ``},
 		{`"compiled": "u8"`, `the compiled package and type "compiled" make the Go name Compiled`},
 		{`"t1": {"$type": "tuple", "items": [{"$type": "record", "a": "u8"}]}, "t10": {"$type": "record", "b": "u8"}`, ``},
 	} {

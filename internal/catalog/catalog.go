@@ -196,7 +196,8 @@ func (b *Uint8ListBuilder) Discard() { b.b.Discard() }
 var InterfaceCatalog = laze.Interface{Linked: &Compiled, Index: 0}
 
 // Catalog is InterfaceCatalog as Go code. Host code implements it, and NewCatalog returns one that calls any
-// laze.Implementation. Goroutines may share one, each with a laze.Work of its own.
+// laze.Implementation. Each call takes a new out. Goroutines may share one, each with a laze.Work and
+// an arena for out of its own.
 type Catalog interface {
 	// Find is the func "find". Its in is the param "title".
 	//
@@ -242,15 +243,15 @@ type CatalogBlurbInput struct {
 
 // ImplementCatalog returns a laze.Implementation of InterfaceCatalog that calls host, after
 // laze.Interface.CheckArgs.
-func ImplementCatalog(host Catalog) laze.Implementation { return implementCatalog{host} }
+func ImplementCatalog(host Catalog) laze.Implementation { return catalogHost{host} }
 
-type implementCatalog struct{ host Catalog }
+type catalogHost struct{ host Catalog }
 
-func (x implementCatalog) Interface() laze.Interface { return InterfaceCatalog }
+func (x catalogHost) Interface() laze.Interface { return InterfaceCatalog }
 
-func (x implementCatalog) Height() uint32 { return 0 }
+func (x catalogHost) Height() uint32 { return 0 }
 
-func (x implementCatalog) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
+func (x catalogHost) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
 	if member >= 8 {
 		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
@@ -286,24 +287,24 @@ func NewCatalog(impl laze.Implementation) (Catalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &callCatalog{impl: impl}
+	c := &catalogCaller{impl: impl}
 	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 
-type callCatalog struct {
+type catalogCaller struct {
 	impl    laze.Implementation
 	members [8]uint32
 }
 
-func (c *callCatalog) Find(ctx context.Context, work *laze.Work, in []byte, out Book) error {
+func (c *catalogCaller) Find(ctx context.Context, work *laze.Work, in []byte, out Book) error {
 	args := []laze.Arg{
 		{Kind: laze.ArgText, Bytes: in},
 	}
 	return laze.Call(ctx, c.impl, work, c.members[0], args, out.VIEW)
 }
 
-func (c *callCatalog) Count(ctx context.Context, work *laze.Work, in CatalogCountInput, out Uint32Box) error {
+func (c *catalogCaller) Count(ctx context.Context, work *laze.Work, in CatalogCountInput, out Uint32Box) error {
 	args := []laze.Arg{
 		{Kind: laze.ArgScalar, Bits: uint64(in.Format)},
 		{Kind: laze.ArgScalar, Bits: uint64(in.Shelf)},
@@ -315,14 +316,14 @@ func (c *callCatalog) Count(ctx context.Context, work *laze.Work, in CatalogCoun
 	return laze.Call(ctx, c.impl, work, c.members[1], args, out.VIEW)
 }
 
-func (c *callCatalog) Price(ctx context.Context, work *laze.Work, in Book, out Uint64Box) error {
+func (c *catalogCaller) Price(ctx context.Context, work *laze.Work, in Book, out Uint64Box) error {
 	args := []laze.Arg{
 		{Kind: laze.ArgValue, Value: in.VIEW},
 	}
 	return laze.Call(ctx, c.impl, work, c.members[2], args, out.VIEW)
 }
 
-func (c *callCatalog) Blurb(ctx context.Context, work *laze.Work, in CatalogBlurbInput, out HtmlHtmlBox) error {
+func (c *catalogCaller) Blurb(ctx context.Context, work *laze.Work, in CatalogBlurbInput, out HtmlHtmlBox) error {
 	args := []laze.Arg{
 		{Kind: laze.ArgValue, Value: in.Book.VIEW},
 		{Kind: laze.ArgText, Bytes: in.Out.Bytes()},
@@ -330,25 +331,25 @@ func (c *callCatalog) Blurb(ctx context.Context, work *laze.Work, in CatalogBlur
 	return laze.Call(ctx, c.impl, work, c.members[3], args, out.VIEW)
 }
 
-func (c *callCatalog) Cover(ctx context.Context, work *laze.Work, in []byte, out Uint8ListBox) error {
+func (c *catalogCaller) Cover(ctx context.Context, work *laze.Work, in []byte, out Uint8ListBox) error {
 	args := []laze.Arg{
 		{Kind: laze.ArgBytes, Bytes: in},
 	}
 	return laze.Call(ctx, c.impl, work, c.members[4], args, out.VIEW)
 }
 
-func (c *callCatalog) Title(ctx context.Context, work *laze.Work, in Book, out StringBox) error {
+func (c *catalogCaller) Title(ctx context.Context, work *laze.Work, in Book, out StringBox) error {
 	args := []laze.Arg{
 		{Kind: laze.ArgValue, Value: in.VIEW},
 	}
 	return laze.Call(ctx, c.impl, work, c.members[5], args, out.VIEW)
 }
 
-func (c *callCatalog) Restock(ctx context.Context, work *laze.Work) error {
+func (c *catalogCaller) Restock(ctx context.Context, work *laze.Work) error {
 	return laze.Call(ctx, c.impl, work, c.members[6], nil, laze.View{})
 }
 
-func (c *callCatalog) Name(ctx context.Context, work *laze.Work, out StringBox) error {
+func (c *catalogCaller) Name(ctx context.Context, work *laze.Work, out StringBox) error {
 	return laze.Call(ctx, c.impl, work, c.members[7], nil, out.VIEW)
 }
 

@@ -13,7 +13,8 @@ const Reserved = 8
 
 // ErrTooLarge is the error of an allocation with no room in its arena, or of a list or string of
 // 2^28 bytes or more. It is also the error of an operation that needs more than its Work.Max, which says
-// nothing about the value.
+// nothing about the value. errors.Is finds it in a *CallError and in a *lazejson.Error with the code
+// "too_large".
 var ErrTooLarge = valid.ErrArena
 
 // MaxSize is the most bytes an arena can hold.

@@ -423,7 +423,7 @@ func BenchmarkHostCall(b *testing.B) {
 		{"text", "string", "'hello'"},
 	} {
 		decls := `"h":{"$type":"interface","f":{"$type":"func","params":{"x":"` + c.ty + `"},"result":"` + c.ty + `"}}`
-		e, err := exportMain(b, decls, strings.Repeat("{{ h.f("+c.arg+") }}", 1000), func(_ uint32, args []laze.Arg, out laze.View) error {
+		e, err := exportMain(b, decls, strings.Repeat("{{ h.f("+c.arg+") }}", 1000), func(_ *laze.Work, _ uint32, args []laze.Arg, out laze.View) error {
 			if args[0].Kind == laze.ArgScalar {
 				out.PutU64(0, args[0].Bits)
 				return nil

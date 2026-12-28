@@ -139,7 +139,9 @@ func (d *decoder) decode(t laze.Type, in []byte, a *laze.Arena) (uint32, fault) 
 func (d *decoder) decodeFrom(t laze.Type, r io.Reader, work *arena.Work, a *laze.Arena) (uint32, fault, error) {
 	work.Begin()
 	defer work.End()
-	work.GrowFree(windowSize)
+	if !work.GrowFree(windowSize) {
+		return 0, fault{codeTooLarge, 0}, nil
+	}
 	d.src, d.work = r, work
 	off, e := d.decode(t, work.Free()[:0], a)
 	err := d.err

@@ -101,11 +101,17 @@ func TestNestedSetsShareOneMax(t *testing.T) {
 // and loads it.
 func loadSet(t testing.TB, docs map[string][]byte, doc, src string) (*laze.Linked, *lazeprogram.Set) {
 	t.Helper()
+	return loadSetIn(t, lazeschema.Text, docs, doc, src)
+}
+
+// loadSetIn is loadSet of a source in mode.
+func loadSetIn(t testing.TB, mode lazeschema.Mode, docs map[string][]byte, doc, src string) (*laze.Linked, *lazeprogram.Set) {
+	t.Helper()
 	l, err := lazetest.Build(doc, func(name string) ([]byte, error) { return docs[name], nil })
 	if err != nil {
 		t.Fatal(err)
 	}
-	file, _, err := lazeschema.CompileSet(lazeschema.Text, l, []lazeschema.Source{{Label: "s.tmpl", Text: src}})
+	file, _, err := lazeschema.CompileSet(mode, l, []lazeschema.Source{{Label: "s.tmpl", Text: src}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +123,7 @@ func loadSet(t testing.TB, docs map[string][]byte, doc, src string) (*laze.Linke
 }
 
 // answer is host code that runs the members of an interface.
-type answer func(member uint32, args []laze.Arg, out laze.View) error
+type answer func(work *laze.Work, member uint32, args []laze.Arg, out laze.View) error
 
 // fn is an implementation whose calls answer gives.
 type fn struct {
@@ -129,8 +135,8 @@ func (f *fn) Interface() laze.Interface { return f.iface }
 
 func (f *fn) Height() uint32 { return 0 }
 
-func (f *fn) Call(_ context.Context, _ *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
-	return f.answer(member, args, out)
+func (f *fn) Call(_ context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
+	return f.answer(work, member, args, out)
 }
 
 // putText writes text at out.
@@ -178,7 +184,7 @@ func render(e *lazeprogram.Export, work *laze.Work, args ...laze.Arg) error {
 func TestArgumentWithoutRoomStops(t *testing.T) {
 	decls := `"strs":{"$type":"list","of":"string"},"h":{"$type":"interface","f":{"$type":"func","params":{"x":"strs"},"result":"u32"}}`
 	called := false
-	answer := func(uint32, []laze.Arg, laze.View) error {
+	answer := func(*laze.Work, uint32, []laze.Arg, laze.View) error {
 		called = true
 		return nil
 	}
@@ -205,6 +211,31 @@ func TestStringBuiltinAllocs(t *testing.T) {
 	e, _ := in.Export("page")
 	var work laze.Work
 	args := []laze.Arg{{Kind: laze.ArgText, Bytes: bytes.Repeat([]byte("a"), 1000)}, {Kind: laze.ArgSink, Sink: io.Discard}}
+	if n := testing.AllocsPerRun(10, func() {
+		if err := render(e, &work, args...); err != nil {
+			t.Fatal(err)
+		}
+	}); n > 0 {
+		t.Errorf("%v allocations", n)
+	}
+}
+
+// A result in memory, and an object copied into an argument, allocate nothing in a warm Work.
+func TestCallAllocs(t *testing.T) {
+	decls := `"point":{"$type":"record","x":"u32","name":"string"},"points":{"$type":"list","of":"point"},
+		"h":{"$type":"interface","at":{"$type":"func","result":"point"},"count":{"$type":"func","params":{"ps":"points"},"result":"u32"}}`
+	e, err := exportMain(t, decls, "{{ h.at().name }}{{ h.count([h.at(), h.at()]) }}", func(_ *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
+		if member == 1 {
+			out.PutU32(0, args[0].List.Len())
+			return nil
+		}
+		return putText(out.At(4), "a name of more than a few bytes")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var work laze.Work
+	args := []laze.Arg{{Kind: laze.ArgSink, Sink: io.Discard}}
 	if n := testing.AllocsPerRun(10, func() {
 		if err := render(e, &work, args...); err != nil {
 			t.Fatal(err)
@@ -241,7 +272,7 @@ func TestInvalidResults(t *testing.T) {
 	decls := `"h":{"$type":"interface","b":{"$type":"func","result":"bool"},"s":{"$type":"func","result":"string"},"l":{"$type":"func","result":{"$type":"list","of":"s64"}},"f":{"$type":"func","result":"rights"}},"rights":{"$type":"flags","flags":["on"]}`
 	// A bool of 2, flags with a bit past the last, and a string and a list of 5 where the arena holds
 	// nothing.
-	answer := func(member uint32, _ []laze.Arg, out laze.View) error {
+	answer := func(_ *laze.Work, member uint32, _ []laze.Arg, out laze.View) error {
 		switch member {
 		case 0, 3:
 			out.PutU8(0, 2)
@@ -264,7 +295,7 @@ func TestInvalidResults(t *testing.T) {
 	}
 	// A value whose bits are no value of its type fails the instance.
 	err := renderMain(t, `"h":{"$type":"interface","v":"bool"}`, "{{ h.v ? 1 : 2 }}", answer, new(laze.Work), io.Discard)
-	if want := "the value h.v: call_failed: its value is not valid: bad_bool at offset 8"; err == nil || err.Error() != want {
+	if want := "the value h.v: it is not valid: bad_bool at offset 8"; err == nil || err.Error() != want {
 		t.Errorf("%v, want %s", err, want)
 	}
 }
@@ -273,7 +304,7 @@ func TestInvalidResults(t *testing.T) {
 // render too_large.
 func TestResultWithoutRoomStops(t *testing.T) {
 	decls := `"strs":{"$type":"list","of":"string"},"h":{"$type":"interface","f":{"$type":"func","result":"strs"}}`
-	answer := func(_ uint32, _ []laze.Arg, out laze.View) error {
+	answer := func(_ *laze.Work, _ uint32, _ []laze.Arg, out laze.View) error {
 		l, err := out.Arena.NewList(2, 8, 4)
 		if err != nil {
 			return err
@@ -379,53 +410,131 @@ func TestLimits(t *testing.T) {
 	}
 }
 
-// checker is host code whose one func checks a user in the Work it is given.
-type checker struct {
-	fn
-	rules *lazeprogram.Rules
-	user  laze.Value
-}
-
-func (c *checker) Call(_ context.Context, work *laze.Work, _ uint32, _ []laze.Arg, _ laze.View) error {
-	for _, err := range c.rules.Check(work, c.user) {
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// What host code spends in the Work of its call counts as the render's.
+// What host code spends in the Work of its call counts as the render's, also past what the render had
+// left, and if the call panics.
 func TestHostCodeSpendsTheRendersLimits(t *testing.T) {
-	doc := `{"$schema":"laze:schema","$package":"example:set","h":{"$type":"interface","f":{"$type":"func","result":"bool"}},
-		"page":{"$type":"interface","main":{"$type":"func","params":{"out":{"$type":"sink","of":"u8"}}}},
-		"web":{"$type":"world","imports":["h"],"exports":["page"]}}`
-	pkg, set := loadSet(t, nil, doc, "{% define main %}{{ h.f() ? 1 : 0 }}{% end %}")
-	h, _ := pkg.Interface("h")
 	user := lazetest.Must(hello.NewUser(new(laze.Arena))).VALUE()
 	rules := lazetest.Must(lazeprogram.NewRules(hello.TypeUser))
-	spend := func(impl laze.Implementation, limits *laze.Limits) (laze.Spent, error) {
-		e, _ := lazetest.Must(lazeprogram.Instantiate(context.Background(), set, impl)).Export("page")
+	check := func(work *laze.Work) error {
+		for _, err := range rules.Check(work, user) {
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	spend := func(checks int, panics bool, limits *laze.Limits) (spent laze.Spent, err error) {
 		work := laze.Work{Limits: limits}
-		err := render(e, &work, laze.Arg{Kind: laze.ArgSink, Sink: io.Discard})
-		return work.Spent, err
+		defer func() {
+			if (recover() != nil) != panics {
+				t.Errorf("panics: want %v", panics)
+			}
+			spent = work.Spent
+		}()
+		err = renderMain(t, `"h":{"$type":"interface","f":{"$type":"func","result":"bool"}}`, "{{ h.f() ? 1 : 0 }}", func(work *laze.Work, _ uint32, _ []laze.Arg, _ laze.View) error {
+			for range checks {
+				if err := check(work); err != nil {
+					return err
+				}
+			}
+			if panics {
+				panic("host code")
+			}
+			return nil
+		}, &work, io.Discard)
+		return
 	}
-	var check laze.Work
-	for range rules.Check(&check, user) {
-	}
-	idle, err := spend(&fn{h, func(uint32, []laze.Arg, laze.View) error { return nil }}, nil)
-	if err != nil {
+	var one laze.Work
+	if err := check(&one); err != nil {
 		t.Fatal(err)
 	}
-	host := &checker{fn{iface: h}, rules, user}
-	got, err := spend(host, nil)
-	if err != nil || check.Spent.Steps == 0 || got.Steps != idle.Steps+check.Spent.Steps || got.Bytes != idle.Bytes+check.Spent.Bytes {
-		t.Errorf("%v, spent %v, want %v and the check's %v", err, got, idle, check.Spent)
+	steps := one.Spent.Steps
+	idle, err := spend(0, false, nil)
+	if err != nil || steps == 0 {
+		t.Fatal(steps, err)
 	}
+	if got, err := spend(2, false, nil); err != nil || got.Steps != idle.Steps+2*steps || got.Bytes != idle.Bytes+2*one.Spent.Bytes {
+		t.Errorf("%v, spent %v, want %v and twice %v", err, got, idle, one.Spent)
+	}
+	if got, _ := spend(2, true, nil); got.Steps < 2*steps {
+		t.Errorf("a call that panics: spent %v, want at least twice %v", got, one.Spent)
+	}
+	// Two checks that each fit what the render has left, but not together, then one that does not fit.
 	limits := laze.UntrustedLimits(0)
-	limits.Steps = check.Spent.Steps - 1
-	if _, err := spend(host, &limits); err == nil || err.Error() != "cost_limit" {
-		t.Errorf("a check past the render's limits: %v", err)
+	for _, x := range []struct {
+		limit uint64
+		least uint64
+	}{{2*steps - 1, 2 * steps}, {steps - 1, steps - 1}} {
+		limits.Steps = x.limit
+		if got, err := spend(2, false, &limits); err == nil || err.Error() != "cost_limit" || got.Steps < x.least {
+			t.Errorf("a limit of %d: %v, spent %v, want at least %d", x.limit, err, got, x.least)
+		}
+	}
+}
+
+// What a call holds is within the Max of the render's Work: its result, or what it writes when its call is
+// a value, with the memory it works in.
+func TestCallsHoldWhatTheWorkAllows(t *testing.T) {
+	const most = 1 << 20
+	fill := func(a *laze.Arena) uint32 {
+		n := uint32(1 << 10)
+		for {
+			if _, err := a.New(n, 1); err != nil {
+				return a.Len()
+			}
+		}
+	}
+	var result, max uint32
+	answer := func(work *laze.Work, _ uint32, _ []laze.Arg, out laze.View) error {
+		result, max = fill(out.Arena), work.Max
+		return nil
+	}
+	decls := `"h":{"$type":"interface","f":{"$type":"func","result":"bool"}}`
+	if err := renderMain(t, decls, "{{ h.f() ? 1 : 0 }}", answer, &laze.Work{Max: most}, io.Discard); err != nil || max == 0 || result+max > most {
+		t.Errorf("%v, a result of %d bytes and a work of %d", err, result, max)
+	}
+
+	written := 0
+	answer = func(_ *laze.Work, _ uint32, args []laze.Arg, _ laze.View) error {
+		for {
+			if _, err := args[0].Sink.Write(make([]byte, 1<<10)); err != nil {
+				return err
+			}
+			written += 1 << 10
+		}
+	}
+	decls = `"h":{"$type":"interface","f":{"$type":"func","params":{"out":{"$type":"sink","of":"u8"}}}}`
+	limits := laze.Limits{Steps: 1 << 30, Bytes: laze.MaxLimitBytes, Output: 1 << 30, Depth: 64}
+	if err := renderMain(t, decls, "{{ size(h.f()) }}", answer, &laze.Work{Max: most, Limits: &limits}, io.Discard); !errors.Is(err, laze.ErrTooLarge) || written > most {
+		t.Errorf("%v after %d bytes", err, written)
+	}
+}
+
+// A render of HTML without a sink of reports drops them, also those of a set it calls.
+func TestNoReports(t *testing.T) {
+	docs := map[string][]byte{"example:ui": []byte(`{"$schema":"laze:schema","$package":"example:ui","$use":{"html":"laze:html"},
+		"ui":{"$type":"interface","link":{"$type":"func","params":{"to":"string","out":{"$type":"sink","of":"html.html"},"reports":{"$type":"sink","of":"html.report"}}}},
+		"w":{"$type":"world","exports":["ui"]}}`)}
+	top := `{"$schema":"laze:schema","$package":"example:top","$use":{"ui":"example:ui","html":"laze:html"},
+		"top":{"$type":"interface","main":{"$type":"func","params":{"out":{"$type":"sink","of":"html.html"},"reports":{"$type":"sink","of":"html.report"}}}},
+		"w":{"$type":"world","imports":["ui.ui"],"exports":["top"]}}`
+	_, set := loadSetIn(t, lazeschema.HTML, docs, string(docs["example:ui"]), `{% define link %}<a href="{{ to }}"></a>{% end %}`)
+	link, _ := lazetest.Must(lazeprogram.Instantiate(context.Background(), set)).Export("ui")
+	_, set = loadSetIn(t, lazeschema.HTML, docs, top, `{% define main %}<p>{{ ui.ui.link('javascript:x') }}</p>{% end %}`)
+	e, _ := lazetest.Must(lazeprogram.Instantiate(context.Background(), set, link)).Export("top")
+	var out strings.Builder
+	if err := render(e, new(laze.Work), laze.Arg{Kind: laze.ArgSink, Sink: &out}, laze.Arg{Kind: laze.ArgValues}); err != nil || out.String() != `<p><a href="about:invalid#laze"></a></p>` {
+		t.Errorf("%q, %v", &out, err)
+	}
+}
+
+// The error of a value that fails is found in that of Instantiate.
+func TestValueErrors(t *testing.T) {
+	for _, want := range []error{laze.CostLimit, laze.ErrTooLarge, errors.New("gone")} {
+		_, err := exportMain(t, `"h":{"$type":"interface","v":"bool"}`, "{{ h.v ? 1 : 2 }}", func(*laze.Work, uint32, []laze.Arg, laze.View) error { return want })
+		if !errors.Is(err, want) || err.Error() != "the value h.v: "+want.Error() {
+			t.Errorf("%v, want %v", err, want)
+		}
 	}
 }
 
@@ -438,7 +547,7 @@ func TestArgumentAfterACall(t *testing.T) {
 	h, _ := pkg.Interface("h")
 	strs, _ := pkg.Lookup("strs")
 	// f returns the first string of its argument.
-	in, err := lazeprogram.Instantiate(context.Background(), set, &fn{h, func(_ uint32, args []laze.Arg, out laze.View) error {
+	in, err := lazeprogram.Instantiate(context.Background(), set, &fn{h, func(_ *laze.Work, _ uint32, args []laze.Arg, out laze.View) error {
 		return putText(out, args[0].List.Index(0, 8).Str(0).String())
 	}})
 	if err != nil {
@@ -532,7 +641,7 @@ func TestArgumentsByHandle(t *testing.T) {
 			"f":{"$type":"func","params":{"p":"points","a":"ages","n":"next","b":"blobs"},"result":"string"}}`
 	json := map[string]string{"points": `[{"x":1},{"x":2}]`, "ages": `{"ada":36}`, "next": `{"x":7}`, "blob": `[3,4]`}
 	var iface laze.Interface
-	answer := func(member uint32, args []laze.Arg, out laze.View) error {
+	answer := func(_ *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
 		name := iface.MemberName(member)
 		if v, ok := json[name]; ok {
 			ty, _ := iface.MemberType(member)
@@ -577,7 +686,7 @@ func TestWrittenArguments(t *testing.T) {
 		"web":{"$type":"world","imports":["h"],"exports":["page"]}}`
 	pkg, set := loadSet(t, nil, doc, "{% define main %}{{ h.f(b, ['']) ? 1 : 0 }}{% end %}")
 	iface, _ := pkg.Interface("h")
-	answer := func(member uint32, args []laze.Arg, out laze.View) error {
+	answer := func(_ *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
 		if err := iface.CheckArgs(member, args, new(laze.Work)); err != nil {
 			return err
 		}

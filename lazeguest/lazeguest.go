@@ -137,7 +137,8 @@ func (b *FuncInfoListBuilder) Discard() { b.b.Discard() }
 var InterfaceInfo = laze.Interface{Linked: &Compiled, Index: 0}
 
 // Info is InterfaceInfo as Go code. Host code implements it, and NewInfo returns one that calls any
-// laze.Implementation. Goroutines may share one, each with a laze.Work of its own.
+// laze.Implementation. Each call takes a new out. Goroutines may share one, each with a laze.Work and
+// an arena for out of its own.
 type Info interface {
 	// Funcs is the value "funcs".
 	//
@@ -147,15 +148,15 @@ type Info interface {
 
 // ImplementInfo returns a laze.Implementation of InterfaceInfo that calls host, after
 // laze.Interface.CheckArgs.
-func ImplementInfo(host Info) laze.Implementation { return implementInfo{host} }
+func ImplementInfo(host Info) laze.Implementation { return infoHost{host} }
 
-type implementInfo struct{ host Info }
+type infoHost struct{ host Info }
 
-func (x implementInfo) Interface() laze.Interface { return InterfaceInfo }
+func (x infoHost) Interface() laze.Interface { return InterfaceInfo }
 
-func (x implementInfo) Height() uint32 { return 0 }
+func (x infoHost) Height() uint32 { return 0 }
 
-func (x implementInfo) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
+func (x infoHost) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
 	if member >= 1 {
 		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
@@ -177,17 +178,17 @@ func NewInfo(impl laze.Implementation) (Info, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &callInfo{impl: impl}
+	c := &infoCaller{impl: impl}
 	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 
-type callInfo struct {
+type infoCaller struct {
 	impl    laze.Implementation
 	members [1]uint32
 }
 
-func (c *callInfo) Funcs(ctx context.Context, work *laze.Work, out FuncInfoListBox) error {
+func (c *infoCaller) Funcs(ctx context.Context, work *laze.Work, out FuncInfoListBox) error {
 	return laze.Call(ctx, c.impl, work, c.members[0], nil, out.VIEW)
 }
 

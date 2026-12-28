@@ -134,12 +134,16 @@ func (s *state) end(w *laze.Work, work *arena.Work) {
 		held += uint64(cap(callee.Buf()))
 		c, _ = callee.Program.(*state)
 	}
+	// A callee that panicked has spent what is left in its work.
+	spent, callee := s.m.spent(), s.work.Spent
+	w.Spent.Steps += spent.Steps + callee.Steps
+	w.Spent.Bytes += spent.Bytes + callee.Bytes
+	s.work.Spent = laze.Spent{}
 	if held > 0 && held > work.Max() {
 		s.calls, s.work = [4]laze.Arena{}, laze.Work{}
 	}
-	spent := s.m.spent()
-	w.Spent.Steps += spent.Steps
-	w.Spent.Bytes += spent.Bytes
+	// The next run may be far off, so the values and the sinks of this one are let go.
+	s.m.r, s.out, s.through, s.collect, s.passed = run{}, render{}, through{}, collect{}, passed{}
 	work.End()
 }
 

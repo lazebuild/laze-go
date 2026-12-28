@@ -43,6 +43,7 @@ laze gen -t "$templates/go" -D importPath=example.com/app/gen \
 | enum | `type Code uint8`, constants `CodeX`, `String()` |
 | flags | `type Perms uint8`, constants `PermsX` as bits |
 | string | `laze.String`, a handle |
+| trusted type | read as its text, `lazehtml.Html`, and written as a handle, `lazehtml.HtmlRef` |
 | list | `AuthorList`, `StringList`, handles: `Len`, `At(i)`, `Set(i, v)`, `All() iter.Seq2[uint32, T]`; indexes are `uint32` |
 | fixed list | `Uint16List3`, a view: `Len`, `At(i)`, `Set(i, v)`, `All` |
 | map | `StringUint32Map`, a handle of `StringUint32Entry`s with `Key()`, `Value()` and `SetValue`, sorted by key: `Len`, `At(i)`, `All`, `Get(k) (V, bool)` |
@@ -208,13 +209,13 @@ box, `ApiBoxedOption`, has `Get() (api.Boxed, bool)`, `Set(v api.Boxed)` and `Cl
 
 An import's alias names its package. An alias that is a Go keyword or predeclared name, `init`, or a
 name the file uses (`laze`, `context`, `iter`, `math`, `strconv`, `file`, and the generated methods'
-parameters and locals, as `in` and `out`), gets `_` after it: `map_`, `string_`.
+parameters and locals, as `ctx` and `out`), gets `_` after it: `map_`, `string_`.
 
 A schema name is camelCase, so its Go name capitalizes the first letter: `givenName` is
 `GivenName`, read by `GivenName()` and written by `SetGivenName(v)`. A read whose name starts with
 the word `set` gets `_` after it, `SetBits_()` for `setBits`, so it is never a write's name. So
-does one that `go vet` checks the signature of, as `ReadByte_()`. A schema name has no `_`, so
-these meet no other read. A tuple's fields are `Item0()` and `SetItem0(v)`. An anonymous struct,
+does a read or a func that `go vet` checks the signature of, as `ReadByte_()`. A schema name has no
+`_`, so these meet no other name. A tuple's fields are `Item0()` and `SetItem0(v)`. An anonymous struct,
 enum or flags type is named by its path, `[]` being `Item` (`status.suspended` is
 `StatusSuspended`, `t1.0` is `T1_0`), or by the path plus `Value` when the path is a declared name.
 
@@ -259,11 +260,11 @@ type CatalogCountInput struct {
 `in` is the func's param, or a struct of them if it has more than one. A `string` and a `list` of `u8` are
 `[]byte`, a `source` is an `io.Reader`, and any other type is as in the tables above.
 
-`out` is where the result goes, or a struct if the func writes to more than one place. A result that is a
-scalar, a string, a list or a map is written through a box of it, as `Uint32Box`. A `sink` of bytes or text
-is an `io.Writer`, and any other a `laze.Values`. A result beside sinks is the field `RESULT`.
+`out` is where the result goes, or a struct if the func writes to more than one place. Any result but a
+struct, an option or a fixed list is written through a box of it, as `Uint32Box`. A `sink` of `u8` or of a
+trusted type is an `io.Writer`, and any other a `laze.Values`. A result beside sinks is the field `RESULT`.
 
-The caller makes `out`, with its `New`, in the arena where it wants the result:
+The caller makes a new `out` for each call, with its `New`, in the arena where it wants the result:
 
 ```go
 c, err := catalog.NewCatalog(catalog.ImplementCatalog(shop{}))
@@ -290,8 +291,8 @@ func (shop) Title(ctx context.Context, work *laze.Work, in catalog.Book, out cat
 ```
 
 `ImplementCatalog` checks the arguments before it calls host code. `NewCatalog` finds each member by name, and
-fails if a func hash differs. Goroutines may share a `Catalog`, each with a `laze.Work` of its own. After an
-error, discard what is in `out`.
+fails if a func hash differs. Goroutines may share a `Catalog`, each with a `laze.Work` and an arena for
+`out` of its own. After an error, discard what is in `out`.
 
 `templates/go-wasm` writes a wasm guest's side of a world over this code.
 

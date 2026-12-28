@@ -40,7 +40,8 @@ func _() {
 var InterfacePages = laze.Interface{Linked: &Compiled, Index: 0}
 
 // Pages is InterfacePages as Go code. Host code implements it, and NewPages returns one that calls any
-// laze.Implementation. Goroutines may share one, each with a laze.Work of its own.
+// laze.Implementation. Each call takes a new out. Goroutines may share one, each with a laze.Work and
+// an arena for out of its own.
 type Pages interface {
 	// Home is the func "home". Its in is the param "reply".
 	Home(ctx context.Context, work *laze.Work, in hello.Reply, out PagesHomeOutput) error
@@ -54,15 +55,15 @@ type PagesHomeOutput struct {
 
 // ImplementPages returns a laze.Implementation of InterfacePages that calls host, after
 // laze.Interface.CheckArgs.
-func ImplementPages(host Pages) laze.Implementation { return implementPages{host} }
+func ImplementPages(host Pages) laze.Implementation { return pagesHost{host} }
 
-type implementPages struct{ host Pages }
+type pagesHost struct{ host Pages }
 
-func (x implementPages) Interface() laze.Interface { return InterfacePages }
+func (x pagesHost) Interface() laze.Interface { return InterfacePages }
 
-func (x implementPages) Height() uint32 { return 0 }
+func (x pagesHost) Height() uint32 { return 0 }
 
-func (x implementPages) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
+func (x pagesHost) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
 	if member >= 1 {
 		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
@@ -84,17 +85,17 @@ func NewPages(impl laze.Implementation) (Pages, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &callPages{impl: impl}
+	c := &pagesCaller{impl: impl}
 	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 
-type callPages struct {
+type pagesCaller struct {
 	impl    laze.Implementation
 	members [1]uint32
 }
 
-func (c *callPages) Home(ctx context.Context, work *laze.Work, in hello.Reply, out PagesHomeOutput) error {
+func (c *pagesCaller) Home(ctx context.Context, work *laze.Work, in hello.Reply, out PagesHomeOutput) error {
 	args := []laze.Arg{
 		{Kind: laze.ArgValue, Value: in.VIEW},
 		{Kind: laze.ArgSink, Sink: out.Out},

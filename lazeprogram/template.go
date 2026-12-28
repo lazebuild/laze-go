@@ -205,28 +205,15 @@ func Instantiate(ctx context.Context, s *Set, impls ...laze.Implementation) (*In
 		if x.View, err = t.New(&out); err == nil {
 			err = bound[k].Implementation.Call(ctx, &work, bound[k].Members[values[j]], nil, x.View)
 		}
-		fail := func(code, message string) error {
-			return fmt.Errorf("the value %s: %w", name, &laze.CallError{Code: code, Message: message})
-		}
 		if err != nil {
-			var ce *laze.CallError
-			switch {
-			case errors.Is(err, laze.ErrTooLarge):
-				return nil, fail("too_large", "")
-			case !errors.As(err, &ce):
-				return nil, fail("call_failed", err.Error())
-			}
 			return nil, fmt.Errorf("the value %s: %w", name, err)
 		}
 		if _, err := laze.Validate(&work, x); err != nil {
-			if errors.Is(err, laze.ErrTooLarge) {
-				return nil, fail("too_large", "")
-			}
-			return nil, fail("call_failed", "its value is not valid: "+err.Error())
+			return nil, fmt.Errorf("the value %s: it is not valid: %w", name, err)
 		}
 		c, err := laze.Copy(&in.values, x)
 		if err != nil {
-			return nil, fail("too_large", "")
+			return nil, fmt.Errorf("the value %s: %w", name, err)
 		}
 		offs = append(offs, c.View.Offset)
 	}

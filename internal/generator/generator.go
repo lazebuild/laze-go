@@ -759,7 +759,8 @@ func (b *WasmInterfaceListBuilder) Discard() { b.b.Discard() }
 var InterfaceGenerator = laze.Interface{Linked: &Compiled, Index: 0}
 
 // Generator is InterfaceGenerator as Go code. Host code implements it, and NewGenerator returns one that calls any
-// laze.Implementation. Goroutines may share one, each with a laze.Work of its own.
+// laze.Implementation. Each call takes a new out. Goroutines may share one, each with a laze.Work and
+// an arena for out of its own.
 type Generator interface {
 	// Path is the func "path".
 	//
@@ -774,15 +775,15 @@ type Generator interface {
 
 // ImplementGenerator returns a laze.Implementation of InterfaceGenerator that calls host, after
 // laze.Interface.CheckArgs.
-func ImplementGenerator(host Generator) laze.Implementation { return implementGenerator{host} }
+func ImplementGenerator(host Generator) laze.Implementation { return generatorHost{host} }
 
-type implementGenerator struct{ host Generator }
+type generatorHost struct{ host Generator }
 
-func (x implementGenerator) Interface() laze.Interface { return InterfaceGenerator }
+func (x generatorHost) Interface() laze.Interface { return InterfaceGenerator }
 
-func (x implementGenerator) Height() uint32 { return 0 }
+func (x generatorHost) Height() uint32 { return 0 }
 
-func (x implementGenerator) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
+func (x generatorHost) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
 	if member >= 2 {
 		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
@@ -806,24 +807,24 @@ func NewGenerator(impl laze.Implementation) (Generator, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &callGenerator{impl: impl}
+	c := &generatorCaller{impl: impl}
 	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 
-type callGenerator struct {
+type generatorCaller struct {
 	impl    laze.Implementation
 	members [2]uint32
 }
 
-func (c *callGenerator) Path(ctx context.Context, work *laze.Work, out io.Writer) error {
+func (c *generatorCaller) Path(ctx context.Context, work *laze.Work, out io.Writer) error {
 	args := []laze.Arg{
 		{Kind: laze.ArgSink, Sink: out},
 	}
 	return laze.Call(ctx, c.impl, work, c.members[0], args, laze.View{})
 }
 
-func (c *callGenerator) Main(ctx context.Context, work *laze.Work, out io.Writer) error {
+func (c *generatorCaller) Main(ctx context.Context, work *laze.Work, out io.Writer) error {
 	args := []laze.Arg{
 		{Kind: laze.ArgSink, Sink: out},
 	}
@@ -836,7 +837,8 @@ func (c *callGenerator) Main(ctx context.Context, work *laze.Work, out io.Writer
 var InterfaceInput = laze.Interface{Linked: &Compiled, Index: 1}
 
 // Input is InterfaceInput as Go code. Host code implements it, and NewInput returns one that calls any
-// laze.Implementation. Goroutines may share one, each with a laze.Work of its own.
+// laze.Implementation. Each call takes a new out. Goroutines may share one, each with a laze.Work and
+// an arena for out of its own.
 type Input interface {
 	// Schema is the value "schema".
 	//
@@ -886,15 +888,15 @@ type Input interface {
 
 // ImplementInput returns a laze.Implementation of InterfaceInput that calls host, after
 // laze.Interface.CheckArgs.
-func ImplementInput(host Input) laze.Implementation { return implementInput{host} }
+func ImplementInput(host Input) laze.Implementation { return inputHost{host} }
 
-type implementInput struct{ host Input }
+type inputHost struct{ host Input }
 
-func (x implementInput) Interface() laze.Interface { return InterfaceInput }
+func (x inputHost) Interface() laze.Interface { return InterfaceInput }
 
-func (x implementInput) Height() uint32 { return 0 }
+func (x inputHost) Height() uint32 { return 0 }
 
-func (x implementInput) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
+func (x inputHost) Call(ctx context.Context, work *laze.Work, member uint32, args []laze.Arg, out laze.View) error {
 	if member >= 9 {
 		return &laze.CallError{Code: "call_failed", Message: "no such member"}
 	}
@@ -932,49 +934,49 @@ func NewInput(impl laze.Implementation) (Input, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &callInput{impl: impl}
+	c := &inputCaller{impl: impl}
 	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 
-type callInput struct {
+type inputCaller struct {
 	impl    laze.Implementation
 	members [9]uint32
 }
 
-func (c *callInput) Schema(ctx context.Context, work *laze.Work, out meta.Schema) error {
+func (c *inputCaller) Schema(ctx context.Context, work *laze.Work, out meta.Schema) error {
 	return laze.Call(ctx, c.impl, work, c.members[0], nil, out.VIEW)
 }
 
-func (c *callInput) Layout(ctx context.Context, work *laze.Work, out layout.Layout) error {
+func (c *inputCaller) Layout(ctx context.Context, work *laze.Work, out layout.Layout) error {
 	return laze.Call(ctx, c.impl, work, c.members[1], nil, out.VIEW)
 }
 
-func (c *callInput) Location(ctx context.Context, work *laze.Work, out StringBox) error {
+func (c *inputCaller) Location(ctx context.Context, work *laze.Work, out StringBox) error {
 	return laze.Call(ctx, c.impl, work, c.members[2], nil, out.VIEW)
 }
 
-func (c *callInput) Nodes(ctx context.Context, work *laze.Work, out NodesBox) error {
+func (c *inputCaller) Nodes(ctx context.Context, work *laze.Work, out NodesBox) error {
 	return laze.Call(ctx, c.impl, work, c.members[3], nil, out.VIEW)
 }
 
-func (c *callInput) Links(ctx context.Context, work *laze.Work, out LinksBox) error {
+func (c *inputCaller) Links(ctx context.Context, work *laze.Work, out LinksBox) error {
 	return laze.Call(ctx, c.impl, work, c.members[4], nil, out.VIEW)
 }
 
-func (c *callInput) Schemas(ctx context.Context, work *laze.Work, out SchemasBox) error {
+func (c *inputCaller) Schemas(ctx context.Context, work *laze.Work, out SchemasBox) error {
 	return laze.Call(ctx, c.impl, work, c.members[5], nil, out.VIEW)
 }
 
-func (c *callInput) Embed(ctx context.Context, work *laze.Work, out Embed) error {
+func (c *inputCaller) Embed(ctx context.Context, work *laze.Work, out Embed) error {
 	return laze.Call(ctx, c.impl, work, c.members[6], nil, out.VIEW)
 }
 
-func (c *callInput) Inline(ctx context.Context, work *laze.Work, out Inline) error {
+func (c *inputCaller) Inline(ctx context.Context, work *laze.Work, out Inline) error {
 	return laze.Call(ctx, c.impl, work, c.members[7], nil, out.VIEW)
 }
 
-func (c *callInput) Worlds(ctx context.Context, work *laze.Work, out WorldsBox) error {
+func (c *inputCaller) Worlds(ctx context.Context, work *laze.Work, out WorldsBox) error {
 	return laze.Call(ctx, c.impl, work, c.members[8], nil, out.VIEW)
 }
 
