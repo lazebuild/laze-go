@@ -25,7 +25,7 @@ const (
 )
 
 // held is a region that the guest holds for its host: its address, its length, and the bytes that
-// it is a part of, which keep it from the garbage collector.
+// start with it, which keep it from the garbage collector.
 type held struct {
 	at, n uint32
 	b     []byte
@@ -96,16 +96,16 @@ func find(ptr, n uint32) *held {
 	panic("laze: no region held at the pointer")
 }
 
-// give holds b for the host until it frees the region of n of its bytes from start, and returns the
-// address of a pair that points to the region.
-func give(b []byte, start, n uint32) uint32 {
-	k := len(b)
-	b = slices.Grow(b, 8)
-	at := addr(b) + start
+// give holds a copy of b for the host until it frees it, and returns the address of a pair that points
+// to the copy.
+func give(b []byte) uint32 {
+	n := uint32(len(b))
+	b = append(make([]byte, 0, n+8), b...)
+	at := addr(b)
 	b = binary.LittleEndian.AppendUint32(b, at)
 	b = binary.LittleEndian.AppendUint32(b, n)
 	hold(held{at, n, b})
-	return addr(b) + uint32(k)
+	return at + n
 }
 
 // port is a sink or a source that the host opened for the export in progress: an fd, which the
@@ -164,9 +164,9 @@ func (p *port) Put(v laze.View) error {
 //
 // Each argument in memory is a region that the guest holds for the host, which the call borrows,
 // and the guest holds the result's bytes until the host frees them. If the host refused a sink or a
-// source and the implementation fails, Export returns 0, or an empty result in memory, which the
-// host does not read. It traps if an argument breaks the ABI, if the implementation fails
-// otherwise, or if its arena of up to 2^28 - 1 bytes had no room.
+// source, Export returns 0, or an empty result in memory, which the host does not read. It traps if
+// an argument breaks the ABI, if the implementation fails otherwise, if its result is not valid, or
+// if its arena of up to 2^28 - 1 bytes had no room.
 func Export(impl laze.Implementation, member uint32, raw []uint64) uint64 {
 	x := impl.Interface()
 	n := x.Params(member)
@@ -197,8 +197,7 @@ func Export(impl laze.Implementation, member uint32, raw []uint64) uint64 {
 			continue
 		}
 		h := find(uint32(raw[i]), uint32(raw[i+1]))
-		start := h.at - addr(h.b)
-		a, err := lazewasm.Arg(t, h.b[start:start+h.n], &arenas[k])
+		a, err := lazewasm.Arg(t, h.b[:h.n], &arenas[k])
 		if err != nil {
 			panic("laze: " + err.Error())
 		}
@@ -214,9 +213,9 @@ func Export(impl laze.Implementation, member uint32, raw []uint64) uint64 {
 	t, ok := x.MemberType(member)
 	inMemory := ok && t.ArgKind() != laze.ArgScalar
 	switch {
-	case err != nil && state.refused:
+	case state.refused:
 		if inMemory {
-			return uint64(give(nil, 0, 0))
+			return uint64(give(nil))
 		}
 		return 0
 	case errors.Is(err, laze.ErrTooLarge):
@@ -226,19 +225,13 @@ func Export(impl laze.Implementation, member uint32, raw []uint64) uint64 {
 	case !inMemory:
 		return r
 	}
-	v := laze.View{Arena: &out, Offset: uint32(r)}
-	if kind := t.ArgKind(); kind == laze.ArgText || kind == laze.ArgBytes {
-		return uint64(give(out.Bytes(), v.U32(0), v.U32(4)))
+	// The implementation may leave more in out than its result, which the host must not get.
+	work, copied := laze.Arena{}, laze.MakeArena(nil, lazewasm.MaxLen-1)
+	b, err := lazewasm.LowerResult(t, laze.View{Arena: &out, Offset: uint32(r)}, &work, &copied)
+	if err != nil {
+		panic("laze: " + err.Error())
 	}
-	// The host reads the value at laze.Reserved.
-	if v.Offset != laze.Reserved {
-		first := laze.MakeArena(nil, lazewasm.MaxLen-1)
-		if _, err := laze.Copy(&first, laze.Value{Type: t, View: v}); err != nil {
-			panic("laze: the result's arena had no room")
-		}
-		out = first
-	}
-	return uint64(give(out.Bytes(), 0, out.Len()))
+	return uint64(give(b))
 }
 
 // Import is an interface that the guest imports: a laze.Implementation whose members call the
@@ -265,15 +258,17 @@ func (m *Import) Interface() laze.Interface { return m.x }
 func (m *Import) Height() uint32 { return 0 }
 
 // Call calls the import of member. An argument in memory passes as a pointer into the guest's own
-// memory: a value that is not contained is copied first, and validated in the free space of the arena.
-// A sink or a source is one that the host opened for the export in progress. A result in memory is the
-// buffer that the host made with Realloc, which it adds to the arena. A host that refused a sink or a
-// source of the export runs no import, and the call fails refused.
+// memory: a value that is not contained is copied first. A sink or a source is one that the host opened
+// for the export in progress. A result in memory is the buffer that the host made with Realloc, which
+// it adds to the arena. A host that refused a sink or a source of the export runs no import, and the
+// call fails refused.
 func (m *Import) Call(_ context.Context, a *laze.Arena, member uint32, args []laze.Arg, _ laze.CallOptions) (uint64, error) {
 	if member >= m.x.Members() || uint32(len(args)) != m.x.Params(member) {
 		return 0, errArgs
 	}
 	var raw [maxParams]uint64
+	// Not a, which may hold an argument that is lowered already, and would move it to grow.
+	var work laze.Arena
 	i, k := 0, 0
 	for j, arg := range args {
 		t := m.x.ParamType(member, uint32(j))
@@ -302,7 +297,7 @@ func (m *Import) Call(_ context.Context, a *laze.Arena, member uint32, args []la
 			i++
 			continue
 		}
-		b, err := lazewasm.Lower(t, arg, a, &state.copies[k])
+		b, err := lazewasm.Lower(t, arg, &work, &state.copies[k])
 		if err != nil {
 			return 0, err
 		}

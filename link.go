@@ -183,11 +183,11 @@ func (t Type) contained(a Arg, work, dst *Arena) (*Arena, error) {
 		err = t.validateArg(a, work)
 	}
 	if e, ok := err.(*ValidateError); err != nil && !(ok && e.Code == "overlap") {
-		return nil, argError(err)
+		return nil, err
 	}
 	dst.Reset()
 	if !t.copyArg(dst, a) {
-		return nil, &CallError{Code: "too_large"}
+		return nil, ErrTooLarge
 	}
 	return dst, nil
 }

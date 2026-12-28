@@ -49,5 +49,5 @@ var Append func(l any, index uint32, mem []byte, dst *arena.Arena) (uint32, erro
 // *laze.Linked. Its laze.ArgKind is kind: ArgValue or ArgBox with its value at ptr of from, or
 // ArgList with its n elements or entries there. The arena is from if the argument is contained in
 // it. Otherwise, or if the argument shares memory, it is dst, which it empties and copies the
-// argument into. A failure is a *laze.CallError as laze.Interface.CheckArgs gives it.
+// argument into. It fails with laze.Validate's error, or with ErrArena if work or dst has no room.
 var Contained func(l any, index uint32, kind uint8, from *arena.Arena, ptr, n uint32, work, dst *arena.Arena) (*arena.Arena, error)

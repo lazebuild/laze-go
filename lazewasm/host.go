@@ -261,7 +261,7 @@ func (h *Host) Serve(ctx context.Context, impl laze.Implementation, member uint3
 	if t.ArgKind() == laze.ArgScalar {
 		return core(Result(t), r), nil
 	}
-	b, err := Lower(t, readResult(t, laze.View{Arena: &h.out, Offset: uint32(r)}), &h.check, &h.copied)
+	b, err := LowerResult(t, laze.View{Arena: &h.out, Offset: uint32(r)}, &h.check, &h.copied)
 	if err != nil {
 		return 0, err
 	}

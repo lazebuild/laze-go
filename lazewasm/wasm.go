@@ -204,6 +204,11 @@ var (
 // It fails too_large if the bytes are MaxLen or more, or work or cp has no room, and call_failed if
 // arg is not valid. Text must be UTF-8.
 func Lower(t laze.Type, arg laze.Arg, work, cp *laze.Arena) ([]byte, error) {
+	return lower(t, arg, work, cp, "an argument")
+}
+
+// lower is Lower of arg, which errors call name.
+func lower(t laze.Type, arg laze.Arg, work, cp *laze.Arena, name string) ([]byte, error) {
 	if arg.Kind != t.ArgKind() {
 		return nil, mismatch
 	}
@@ -221,8 +226,11 @@ func Lower(t laze.Type, arg laze.Arg, work, cp *laze.Arena) ([]byte, error) {
 		}
 		a, err := valid.Contained(t.Linked, t.Index, uint8(arg.Kind), (*arena.Arena)(v.Arena), v.Offset, arg.List.Len(),
 			(*arena.Arena)(work), (*arena.Arena)(cp))
+		if err == laze.ErrTooLarge {
+			return nil, errTooLarge
+		}
 		if err != nil {
-			return nil, err
+			return nil, failed(name + " is not valid: " + err.Error())
 		}
 		b = a.Bytes()
 	}
@@ -232,13 +240,17 @@ func Lower(t laze.Type, arg laze.Arg, work, cp *laze.Arena) ([]byte, error) {
 	return b, nil
 }
 
-// readResult returns the result in memory v of type t as an argument, so that Lower gives its bytes.
-func readResult(t laze.Type, v laze.View) laze.Arg {
+// LowerResult returns the bytes that v, a result in memory of type t, passes as, in the way that Lower
+// does for an argument. They hold the result alone, and nothing else of v's arena.
+func LowerResult(t laze.Type, v laze.View, work, cp *laze.Arena) ([]byte, error) {
+	var arg laze.Arg
 	switch k := t.ArgKind(); k {
 	case laze.ArgText, laze.ArgBytes:
-		return laze.Arg{Kind: k, Bytes: v.List(0).Bytes()}
+		arg = laze.Arg{Kind: k, Bytes: v.List(0).Bytes()}
+	default:
+		arg = value(t, v)
 	}
-	return value(t, v)
+	return lower(t, arg, work, cp, "the result")
 }
 
 // Lift adds the result in memory of type t, the bytes b that a call returned, to out, and returns its
