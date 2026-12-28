@@ -32,12 +32,12 @@ func (s *sized) Read(b []byte) (int, error) {
 // TestReadWindow checks that a text longer than the window decodes from reads of any size as it does
 // from memory, and that the window holds only what the decoder reads again.
 func TestReadWindow(t *testing.T) {
-	m := resolveModel(t, []byte(`{"$schema":"laze:schema","$package":"example:case",
+	m := lazetest.Model(t, `{"$schema":"laze:schema","$package":"example:case",
 		"shape":{"$type":"variant","$json":{"tag":"kind"},"circle":"circle","named":"named"},
 		"circle":{"$type":"record","r":"f64","note":"string"},
 		"named":{"$type":"record","name":"string","tags":{"$type":"map","key":"string","value":"u32"}},
-		"shapes":{"$type":"list","of":"shape"}}`), lazetest.NoDocuments)
-	c := newCodec(m, lookup(t, m, "shapes"))
+		"shapes":{"$type":"list","of":"shape"}}`)
+	c := newCodec(lazetest.Lookup(t, m, "shapes"))
 	var shapes []string
 	for i := range 4000 {
 		if i%2 == 0 {
@@ -84,11 +84,11 @@ func TestReadWindow(t *testing.T) {
 // TestWindowEnds checks that a text that ends where a full window does, cut anywhere in a token,
 // fails from a reader where it does in memory.
 func TestWindowEnds(t *testing.T) {
-	m := resolveModel(t, []byte(`{"$schema":"laze:schema","$package":"example:case",
+	m := lazetest.Model(t, `{"$schema":"laze:schema","$package":"example:case",
 		"strs":{"$type":"list","of":"string"},"nums":{"$type":"list","of":"f64"},
-		"tags":{"$type":"map","key":"string","value":"u32"}}`), lazetest.NoDocuments)
+		"tags":{"$type":"map","key":"string","value":"u32"}}`)
 	for _, x := range []struct{ name, open, item string }{{"strs", "[", `"a\u00e9",`}, {"nums", "[", "1.5e1,"}, {"tags", "{", `"a":1,`}} {
-		c := newCodec(m, lookup(t, m, x.name))
+		c := newCodec(lazetest.Lookup(t, m, x.name))
 		for pad := range len(x.item) {
 			text := (strings.Repeat(" ", pad) + x.open + strings.Repeat(x.item, window))[:window]
 			want, at := codeAt(second(c.Unmarshal([]byte(text), new(laze.Arena))))
@@ -102,9 +102,9 @@ func TestWindowEnds(t *testing.T) {
 
 // TestReadFits checks that a value read a byte at a time fits in the arenas that it fits in from memory.
 func TestReadFits(t *testing.T) {
-	m := resolveModel(t, []byte(`{"$schema":"laze:schema","$package":"example:case",
-		"r":{"$type":"record","aLongName":"string","tags":{"$type":"map","key":"string","value":"u8"}}}`), lazetest.NoDocuments)
-	c := newCodec(m, lookup(t, m, "r"))
+	m := lazetest.Model(t, `{"$schema":"laze:schema","$package":"example:case",
+		"r":{"$type":"record","aLongName":"string","tags":{"$type":"map","key":"string","value":"u8"}}}`)
+	c := newCodec(lazetest.Lookup(t, m, "r"))
 	const text = `{"aLongName":"a\u00e9","tags":{"a longer key":1,"b":2}}`
 	fits := 0
 	for size := laze.Reserved; size < 200; size++ {
@@ -128,10 +128,10 @@ func second[T any](_ T, err error) error { return err }
 // TestWritePieces checks that a long string and long bytes are written in pieces, as MarshalAppend
 // gives them.
 func TestWritePieces(t *testing.T) {
-	m := resolveModel(t, []byte(`{"$schema":"laze:schema","$package":"example:case",
+	m := lazetest.Model(t, `{"$schema":"laze:schema","$package":"example:case",
 		"both":{"$type":"record","text":"string","bytes":"blob"},
-		"blob":{"$type":"list","of":"u8","$json":{"base64":"std"}}}`), lazetest.NoDocuments)
-	c := newCodec(m, lookup(t, m, "both"))
+		"blob":{"$type":"list","of":"u8","$json":{"base64":"std"}}}`)
+	c := newCodec(lazetest.Lookup(t, m, "both"))
 	in := []byte(`{"text":"` + strings.Repeat(`\u0001é\"`, 9000) + `","bytes":"` + strings.Repeat("YWJj", 9000) + `YQ=="}`)
 	v, err := c.Unmarshal(in, new(laze.Arena))
 	if err != nil {

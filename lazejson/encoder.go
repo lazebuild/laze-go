@@ -17,14 +17,20 @@ type Encoder struct {
 	buf []byte
 }
 
+// countAt is the output that Len holds before it counts it.
+const countAt = 64
+
 // Len returns the length of the text Append would append for the valid value at v of type t, or
 // the code of why it can't be written, as Error has it, else "". It stores none of the text.
 func (e *Encoder) Len(free []byte, t laze.Type, v laze.View) (uint64, string) {
 	x := &e.e
 	x.html, x.count, x.n = true, true, 0
+	x.W, x.Hold = &x.n, countAt
+	// The caller may recover from the panic that a value that is not valid gives.
+	defer func() { x.count, x.W = false, nil }()
 	out, code := x.encode(t, v, e.buf[:0], free, nil)
-	x.count, e.buf = false, out[:0]
-	return x.n + uint64(len(out)), code.String()
+	e.buf = out[:0]
+	return uint64(x.n) + uint64(len(out)), code.String()
 }
 
 // Append appends the text of the valid value at v of type t to dst, as Len measures it. On

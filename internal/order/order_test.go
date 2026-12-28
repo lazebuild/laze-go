@@ -1,27 +1,32 @@
 package order
 
 import (
+	"cmp"
 	"math/rand/v2"
 	"slices"
 	"testing"
 )
 
-// TestSort checks both of Sort's paths, insertion sort below 16 words and heapsort above,
-// against slices.Sort.
+// TestSort checks Sort below 16 words, in one pass and by heapsort, against slices.SortStableFunc.
 func TestSort(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2))
 	for n := range 64 {
-		want := make([]uint32, n)
-		w := make([]byte, 4*n)
-		for i := range want {
-			want[i] = r.Uint32N(16)
-			SetWord(w, uint32(i), want[i])
-		}
-		slices.Sort(want)
-		Sort(w, func(a, b uint32) bool { return a < b })
-		for i, x := range want {
-			if Word(w, uint32(i)) != x {
-				t.Fatalf("n=%d: word %d is %d, want %d", n, i, Word(w, uint32(i)), x)
+		for name, keyAt := range map[string]func(i int) uint64{
+			"random": func(int) uint64 { return r.Uint64N(16) },
+			"equal":  func(int) uint64 { return 1 },
+			"down":   func(i int) uint64 { return uint64(n - i) },
+		} {
+			keys, want, w := make([]uint64, n), make([]uint32, n), make([]byte, 4*n)
+			for i := range n {
+				keys[i], want[i] = keyAt(i), uint32(i)
+				SetWord(w, uint32(i), uint32(i))
+			}
+			slices.SortStableFunc(want, func(a, b uint32) int { return cmp.Compare(keys[a], keys[b]) })
+			Sort(w, func(i uint32) Key { return Key{Kind: U64, N: keys[i]} })
+			for i, x := range want {
+				if Word(w, uint32(i)) != x {
+					t.Fatalf("%d %s keys: word %d is %d, want %d", n, name, i, Word(w, uint32(i)), x)
+				}
 			}
 		}
 	}

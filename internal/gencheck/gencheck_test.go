@@ -132,7 +132,7 @@ func TestGeneratedViewsBuild(t *testing.T) {
 }
 
 // checkDeps fails if generated packages depend on more of laze-go than its root package and what
-// that uses. Views never need the resolver, programs or JSON.
+// that uses. Views never need the resolver, programs or a codec.
 func checkDeps(t *testing.T, dir string, pkgs ...string) {
 	t.Helper()
 	out, err := goCmd(dir, append([]string{"list", "-deps"}, pkgs...)...)
@@ -140,7 +140,7 @@ func checkDeps(t *testing.T, dir string, pkgs ...string) {
 		t.Fatalf("go list: %v\n%s", err, out)
 	}
 	for _, p := range strings.Fields(out) {
-		for _, bad := range []string{"/lazeprogram", "/lazeschema", "/lazejson", "/wasmlib"} {
+		for _, bad := range []string{"/lazeprogram", "/lazeschema", "/lazejson", "/lazecbor", "/wasmlib"} {
 			if strings.Contains(p, bad) {
 				t.Errorf("%s: generated code depends on %s", dir, p)
 			}

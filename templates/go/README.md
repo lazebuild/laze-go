@@ -97,8 +97,8 @@ read returns, as `b.Featured().Init().SetPrice(5)`. A list's `Set(i, v)` writes 
 scalars or handles, and `At(i)` returns a view of an element that is a struct.
 
 A map's entries are sorted by key, as validation requires. `Get` is a binary search, generated per
-map with the key's compare. A map comes sorted from its builder, from `lazejson` or from
-`laze.Copy` of a valid map. An entry's key has no write, so only a write through `x.VIEW` can
+map with the key's compare. A map comes sorted from its builder, from `lazejson`,
+`lazecbor` or from `laze.Copy` of a valid map. An entry's key has no write, so only a write through `x.VIEW` can
 unsort it.
 
 ## Builders
@@ -153,8 +153,8 @@ defer isbn.Discard()
 ## Values
 
 Every struct, option and fixed list has `VALUE() laze.Value`: its view and the type of its
-structure, which `laze.Validate`, `laze.Copy`, `lazejson` and `lazeprogram` take. `x.VIEW` is the
-view. Map entries have no `VALUE()`. The runtime's names, `VIEW`, `VALUE` and `CASE`, are capitals,
+structure, which `laze.Validate`, `laze.Copy`, `lazejson`, `lazecbor` and `lazeprogram` take. `x.VIEW`
+is the view. Map entries have no `VALUE()`. The runtime's names, `VIEW`, `VALUE` and `CASE`, are capitals,
 which no schema name makes, so they never meet a field's read.
 
 ```go
@@ -192,6 +192,15 @@ v, err := c.Unmarshal(bookstore.TypeBook, in, a) // v.Type is bookstore.TypeBook
 b := bookstore.Book{VIEW: v.View}
 out, err = c.MarshalAppend(out, &work, b.VALUE())
 _, err = laze.Validate(&work, b.VALUE())
+```
+
+A `lazecbor.Codec` reads and writes CBOR in the same way. `MarshalAppend` also takes the form of the
+message, `lazecbor.Map` or `lazecbor.Array`, and `Unmarshal` takes both:
+
+```go
+var c lazecbor.Codec
+msg, err := c.MarshalAppend(nil, &work, b.VALUE(), lazecbor.Array)
+v, err := c.Unmarshal(bookstore.TypeBook, msg, a)
 ```
 
 JSON follows links, so a value of a type that links to another writes as its target does.

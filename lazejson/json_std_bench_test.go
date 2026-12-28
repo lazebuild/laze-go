@@ -6,7 +6,6 @@ import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"os"
-	"path/filepath"
 	"strconv"
 	"testing"
 )
@@ -118,7 +117,7 @@ var stdWorkloads = []stdWorkload{
 // encoding one buffer.
 func BenchmarkJSONStd(b *testing.B) {
 	for _, w := range stdWorkloads {
-		in, err := os.ReadFile(filepath.Join(benchDir, w.file))
+		in, err := os.ReadFile("../.laze/conformance/bench/json/" + w.file)
 		if err != nil {
 			b.Fatal(err)
 		}

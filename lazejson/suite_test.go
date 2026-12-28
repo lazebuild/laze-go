@@ -2,12 +2,8 @@ package lazejson_test
 
 import (
 	"bytes"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,38 +11,9 @@ import (
 	"testing/iotest"
 
 	"laze.build/laze"
-	"laze.build/laze/lazejson"
-
 	"laze.build/laze/internal/lazetest"
+	"laze.build/laze/lazejson"
 )
-
-const suiteDir = "../.laze/conformance/json"
-
-// resolveModel builds the package of schema document data, loading the packages it uses through
-// load, which must succeed. typ and newCodec read it.
-func resolveModel(t testing.TB, data []byte, load func(name string) ([]byte, error)) *laze.Linked {
-	root, err := lazetest.Build(string(data), load)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return root
-}
-
-// fileModel builds the package of the schema document at path, with the packages it uses read
-// from the files of dir that imports names.
-func fileModel(t testing.TB, path, dir string, imports map[string]string) *laze.Linked {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return resolveModel(t, data, func(name string) ([]byte, error) {
-		f, ok := imports[name]
-		if !ok {
-			return nil, os.ErrNotExist
-		}
-		return os.ReadFile(filepath.Join(dir, f))
-	})
-}
 
 type suiteError struct{ Code, Pointer string }
 
@@ -62,7 +29,7 @@ type suiteCase struct {
 	file  string
 	index int
 	in    []byte // nil when the value is given as bytes
-	m     *laze.Linked
+	ty    laze.Type
 }
 
 func (c *suiteCase) String() string { return fmt.Sprintf("%s %d %s", c.file, c.index, c.Type) }
@@ -74,52 +41,15 @@ func (c *suiteCase) want() string {
 	return "ok " + c.Output
 }
 
-func unhex(t testing.TB, s string) []byte {
-	b, err := hex.DecodeString(s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
-}
-
 // loadSuite reads every case file of conformance/json, with their schemas' models.
 func loadSuite(t testing.TB) []*suiteCase {
-	if _, err := os.Stat(suiteDir); err != nil {
-		t.Fatal(err)
-	}
-	paths, err := filepath.Glob(filepath.Join(suiteDir, "*.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	slices.Sort(paths)
-	models := map[string]*laze.Linked{}
 	var cases []*suiteCase
-	for _, p := range paths {
-		if filepath.Base(p) == "schema.json" {
-			continue
-		}
-		data, err := os.ReadFile(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var doc struct {
-			Schema  string
-			Imports map[string]string
-			Cases   []*suiteCase
-		}
-		if err := json.Unmarshal(data, &doc); err != nil {
-			t.Fatalf("%s: %v", p, err)
-		}
-		m, ok := models[doc.Schema]
-		if !ok {
-			m = fileModel(t, filepath.Join(suiteDir, doc.Schema), suiteDir, doc.Imports)
-			models[doc.Schema] = m
-		}
-		for i, c := range doc.Cases {
-			c.file, c.index, c.m = filepath.Base(p), i, m
+	for _, f := range lazetest.ReadCases[*suiteCase](t, "json") {
+		for i, c := range f.Cases {
+			c.file, c.index, c.ty = f.Name, i, lazetest.Lookup(t, f.Model, c.Type)
 			switch {
 			case c.InputHex != "":
-				c.in = unhex(t, c.InputHex)
+				c.in = lazetest.Unhex(t, c.InputHex)
 			case c.Arena == "" || c.Root == nil || c.Input != "":
 				c.in = []byte(c.Input)
 			}
@@ -129,10 +59,7 @@ func loadSuite(t testing.TB) []*suiteCase {
 	return cases
 }
 
-type suiteRun struct {
-	t *testing.T
-	m *laze.Linked
-}
+type suiteRun struct{ t *testing.T }
 
 // failure is e's code and pointer, after checking its offset gives the same pointer in text.
 func failure(e *lazejson.Error, text []byte) string {
@@ -144,8 +71,8 @@ func failure(e *lazejson.Error, text []byte) string {
 
 // decode decodes in as ty into a by Unmarshal, checking that a decoded value is valid, a failed
 // decode leaves the arena as it was, and UnmarshalRead does the same a byte at a time.
-func (r *suiteRun) decode(ty uint32, in []byte, a *laze.Arena) (uint32, string) {
-	c := newCodec(r.m, ty)
+func (r *suiteRun) decode(ty laze.Type, in []byte, a *laze.Arena) (uint32, string) {
+	c := newCodec(ty)
 	before := bytes.Clone(a.Bytes())
 	b := laze.MakeArena(slices.Clone(before), laze.MaxSize)
 	v, err := c.Unmarshal(in, a)
@@ -160,7 +87,7 @@ func (r *suiteRun) decode(ty uint32, in []byte, a *laze.Arena) (uint32, string) 
 		}
 		return 0, failure(err.(*lazejson.Error), in)
 	}
-	if v.Type != typ(r.m, ty) {
+	if v.Type != ty {
 		return 0, "decoded value's type isn't the codec's"
 	}
 	if _, err := laze.Validate(new(laze.Arena), v); err != nil {
@@ -183,10 +110,10 @@ func (w *refusing) Write([]byte) (int, error) {
 // encode encodes by MarshalAppend into an output already holding bytes, checking that a failed
 // encode leaves it as it was, that Marshal and MarshalWrite encode alike, and that a writer's error
 // ends the writes.
-func (r *suiteRun) encode(ty uint32, mem []byte, off uint32) string {
-	c := newCodec(r.m, ty)
+func (r *suiteRun) encode(ty laze.Type, mem []byte, off uint32) string {
+	c := newCodec(ty)
 	a := laze.MakeArena(mem, uint32(len(mem)))
-	v := laze.Value{Type: typ(r.m, ty), View: laze.View{Arena: &a, Offset: off}}
+	v := laze.Value{Type: ty, View: laze.View{Arena: &a, Offset: off}}
 	out, err := c.MarshalAppend([]byte("prefix"), v)
 	m, merr := c.Marshal(v)
 	if fmt.Sprint(merr) != fmt.Sprint(err) {
@@ -215,16 +142,14 @@ func (r *suiteRun) encode(ty uint32, mem []byte, off uint32) string {
 
 // run returns the failure, if any, of one case.
 func (r *suiteRun) run(c *suiteCase) string {
-	r.m = c.m
-	ty := lookup(r.t, c.m, c.Type)
-	to := ty
+	ty, to := c.ty, c.ty
 	if c.EncodeAs != "" {
-		to = lookup(r.t, c.m, c.EncodeAs)
+		to = lazetest.Lookup(r.t, ty.Linked, c.EncodeAs)
 	}
 	if c.in == nil {
-		mem := unhex(r.t, c.Arena)
+		mem := lazetest.Unhex(r.t, c.Arena)
 		a := laze.MakeArena(mem, uint32(len(mem)))
-		_, err := laze.Validate(new(laze.Arena), laze.Value{Type: typ(c.m, ty), View: laze.View{Arena: &a, Offset: *c.Root}})
+		_, err := laze.Validate(new(laze.Arena), laze.Value{Type: ty, View: laze.View{Arena: &a, Offset: *c.Root}})
 		if c.Invalid != nil {
 			if e, ok := err.(*laze.ValidateError); !ok || *e != (laze.ValidateError{Code: c.Invalid.Code, Offset: c.Invalid.Off}) {
 				return fmt.Sprintf("validate: got %v, want %v", err, c.Invalid)
@@ -269,17 +194,17 @@ func (r *suiteRun) run(c *suiteCase) string {
 
 // layout checks that decoding into an arena holding arenaBefore gives exactly arena and root,
 // which encodes as the case wants.
-func (r *suiteRun) layout(c *suiteCase, ty uint32) string {
+func (r *suiteRun) layout(c *suiteCase, ty laze.Type) string {
 	a := new(laze.Arena)
 	if c.ArenaBefore != "" {
-		b := laze.MakeArena(unhex(r.t, c.ArenaBefore), laze.MaxSize)
+		b := laze.MakeArena(lazetest.Unhex(r.t, c.ArenaBefore), laze.MaxSize)
 		a = &b
 	}
 	off, fail := r.decode(ty, c.in, a)
 	switch {
 	case fail != "":
 		return "decode after arenaBefore: " + fail
-	case !bytes.Equal(a.Bytes(), unhex(r.t, c.Arena)) || off != *c.Root:
+	case !bytes.Equal(a.Bytes(), lazetest.Unhex(r.t, c.Arena)) || off != *c.Root:
 		return fmt.Sprintf("arena %x root %d", a.Bytes(), off)
 	}
 	if got := r.encode(ty, a.Bytes(), off); got != c.want() {
@@ -289,7 +214,7 @@ func (r *suiteRun) layout(c *suiteCase, ty uint32) string {
 }
 
 // reencodes checks that an output decodes as ty and encodes to itself.
-func (r *suiteRun) reencodes(ty uint32, got string) string {
+func (r *suiteRun) reencodes(ty laze.Type, got string) string {
 	out, ok := strings.CutPrefix(got, "ok ")
 	if !ok {
 		return ""
@@ -307,7 +232,7 @@ func (r *suiteRun) reencodes(ty uint32, got string) string {
 
 // prefixes checks that every proper prefix of a container or string fails, decoding into the
 // arena that holds the case's value and leaving it as it was.
-func (r *suiteRun) prefixes(ty uint32, in []byte, a *laze.Arena) string {
+func (r *suiteRun) prefixes(ty laze.Type, in []byte, a *laze.Arena) string {
 	trimmed := bytes.TrimRight(in, " \t\r\n")
 	lead := bytes.TrimLeft(trimmed, " \t\r\n")
 	if len(lead) == 0 || (lead[0] != '[' && lead[0] != '{' && lead[0] != '"') {
@@ -353,7 +278,7 @@ func FuzzJSON(f *testing.F) {
 	}
 	codecs := make([]codec, len(cases))
 	for i, c := range cases {
-		codecs[i] = newCodec(c.m, lookup(f, c.m, c.Type))
+		codecs[i] = newCodec(c.ty)
 	}
 	f.Fuzz(func(t *testing.T, i uint16, in []byte) {
 		cc := codecs[int(i)%len(cases)]

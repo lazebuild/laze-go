@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"laze.build/laze"
+	"laze.build/laze/internal/lazetest"
 	"laze.build/laze/lazejson"
 )
 
@@ -45,7 +46,7 @@ func allocExcepted(c *suiteCase) bool {
 // arena and output, allocates only in the first pass. The second pass is one AllocsPerRun over
 // every case, since AllocsPerRun divides by its runs and would hide a fraction.
 func TestJSONAllocs(t *testing.T) {
-	if race {
+	if lazetest.Race {
 		t.Skip("the race detector allocates in some runs")
 	}
 	if testing.Short() {
@@ -67,15 +68,15 @@ func TestJSONAllocs(t *testing.T) {
 	}
 	ins := make([]input, len(cases))
 	for i, c := range cases {
-		ins[i].as = typ(c.m, lookup(t, c.m, c.Type))
-		ins[i].from = newCodec(ins[i].as.Linked, ins[i].as.Index)
+		ins[i].as = c.ty
+		ins[i].from = newCodec(c.ty)
 		ins[i].to = ins[i].from
 		if c.EncodeAs != "" {
-			ins[i].as = typ(c.m, lookup(t, c.m, c.EncodeAs))
-			ins[i].to = newCodec(ins[i].as.Linked, ins[i].as.Index)
+			ins[i].as = lazetest.Lookup(t, c.ty.Linked, c.EncodeAs)
+			ins[i].to = newCodec(ins[i].as)
 		}
 		if c.in == nil {
-			mem := unhex(t, c.Arena)
+			mem := lazetest.Unhex(t, c.Arena)
 			a := laze.MakeArena(mem, uint32(len(mem)))
 			ins[i].given = laze.View{Arena: &a, Offset: *c.Root}
 		}

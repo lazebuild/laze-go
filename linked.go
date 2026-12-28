@@ -13,7 +13,7 @@ const maxModels = 65
 // laze:layout's layout with its JSON names and options; its compiled rules, a value of
 // laze:program's program; its hash; and the Linked of each $use entry, in alias order. The three
 // views are of one arena, the package's .laze file (laze spec/bundle.md). It comes from
-// lazeschema.Build or generated code, and Validate, Copy, lazejson and lazeprogram trust it.
+// lazeschema.Build or generated code, and Validate, Copy, the codecs and lazeprogram trust it.
 type Linked struct {
 	Schema  View
 	Layout  View
@@ -28,8 +28,8 @@ type Type struct {
 	Index  uint32
 }
 
-// Value is a value of a type: its Type and the View of its bytes. Copy, Validate, lazejson and
-// lazeprogram panic on a Value whose Type.Linked or View.Arena is nil, as the zero Value's are.
+// Value is a value of a type: its Type and the View of its bytes. Copy, Validate, the codecs
+// and lazeprogram panic on a Value whose Type.Linked or View.Arena is nil, as the zero Value's are.
 type Value struct {
 	Type Type
 	View View

@@ -67,26 +67,19 @@ func depth(in []byte) int {
 }
 
 type fuzzTarget struct {
-	m   *laze.Linked
-	ty  uint32
 	c   codec
 	any bool
 }
 
-func newFuzzTarget(t testing.TB, m *laze.Linked, name string, any bool) fuzzTarget {
-	ty := lookup(t, m, name)
-	return fuzzTarget{m, ty, newCodec(m, ty), any}
-}
-
 // fuzzTargets returns any and every type the suite decodes.
 func fuzzTargets(t testing.TB) []fuzzTarget {
-	m := resolveModel(t, []byte(anySchema), lazetest.NoDocuments)
-	ts := []fuzzTarget{newFuzzTarget(t, m, "any", true)}
+	m := lazetest.Model(t, anySchema)
+	ts := []fuzzTarget{{newCodec(lazetest.Lookup(t, m, "any")), true}}
 	seen := map[string]bool{}
 	for _, c := range loadSuite(t) {
 		if k := c.file + " " + c.Type; c.in != nil && !seen[k] {
 			seen[k] = true
-			ts = append(ts, newFuzzTarget(t, c.m, c.Type, false))
+			ts = append(ts, fuzzTarget{newCodec(c.ty), false})
 		}
 	}
 	return ts
@@ -164,8 +157,8 @@ func scanLater(in []byte, at int, off uint32) bool {
 // TestScanEdges decodes scanner edge cases as any, and checks the code and offset of each, as the
 // Rust codec gives them.
 func TestScanEdges(t *testing.T) {
-	m := resolveModel(t, []byte(anySchema), lazetest.NoDocuments)
-	ty := lookup(t, m, "any")
+	m := lazetest.Model(t, anySchema)
+	ty := lazetest.Lookup(t, m, "any")
 	deep := func(n int) string { return strings.Repeat("[", n) + strings.Repeat("]", n) }
 	cases := []struct {
 		in   string
@@ -265,7 +258,7 @@ func TestScanEdges(t *testing.T) {
 		{deep(anyDepth + 1), "depth_limit", anyDepth},
 		{"[" + deep(anyDepth) + "x]", "depth_limit", anyDepth},
 	}
-	tc := newCodec(m, ty)
+	tc := newCodec(ty)
 	for _, c := range cases {
 		_, err := tc.Unmarshal([]byte(c.in), new(laze.Arena))
 		if code, at := codeAt(err); code != c.code || at != int64(c.at) {
@@ -282,7 +275,7 @@ func FuzzJSONScanner(f *testing.F) {
 		if c.in != nil {
 			f.Add(uint16(0), c.in)
 			for i, tg := range ts {
-				if tg.m == c.m && tg.ty == lookup(f, c.m, c.Type) {
+				if tg.c.t == c.ty {
 					f.Add(uint16(i), c.in)
 				}
 			}
