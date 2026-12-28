@@ -1,7 +1,6 @@
 package lazejson
 
 import (
-	"io"
 	"math"
 
 	"laze.build/laze"
@@ -25,15 +24,6 @@ func (d *decoder) decode(t laze.Type, in []byte, a *laze.Arena) (uint32, codec.F
 		f = d.run(ty, s)
 	}
 	return s.Off, d.End(f)
-}
-
-// decodeFrom decodes what r reads as decode does it in memory, through a window in work. It returns
-// r's error if that ended it.
-func (d *decoder) decodeFrom(t laze.Type, r io.Reader, work *arena.Arena, a *laze.Arena) (uint32, codec.Fault, error) {
-	in := d.Open(r, work)
-	defer d.Close()
-	off, f := d.decode(t, in, a)
-	return off, f, d.Err()
 }
 
 func (d *decoder) run(ty uint32, s codec.Slot) codec.Fault {
@@ -64,7 +54,7 @@ func (d *decoder) step() codec.Fault {
 		return d.tupleStep()
 	case codec.OpRecord, codec.OpTagged:
 		return d.recordStep()
-	case codec.OpMap, codec.OpEntries:
+	case codec.OpMap:
 		return d.mapStep()
 	case codec.OpCased:
 		return d.casedStep()
@@ -144,12 +134,8 @@ func (d *decoder) value(n codec.Node, s codec.Slot, c byte) codec.Fault {
 	case c == '"' && k == meta.KindList && n.HasBase64():
 		return d.base64(n, s)
 	case c == '{' && k == meta.KindMap, c == '{' && k == meta.KindList && n.Entries():
-		o := codec.OpMap
-		if k == meta.KindList {
-			o = codec.OpEntries
-		}
 		e := d.T.Elem(n)
-		return d.open(o, n, s, e.Ty, e.Size())
+		return d.open(codec.OpMap, n, s, e.Ty, e.Size())
 	case c == '[' && k == meta.KindList && !(n.Entries() || n.HasBase64()):
 		o := codec.OpList
 		if n.Len() != 0 {

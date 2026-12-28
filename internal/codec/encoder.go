@@ -317,7 +317,10 @@ func (e *Encoder) Tagged(n Node, off uint32) (name []byte, f EncFrame, c Code) {
 	if n.Fallback() != i {
 		return n.Names().At(i), f, 0
 	}
-	f.Skip, _ = r.FieldNamed(0, n.Tag())
+	f.Skip = 0
+	if !r.IsField(0, n.Tag()) {
+		f.Skip, _ = r.Find(n.Tag())
+	}
 	floor := e.T.n
 	field := e.T.Field(r, f.Skip)
 	_, at := e.Deref(field.Node, roff+field.Offset)

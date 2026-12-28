@@ -1,7 +1,6 @@
 package lazecbor
 
 import (
-	"io"
 	"math"
 
 	"laze.build/laze"
@@ -24,15 +23,6 @@ func (d *decoder) decode(t laze.Type, in []byte, a *laze.Arena) (uint32, codec.F
 		f = d.run(ty, s)
 	}
 	return s.Off, d.End(f)
-}
-
-// decodeFrom decodes what r reads as decode does it in memory, through a window in work. It returns
-// r's error if that ended it.
-func (d *decoder) decodeFrom(t laze.Type, r io.Reader, work *arena.Arena, a *laze.Arena) (uint32, codec.Fault, error) {
-	in := d.Open(r, work)
-	defer d.Close()
-	off, f := d.decode(t, in, a)
-	return off, f, d.Err()
 }
 
 func (d *decoder) run(ty uint32, s codec.Slot) codec.Fault {
@@ -62,7 +52,7 @@ func (d *decoder) step() codec.Fault {
 		return d.tupleStep()
 	case codec.OpRecord, codec.OpTagged:
 		return d.recordStep()
-	case codec.OpMap, codec.OpEntries:
+	case codec.OpMap:
 		return d.mapStep()
 	case codec.OpCased:
 		return d.casedStep()
@@ -120,7 +110,7 @@ func (d *decoder) leaf(n codec.Node, s codec.Slot, h head) codec.Fault {
 		x = uint64(h.first & 1)
 	case meta.KindEnum:
 		if h.major() != majorUint {
-			t, f := d.name(h)
+			t, f := d.name(h, codec.WrongType)
 			if !f.Ok() {
 				return f
 			}
@@ -130,7 +120,7 @@ func (d *decoder) leaf(n codec.Node, s codec.Slot, h head) codec.Fault {
 			c = codec.UnknownCase
 		}
 	case meta.KindChar:
-		t, f := d.name(h)
+		t, f := d.name(h, codec.WrongType)
 		if !f.Ok() {
 			return f
 		}
@@ -145,10 +135,10 @@ func (d *decoder) leaf(n codec.Node, s codec.Slot, h head) codec.Fault {
 	return codec.Fault{}
 }
 
-// name reads the item h, which a kind takes only as a text string.
-func (d *decoder) name(h head) (codec.Text, codec.Fault) {
+// name reads the text string h, a name. Any other item fails with c.
+func (d *decoder) name(h head, c codec.Code) (codec.Text, codec.Fault) {
 	if h.major() != majorText {
-		return codec.Text{}, codec.WrongType.At(h.at)
+		return codec.Text{}, c.At(h.at)
 	}
 	return d.text(h)
 }
@@ -210,20 +200,15 @@ func floatBits(k meta.Kind, h head) (uint64, codec.Code) {
 		return h.n, 0
 	}
 	x, ok := float(h)
+	y := float32(x)
 	switch {
 	case h.major() == majorUint:
-		if k == meta.KindF32 {
-			return uint64(math.Float32bits(float32(h.n))), 0
-		}
-		return math.Float64bits(float64(h.n)), 0
+		x, y = float64(h.n), float32(h.n)
 	case h.major() == majorNegative && h.n == math.MaxUint64:
 		// The one integer whose magnitude, 2^64, is no uint64.
-		x = -(1 << 64)
+		x, y = -(1 << 64), -(1 << 64)
 	case h.major() == majorNegative:
-		if k == meta.KindF32 {
-			return uint64(math.Float32bits(-float32(h.n + 1))), 0
-		}
-		return math.Float64bits(-float64(h.n + 1)), 0
+		x, y = -float64(h.n+1), -float32(h.n+1)
 	case !ok:
 		return 0, codec.WrongType
 	}
@@ -234,9 +219,7 @@ func floatBits(k meta.Kind, h head) (uint64, codec.Code) {
 		return math.Float64bits(x), 0
 	case math.IsNaN(x):
 		return codec.NaN32, 0
-	}
-	y := float32(x)
-	if math.IsInf(float64(y), 0) && !math.IsInf(x, 0) {
+	case math.IsInf(float64(y), 0) && !math.IsInf(x, 0):
 		return 0, codec.OutOfRange
 	}
 	return uint64(math.Float32bits(y)), 0
@@ -253,16 +236,16 @@ func (d *decoder) container(n codec.Node, s codec.Slot, h head) codec.Fault {
 		d.expect(h)
 		return f
 	case k == meta.KindList && major == majorBytes && d.T.IsBytes(n):
-		return d.bytes(n, s, h)
+		p := d.A.Len()
+		if f := d.gather(h); !f.Ok() {
+			return f
+		}
+		return d.PutBytes(n, s, p, h.at)
 	case k == meta.KindList && major == majorArray:
 		return d.list(n, s, h)
 	case k == meta.KindMap && major == majorMap, k == meta.KindList && major == majorMap && n.Entries():
-		op := codec.OpMap
-		if k == meta.KindList {
-			op = codec.OpEntries
-		}
 		e := d.T.Elem(n)
-		d.open(op, n, s, e.Ty, e.Size(), h)
+		d.open(codec.OpMap, n, s, e.Ty, e.Size(), h)
 		return codec.Fault{}
 	case k == meta.KindFlags:
 		return d.flags(n, s, h)
@@ -430,15 +413,6 @@ func (d *decoder) text(h head) (codec.Text, codec.Fault) {
 	return codec.Text{Top: true, Start: w, N: n, Pop: pop}, codec.Fault{}
 }
 
-// bytes decodes the byte string h as the list n of u8 at s.
-func (d *decoder) bytes(n codec.Node, s codec.Slot, h head) codec.Fault {
-	p := d.A.Len()
-	if f := d.gather(h); !f.Ok() {
-		return f
-	}
-	return d.PutBytes(n, s, p, h.at)
-}
-
 // flags decodes the item h, the bits of the flags n or an array of their names, into s.
 func (d *decoder) flags(n codec.Node, s codec.Slot, h head) codec.Fault {
 	switch h.major() {
@@ -459,7 +433,7 @@ func (d *decoder) flags(n codec.Node, s codec.Slot, h head) codec.Fault {
 			if !f.Ok() {
 				return f
 			}
-			t, f := d.name(x)
+			t, f := d.name(x, codec.WrongType)
 			if !f.Ok() {
 				return f
 			}

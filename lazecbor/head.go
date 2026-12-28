@@ -94,15 +94,8 @@ func parse(b []byte) (n uint64, first byte, size int, ok bool) {
 	if len(b) < size {
 		return 0, first, 0, true
 	}
-	switch size {
-	case 2:
-		n = uint64(b[1])
-	case 3:
-		n = uint64(binary.BigEndian.Uint16(b[1:]))
-	case 5:
-		n = uint64(binary.BigEndian.Uint32(b[1:]))
-	default:
-		n = binary.BigEndian.Uint64(b[1:])
+	for _, c := range b[1:size] {
+		n = n<<8 | uint64(c)
 	}
 	// A simple value under 32 has no second byte.
 	return n, first, size, major != majorSimple || size != 2 || n >= 32

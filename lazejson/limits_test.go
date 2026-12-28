@@ -33,7 +33,7 @@ func minRoom(t *testing.T, ty laze.Type, in string) uint32 {
 // TestEscapedRoom checks that an escaped string needs no more arena than its unescaped text, as a
 // value and as a staged map key.
 func TestEscapedRoom(t *testing.T) {
-	m := lazetest.ReadModel(t, "json/schema.json", nil)
+	m := lazetest.ReadModel(t, "json", "schema.json", nil)
 	for _, c := range []struct{ ty, escaped, plain string }{
 		{"vString", `"\u0041\u0041\u0041"`, `"AAA"`},
 		{"vString", `"\u0061"`, `"a"`},
@@ -52,7 +52,7 @@ func TestLongKey(t *testing.T) {
 	if testing.Short() {
 		t.Skip("decodes a 256 MiB key")
 	}
-	m := lazetest.ReadModel(t, "json/schema.json", nil)
+	m := lazetest.ReadModel(t, "json", "schema.json", nil)
 	ty := lazetest.Lookup(t, m, "mStr")
 	key := strings.Repeat("a", arena.MaxListBytes+1)
 	in := []byte(`{"` + key + `":1}`)

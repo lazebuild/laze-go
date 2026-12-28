@@ -394,15 +394,6 @@ func (n Node) Find(k []byte) (uint32, bool) {
 	panic("laze: a lookup probe without an empty slot")
 }
 
-// FieldNamed returns the record field named k. That is field next, the one after the last match,
-// when its name is k, since encoders write declaration order. Otherwise it is a lookup.
-func (n Node) FieldNamed(next uint32, k []byte) (uint32, bool) {
-	if n.IsField(next, k) {
-		return next, true
-	}
-	return n.Find(k)
-}
-
 // IsField reports whether field i of a record, if it has one, is named k. The rest field has no name.
 func (n Node) IsField(i uint32, k []byte) bool {
 	j := n.json()

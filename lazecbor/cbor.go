@@ -72,8 +72,10 @@ func (c *Codec) Unmarshal(t laze.Type, in []byte, a *laze.Arena) (laze.Value, er
 // the map a tagged variant is in while it looks for the tag. So the maxes of a and work bound the memory
 // of a call, whatever r gives. If work can't hold the window, UnmarshalRead fails with too_large.
 func (c *Codec) UnmarshalRead(t laze.Type, r io.Reader, work, a *laze.Arena) (laze.Value, error) {
-	off, f, err := c.d.decodeFrom(t, r, (*arena.Arena)(work), a)
-	if err != nil {
+	in := c.d.Open(r, (*arena.Arena)(work))
+	defer c.d.Close()
+	off, f := c.d.decode(t, in, a)
+	if err := c.d.Err(); err != nil {
 		return laze.Value{}, err
 	}
 	if !f.Ok() {

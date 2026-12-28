@@ -20,8 +20,7 @@ const (
 	OpTagged     // a tagged variant's payload record, whose tag member is not one of its fields
 	OpCased      // a variant that is an object of its case
 	OpIndexed    // a variant that is an array of its case's index and the payload
-	OpMap
-	OpEntries
+	OpMap        // and entries lists
 	OpFlags
 )
 
@@ -233,9 +232,6 @@ func Pair(p, n, align uint32) uint64 {
 
 // ArenaStr writes t, for the value at at, to the arena, returning a string's inline bits.
 func (d *Decoder) ArenaStr(t Text, at uint32) (uint64, Fault) {
-	if t.N == 0 {
-		return Pair(0, 0, 1), Fault{}
-	}
 	p, ok := d.A.Alloc(t.N, 1)
 	if !ok {
 		return 0, Fault{TooLarge, at}
@@ -350,20 +346,13 @@ func (d *Decoder) CloseFrame(base uint32) {
 	}
 }
 
-// Full reports whether the open list or map would pass the limit of its size with the item that Count
-// has counted last.
-func (d *Decoder) Full() bool { return uint64(d.Fr.Count)*uint64(d.Fr.Next) > arena.MaxListBytes }
-
 // Item stages the next element of the open list, which Count has counted, for the value at pos.
 func (d *Decoder) Item() (Slot, Fault) {
 	fr := &d.Fr
-	if d.Full() {
+	if uint64(fr.Count)*uint64(fr.Next) > arena.MaxListBytes {
 		return Slot{}, Fault{TooLarge, d.Pos}
 	}
 	w, f := d.Push(fr.Next, d.Pos)
-	if f.Ok() && w != fr.Base+fr.Count*fr.Next {
-		panic("laze: list staging out of step")
-	}
 	d.Level = uint32(fr.Level)
 	return Slot{SpaceTop, w}, f
 }
@@ -430,11 +419,6 @@ func (d *Decoder) RestMember(r Node, k Text, at uint32) (Node, Slot, Fault) {
 		return r, Slot{}, f
 	}
 	d.Drop(k)
-	// The record counts all its members, so the entries are counted by what they have staged.
-	size := e.Size()
-	if n := (d.A.TopLen()-d.Fr.Base)/(size+4) + 1; uint64(n)*uint64(size) > arena.MaxListBytes {
-		return r, Slot{}, Fault{TooLarge, d.Pos}
-	}
 	// The rest field, a map or entries list, is a level below the record.
 	d.Level = uint32(d.Fr.Level) + 1
 	return d.entry(e, key)
@@ -453,6 +437,10 @@ func (d *Decoder) Entry(key uint64) (Node, Slot, Fault) {
 // not.
 func (d *Decoder) entry(e Node, key uint64) (Node, Slot, Fault) {
 	size := e.Size()
+	// A record counts all its members, so the entries are counted by what they have staged.
+	if n := (d.A.TopLen()-d.Fr.Base)/(size+4) + 1; uint64(n)*uint64(size) > arena.MaxListBytes {
+		return e, Slot{}, Fault{TooLarge, d.Pos}
+	}
 	w, f := d.Push(size+4, d.Pos)
 	if !f.Ok() {
 		return e, Slot{}, f

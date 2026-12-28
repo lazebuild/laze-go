@@ -20,12 +20,11 @@ func Model(t testing.TB, text string) *laze.Linked {
 	return m
 }
 
-// ReadModel builds the package of the suite file name, a schema document, with the packages it uses
-// from the files that imports has for them, whose paths start at the document's directory.
-func ReadModel(t testing.TB, name string, imports map[string]string) *laze.Linked {
+// ReadModel builds the package of the schema document name in the suite directory dir, with the
+// packages it uses from the files of dir that imports has for them.
+func ReadModel(t testing.TB, dir, name string, imports map[string]string) *laze.Linked {
 	t.Helper()
-	path := filepath.Join(suiteDir, name)
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(filepath.Join(suiteDir, dir, name))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +33,7 @@ func ReadModel(t testing.TB, name string, imports map[string]string) *laze.Linke
 		if !ok {
 			return nil, os.ErrNotExist
 		}
-		return os.ReadFile(filepath.Join(filepath.Dir(path), f))
+		return os.ReadFile(filepath.Join(suiteDir, dir, f))
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -103,16 +102,7 @@ func ReadCases[C any](t testing.TB, suite string) []CaseFile[C] {
 		m, ok := models[doc.Schema]
 		if !ok {
 			// Files that share a schema use the same packages.
-			schema := filepath.Join(suite, doc.Schema)
-			imports := map[string]string{}
-			for k, f := range doc.Imports {
-				rel, err := filepath.Rel(filepath.Dir(schema), filepath.Join(suite, f))
-				if err != nil {
-					t.Fatal(err)
-				}
-				imports[k] = rel
-			}
-			m = ReadModel(t, schema, imports)
+			m = ReadModel(t, suite, doc.Schema, doc.Imports)
 			models[doc.Schema] = m
 		}
 		files = append(files, CaseFile[C]{name, m, doc.Cases})
@@ -156,7 +146,7 @@ func ReadWorkloads(t testing.TB) []Workload {
 		}
 		m, ok := models[x.Schema]
 		if !ok {
-			m = ReadModel(t, dir+"/"+x.Schema, nil)
+			m = ReadModel(t, dir, x.Schema, nil)
 			models[x.Schema] = m
 		}
 		in, err := os.ReadFile(filepath.Join(suiteDir, dir, x.Input))

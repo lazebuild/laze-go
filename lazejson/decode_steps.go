@@ -226,7 +226,11 @@ func (d *decoder) recordStep() codec.Fault {
 		return codec.UnknownKey.At(d.Pos)
 	}
 	r := d.Node(fr.Ty)
-	i, ok := r.FieldNamed(fr.Next, d.Bytes(k))
+	// Encoders write fields in order, so a key is first compared with the name of the next one.
+	i, ok := fr.Next, r.IsField(fr.Next, d.Bytes(k))
+	if !ok {
+		i, ok = r.Find(d.Bytes(k))
+	}
 	if !ok {
 		v, s, f := d.RestMember(r, k, d.Pos)
 		if !f.Ok() {
@@ -247,9 +251,6 @@ func (d *decoder) mapStep() codec.Fault {
 	}
 	if !more {
 		return d.CloseMap()
-	}
-	if d.Full() {
-		return codec.TooLarge.At(d.Pos)
 	}
 	key, f := d.keyValue(k)
 	if !f.Ok() {

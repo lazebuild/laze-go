@@ -141,22 +141,12 @@ func (d *decoder) tupleStep() codec.Fault {
 	return codec.Fault{}
 }
 
-// key reads the key h of a member that has a name.
-func (d *decoder) key(h head) (codec.Text, codec.Fault) {
-	if h.major() != majorText {
-		return codec.Text{}, codec.BadKey.At(h.at)
-	}
-	return d.text(h)
-}
-
 // recordStep decodes the members of a record or tagged payload: the tag, a field, or else a rest entry.
 func (d *decoder) recordStep() codec.Fault {
 	fr := &d.Fr
 	var r codec.Node
-	fields := uint32(0)
 	if fr.Ty != codec.None {
 		r = d.Node(fr.Ty)
-		fields = r.FieldCount()
 	}
 	for depth := d.Depth; d.Depth == depth; {
 		more, f := d.more()
@@ -172,7 +162,7 @@ func (d *decoder) recordStep() codec.Fault {
 		}
 		// Encoders write fields in order, so a key is first compared with the name of the next one, in
 		// the window, where it is then known to be text.
-		if b := d.From(d.Pos); h.major() == majorText && h.n <= uint64(len(b)) && fr.Next < fields && r.IsField(fr.Next, b[:h.n]) {
+		if b := d.From(d.Pos); h.major() == majorText && h.n <= uint64(len(b)) && fr.Ty != codec.None && r.IsField(fr.Next, b[:h.n]) {
 			d.Pos += uint32(h.n)
 			v, s := d.Member(r, fr.Next)
 			if f := d.item(v, s); !f.Ok() {
@@ -180,7 +170,7 @@ func (d *decoder) recordStep() codec.Fault {
 			}
 			continue
 		}
-		k, f := d.key(h)
+		k, f := d.name(h, codec.BadKey)
 		if !f.Ok() {
 			return f
 		}
@@ -224,9 +214,6 @@ func (d *decoder) mapStep() codec.Fault {
 		key, f := d.mapKey(kind)
 		if !f.Ok() {
 			return f
-		}
-		if d.Full() {
-			return codec.TooLarge.At(d.Pos)
 		}
 		v, s, f := d.Entry(key)
 		if !f.Ok() {
@@ -288,7 +275,7 @@ func (d *decoder) casedStep() codec.Fault {
 		if !f.Ok() {
 			return f
 		}
-		k, f := d.key(h)
+		k, f := d.name(h, codec.BadKey)
 		if !f.Ok() {
 			return f
 		}
@@ -298,23 +285,14 @@ func (d *decoder) casedStep() codec.Fault {
 		}
 		if p.Ty != codec.None {
 			f = d.item(p, s)
-		} else {
-			f = d.null()
+		} else if h, f = d.head(); f.Ok() && h.class() != codec.ClassNull {
+			f = codec.WrongType.At(h.at)
 		}
 		if !f.Ok() {
 			return f
 		}
 	}
 	return codec.Fault{}
-}
-
-// null reads the null that a case without a payload has for one.
-func (d *decoder) null() codec.Fault {
-	h, f := d.head()
-	if f.Ok() && h.class() != codec.ClassNull {
-		return codec.WrongType.At(h.at)
-	}
-	return f
 }
 
 // indexedStep ends the array of a case's index and its payload.
@@ -344,10 +322,7 @@ func (d *decoder) tagged(n codec.Node, s codec.Slot, h head) codec.Fault {
 	if !f.Ok() {
 		return f
 	}
-	if v.major() != majorText {
-		return codec.WrongType.At(v.at)
-	}
-	k, f := d.text(v)
+	k, f := d.name(v, codec.WrongType)
 	if !f.Ok() {
 		return f
 	}
@@ -405,7 +380,7 @@ func (d *decoder) findTag(tag []byte, h head) (bool, codec.Fault) {
 }
 
 // past is an array or map that skip reads past: the items that it has left, a member's key and value
-// apart, or that it has had if a break ends it.
+// apart, and whether a break ends it.
 type past struct {
 	items       uint64
 	endless, kv bool
@@ -431,12 +406,9 @@ func (d *decoder) skip(open uint32) codec.Fault {
 			if open+depth >= codec.MaxDepth {
 				return codec.DepthLimit.At(h.at)
 			}
-			p := past{endless: h.endless(), kv: h.major() == majorMap}
-			if !p.endless {
-				p.items = uint64(h.count())
-				if p.kv {
-					p.items *= 2
-				}
+			p := past{uint64(h.count()), h.endless(), h.major() == majorMap}
+			if p.kv {
+				p.items *= 2
 			}
 			d.past[depth] = p
 			depth++
@@ -445,24 +417,16 @@ func (d *decoder) skip(open uint32) codec.Fault {
 		}
 		for depth > 0 {
 			p := &d.past[depth-1]
-			if !p.endless && p.items > 0 {
-				p.items--
-				break
-			}
-			if p.endless {
-				// A break where a member's value is due is no item, which the next head reports.
-				if p.kv && p.items%2 == 1 {
-					p.items++
-					break
-				}
-				end, f := d.ended()
-				if !f.Ok() {
+			end := p.items == 0
+			// A break where a member's value is due is no item, which the next head reports.
+			if p.endless && !(p.kv && p.items%2 == 1) {
+				if end, f = d.ended(); !f.Ok() {
 					return f
 				}
-				if !end {
-					p.items++
-					break
-				}
+			}
+			if !end {
+				p.items--
+				break
 			}
 			depth--
 		}
@@ -555,9 +519,8 @@ func (d *decoder) scalars(n, e codec.Node, s codec.Slot, h head) codec.Fault {
 			if length == 0 {
 				d.A.SetLen(d.A.Len() + k*size)
 			}
-			if !h.endless() {
-				h.n -= uint64(k - 1)
-			}
+			// An endless array has more left than any input holds.
+			h.n -= uint64(k - 1)
 			continue
 		}
 		if length == 0 {
