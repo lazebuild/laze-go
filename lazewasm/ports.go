@@ -32,8 +32,9 @@ type Ports struct {
 	refused *laze.CallError
 	// broken is how the guest broke the ABI, once it did.
 	broken error
-	// work is the work arena that validates the values of sinks.
-	work laze.Arena
+	// work is the work arena that validates the values of sinks, and copied holds the copy of one that an
+	// import puts and that is not contained.
+	work, copied laze.Arena
 }
 
 // port is a sink or a source. arg holds it.
@@ -139,11 +140,20 @@ type (
 	}
 )
 
+// Put gives the caller's sink v as a contained value, as it gets one that the guest writes. Only the guest
+// says that the sink takes values of v's type, so v is first validated as a value of the sink's.
 func (w portValues) Put(v laze.View) error {
-	if w.p.refused != nil {
-		return w.p.refused
+	p, x := w.p, &w.p.open[w.i]
+	if p.refused != nil {
+		return p.refused
 	}
-	return w.p.fail(w.p.open[w.i].arg.Values.Put(v))
+	a, err := valid.Contained(x.of.Linked, x.of.Index, uint8(laze.ArgValue), (*arena.Arena)(v.Arena), v.Offset, 0,
+		(*arena.Arena)(&p.work), (*arena.Arena)(&p.copied))
+	if err != nil {
+		p.broken = err
+		return err
+	}
+	return p.fail(x.arg.Values.Put(laze.View{Arena: (*laze.Arena)(a), Offset: laze.Reserved}))
 }
 
 func (w portWriter) Write(b []byte) (int, error) {
