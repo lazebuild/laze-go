@@ -191,6 +191,10 @@ func (v *validator) validate(t Type, mem []byte, off uint32) {
 // list checks the list or map of type t whose n elements or entries are at ptr of mem. It sets
 // v.err on failure.
 func (v *validator) list(t Type, mem []byte, ptr, n uint32) {
+	// The arena of an empty list may never have held a value.
+	if n == 0 && len(mem) == 0 {
+		return
+	}
 	s, ty, ok := v.start(t, mem)
 	if !ok {
 		return
