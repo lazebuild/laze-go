@@ -442,6 +442,34 @@ func TestArgumentsByHandle(t *testing.T) {
 	}
 }
 
+// An object passes in an option of its type and in a list of its type, which here has no name.
+func TestObjectArguments(t *testing.T) {
+	decls := `"point":{"$type":"record","x":"u8"},"points":{"$type":"list","of":{"$type":"record","x":"u8"}},
+		"h":{"$type":"interface","at":"point","list":"points",
+			"some":{"$type":"func","params":{"p":{"$type":"option","of":"point"}},"result":"u32"},
+			"count":{"$type":"func","params":{"ps":"points"},"result":"u32"}}`
+	var out strings.Builder
+	err := renderMain(t, decls, "{{ h.some(optional.of(h.at)) }} {{ h.count([h.list[0]]) }}", func(member uint32, args []laze.Arg, call *laze.Call) (uint64, error) {
+		switch member {
+		case 0:
+			lazetest.Must(call.Out.New(1, 1)).PutU8(0, 7)
+			return 0, nil
+		case 1:
+			v := lazetest.Must(call.Out.New(8, 4))
+			l := lazetest.Must(call.Out.NewList(1, 1, 1))
+			l.Index(0, 1).PutU8(0, 8)
+			v.PutList(0, l)
+			return 0, nil
+		case 2:
+			return uint64(args[0].Value.U8(0))*10 + uint64(args[0].Value.U8(1)), nil
+		}
+		return uint64(args[0].List.Len())*10 + uint64(args[0].List.Index(0, 1).U8(0)), nil
+	}, new(laze.Arena), &out)
+	if err != nil || out.String() != "17 18" {
+		t.Errorf("%q, %v", &out, err)
+	}
+}
+
 // A list of u8 given to an export has no arena. As a fixed list of a host func it is copied to one, and an
 // empty string in an argument has the pointer 1 (laze spec/layout.md).
 func TestWrittenArguments(t *testing.T) {
