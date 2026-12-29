@@ -200,8 +200,7 @@ var (
 
 // Lower returns the bytes that arg, of type t in memory, passes as: the text, the bytes of a list
 // of u8, or a contained value's arena. It validates a value with work as its work arena, and copies
-// one that is not contained into cp, which it empties first. So is a value that shares memory, whose
-// copy holds a copy of each shared place.
+// one that is not contained into cp, which it empties first.
 //
 // It fails too_large if the bytes are MaxLen or more, or work or cp has no room, and call_failed if
 // arg is not valid. Text must be UTF-8.

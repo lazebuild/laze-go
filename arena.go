@@ -26,8 +26,8 @@ const MaxSize uint32 = 1<<32 - 1
 // or a list or map that a builder finishes. Then the field is set to its handle. Only allocating
 // can fail, with ErrTooLarge when the arena has no room, and a failed allocation takes no bytes.
 // Setting a field can't fail, and panics if the handle is of another arena. Two fields may be set
-// to one handle, and share what it points to. Sharing is for values in memory: Validate fails a
-// value that shares with "overlap", and Copy gives each field bytes of its own.
+// to one handle, and share what it points to. Sharing is for values in memory: Validate and a call
+// fail a value that shares with "overlap", and Copy gives each field bytes of its own.
 //
 // Views hold the Arena's address, so it must not move. Copies of an Arena share its bytes once it
 // has a buffer, after MakeArena with a b of nonzero capacity or after its first value.

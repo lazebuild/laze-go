@@ -2,7 +2,9 @@ package lazewasm_test
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -146,5 +148,24 @@ func TestBadText(t *testing.T) {
 	}
 	if err := call("a"); err != nil || g.calls != 1 {
 		t.Errorf("the next call: %v after %d calls", err, g.calls)
+	}
+}
+
+// TestLowerShared checks that a value whose strings share memory fails, whatever comes after them.
+func TestLowerShared(t *testing.T) {
+	l := link(t, `{"$schema":"laze:schema","$package":"example:case","texts":{"$type":"record","a":"string","b":"string","c":"string"}}`)
+	ty, _ := l.Lookup("texts")
+	for _, c := range []uint32{33, 1 << 31} {
+		b := make([]byte, laze.Reserved, 34)
+		for _, w := range []uint32{32, 1, 32, 1, c, 1} {
+			b = binary.LittleEndian.AppendUint32(b, w)
+		}
+		b = append(b, "ab"...)
+		var work, cp laze.Arena
+		a := laze.MakeArena(b, uint32(len(b)))
+		_, err := lazewasm.Lower(ty, laze.Arg{Kind: laze.ArgValue, Value: laze.View{Arena: &a, Offset: laze.Reserved}}, &work, &cp)
+		if want := "call_failed: an argument is not valid: overlap at offset 32"; fmt.Sprint(err) != want {
+			t.Errorf("c at %d: %v, want %s", c, err, want)
+		}
 	}
 }

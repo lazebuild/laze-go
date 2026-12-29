@@ -182,7 +182,7 @@ func (t Type) contained(a Arg, work, dst *Arena) (*Arena, error) {
 	} else {
 		err = t.validateArg(a, work)
 	}
-	if e, ok := err.(*ValidateError); err != nil && !(ok && e.Code == "overlap") {
+	if err != nil {
 		return nil, argError(err)
 	}
 	dst.Reset()
