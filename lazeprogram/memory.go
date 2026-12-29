@@ -90,7 +90,8 @@ func budgetOf(work *arena.Arena) int {
 	return int(min(uint64(work.Len())+work.FreeMax(), math.MaxInt))
 }
 
-// open makes memory the free space of work, empty, opening the arena if it is not yet.
+// open makes memory the free space of work, empty, opening the arena if it is not yet. That space may end
+// before the first whole cell, until layOut grows it.
 func (m *memory) open(work *arena.Arena) {
 	if work.Len() == 0 {
 		work.GrowFree(0)
@@ -98,7 +99,7 @@ func (m *memory) open(work *arena.Arena) {
 	lo := int(work.Len())
 	m.work, m.buf, m.laid = work, work.Buf(), nil
 	m.base = cells(lo)
-	m.end = max((lo+len(work.Free()))/16, m.base)
+	m.end = (lo + len(work.Free())) / 16
 	m.budget = budgetOf(work)
 	m.most = m.budget / 16
 	m.top = 16 * m.base
