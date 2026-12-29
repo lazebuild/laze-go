@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -202,8 +203,8 @@ func TestInputLocation(t *testing.T) {
 	}
 }
 
-// TestCollisions checks that two schema names that make one Go name are named in a comment of the
-// output, beside the declarations the go command then rejects.
+// TestCollisions checks that two schema names that make one Go name are named in a line of the output
+// that does not compile. The declarations alone may: the second type "stringBox" would read as the first.
 func TestCollisions(t *testing.T) {
 	for _, c := range []struct{ doc, want string }{
 		{`"r": {"$type": "record", "x": {"$type": "list", "of": "string"}}, "stringList": "u8"`,
@@ -216,6 +217,9 @@ func TestCollisions(t *testing.T) {
 			`the constructor of "book" and type "newBook" make the Go name NewBook`},
 		{`"r": {"$type": "record", "x": {"$type": "record", "y": "u8"}}, "rX": "u8"`,
 			`type "rX" and the record at "r.x" make the Go name RX`},
+		{`"stringBox": {"$type": "box", "of": "u32"}, "r": {"$type": "record", "x": {"$type": "box", "of": "string"}}`,
+			`type "stringBox" and the box at "r.x" make the Go name StringBox`},
+		{`"stringBox": {"$type": "box", "of": "string"}, "r": {"$type": "record", "x": {"$type": "box", "of": "string"}}`, ``},
 		{`"compiled": "u8"`, `the compiled package and type "compiled" make the Go name Compiled`},
 		{`"t1": {"$type": "tuple", "items": [{"$type": "record", "a": "u8"}]}, "t10": {"$type": "record", "b": "u8"}`, ``},
 	} {
@@ -231,10 +235,10 @@ func TestCollisions(t *testing.T) {
 			t.Fatal(err)
 		}
 		if c.want == "" {
-			if bytes.Contains(out, []byte("\n// laze gen: ")) {
+			if bytes.Contains(out, []byte("laze gen: ")) {
 				t.Errorf("%s: collision: %s", c.doc, out)
 			}
-		} else if !bytes.Contains(out, []byte("\n// laze gen: "+c.want+"\n")) {
+		} else if !bytes.Contains(out, []byte("\nvar _ int = "+strconv.Quote("laze gen: "+c.want)+"\n")) {
 			t.Errorf("%s: no collision %q", c.doc, c.want)
 		}
 	}
