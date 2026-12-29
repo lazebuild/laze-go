@@ -1,6 +1,7 @@
 package lazejson_test
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -21,7 +22,7 @@ func minRoom(t *testing.T, m *laze.Linked, ty uint32, in string) uint32 {
 		a := laze.MakeArena(make([]byte, laze.Reserved, laze.Reserved+room), laze.Reserved+room)
 		if _, err := c.Unmarshal([]byte(in), &a); err == nil {
 			return room
-		} else if code, _ := codeAt(err); code != "too_large" {
+		} else if code, _ := codeAt(err); code != "too_large" || !errors.Is(err, laze.ErrTooLarge) {
 			t.Fatalf("%s: %v", in, err)
 		}
 	}

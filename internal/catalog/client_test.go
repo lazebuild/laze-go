@@ -107,6 +107,12 @@ func TestClientCallsHostCode(t *testing.T) {
 		t.Errorf("Find of a missing book: %v", err)
 	}
 
+	// A result with no room in the call's Out fails too_large.
+	full := laze.MakeArena(nil, laze.Reserved)
+	if _, err := client.Find(ctx, []byte("Dune"), &laze.Call{Out: &full}); !errors.Is(err, laze.ErrTooLarge) || err.Error() != "too_large" {
+		t.Errorf("Find with no room: %v", err)
+	}
+
 	// A value argument that is not a book fails, as the implementation validates it.
 	bad := laze.MakeArena(bytes.Repeat([]byte{0xff}, 32), 32)
 	var e *laze.CallError
