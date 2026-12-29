@@ -3,9 +3,9 @@
 package jsonnum
 
 import (
-	"bytes"
+	"cmp"
 	"math"
-	"slices"
+	"math/bits"
 	"strconv"
 )
 
@@ -52,42 +52,155 @@ func AppendFloat(dst []byte, x float64, bits int) []byte {
 	return out
 }
 
-// longText is the longest text that strconv reads right. It reads an exponent of 100000 or more as
-// its first 5 digits, 10000 or more, which so few digits can't make up for.
-const longText = 9000
+// maxLead is the most significant digits that ParseFloat gives strconv, which reads so few at once. A
+// uint64 holds them.
+const maxLead = 19
 
 // ParseFloat returns the float of bits 32 or 64 nearest to text, ties to even, or an infinity past
-// the largest. text is digits with an optional point, sign and exponent.
-//
-// strconv.ParseFloat needs a string. Nothing keeps it, so the conversion copies text to the stack
-// when it is short, as numbers are, and allocates only past the compiler's small buffer.
+// the largest. text is digits with an optional point, sign and exponent. It allocates only the error
+// that strconv gives at the largest float and past it, and its time is linear in the length of text.
 func ParseFloat(text []byte, bits int) float64 {
-	if len(text) > longText {
-		text = pointFirst(text)
+	if len(text) <= maxLead {
+		return parse(text, bits)
 	}
+	// The magnitude is lead x 10^exp, or less than one unit of lead more if more is set.
+	var lead uint64
+	exp, n, more, point := int64(0), 0, false, false
+	i := 0
+	for ; i < len(text) && text[i]|0x20 != 'e'; i++ {
+		c := text[i]
+		point = point || c == '.'
+		if c < '0' {
+			continue
+		}
+		if point {
+			exp--
+		}
+		if n < maxLead {
+			if lead = lead*10 + uint64(c-'0'); lead != 0 {
+				n++
+			}
+		} else {
+			exp++
+			more = more || c != '0'
+		}
+	}
+	mantissa := text[:i]
+	if i < len(text) {
+		e := int64(0)
+		for _, c := range text[i+1:] {
+			if c >= '0' {
+				e = min(e*10+int64(c-'0'), 1<<40)
+			}
+		}
+		if text[i+1] == '-' {
+			e = -e
+		}
+		exp += e
+	}
+	x := scaled(lead, exp, bits)
+	if more {
+		// The floats of both ends are the same, or two in a row.
+		if y := scaled(lead+1, exp, bits); x != y && pastHalf(mantissa, exp+maxLead, x, bits) {
+			x = y
+		}
+	}
+	if text[0] == '-' {
+		return -x
+	}
+	return x
+}
+
+// scaled returns the float of bits nearest to m x 10^exp, or an infinity past the largest.
+func scaled(m uint64, exp int64, bits int) float64 {
+	var b [32]byte
+	return parse(strconv.AppendInt(append(strconv.AppendUint(b[:0], m, 10), 'e'), max(-9999, min(exp, 9999)), 10), bits)
+}
+
+// parse is strconv.ParseFloat of at most 32 bytes, which the compiler converts to a string on the stack.
+func parse(text []byte, bits int) float64 {
 	x, _ := strconv.ParseFloat(string(text), bits)
 	return x
 }
 
-// pointFirst returns text with its point before its first digit that is not 0, so an exponent of more
-// than 3 digits is a zero or an infinity.
-func pointFirst(text []byte) []byte {
-	mantissa, power, _ := bytes.Cut(bytes.ToLower(text), []byte{'e'})
-	exp := int64(0)
-	for _, c := range bytes.TrimLeft(power, "+-") {
-		exp = min(exp*10+int64(c-'0'), 1<<40)
+// halfDigits is more than the digits of any number halfway between two floats, which are at most 768.
+const halfDigits = 800
+
+// pastHalf reports whether a number rounds up from the float x of bits to the next: whether it is past
+// halfway, or halfway and x is odd. The number is 0.digits x 10^exp, whose digits are those of mantissa
+// from the first that is not 0.
+func pastHalf(mantissa []byte, exp int64, x float64, bits int) bool {
+	var a, half natural
+	n, more := 0, false
+	for _, c := range mantissa {
+		switch {
+		case c < '0' || n == 0 && c == '0':
+		case n < halfDigits:
+			a.mul(10, uint64(c-'0'))
+			n++
+		default:
+			more = more || c != '0'
+		}
 	}
-	if bytes.HasPrefix(power, []byte{'-'}) {
-		exp = -exp
+	// x is m x 2^e.
+	m, width, e := math.Float64bits(x), 52, -1075
+	if bits == 32 {
+		m, width, e = uint64(math.Float32bits(float32(x))), 23, -150
 	}
-	whole, frac, _ := bytes.Cut(bytes.TrimLeft(mantissa, "+-"), []byte{'.'})
-	all := slices.Concat(whole, frac)
-	digits := bytes.TrimLeft(all, "0")
-	exp += int64(len(whole) - (len(all) - len(digits)))
-	sign := "0."
-	if text[0] == '-' {
-		sign = "-0."
+	if biased := int(m >> width); biased > 0 {
+		m, e = m&(1<<width-1)|1<<width, e+biased
+	} else {
+		e++
 	}
-	out := append([]byte(sign), digits...)
-	return strconv.AppendInt(append(out, 'e'), max(-9999, min(exp, 9999)), 10)
+	half.mul(0, 2*m+1)
+	// Each side is a whole number once the other has its negative powers.
+	a.scale(10, exp-int64(n))
+	half.scale(10, int64(n)-exp)
+	half.scale(2, int64(e-1))
+	a.scale(2, int64(1-e))
+	c := a.compare(&half)
+	return c > 0 || c == 0 && (more || m&1 == 1)
+}
+
+// natural is a natural number of at most 4096 bits, in words from the lowest: more than halfDigits
+// digits and the least power of 2 of a float take.
+type natural struct {
+	words [64]uint64
+	n     int
+}
+
+// mul makes a a x by + add.
+func (a *natural) mul(by, add uint64) {
+	for i := range a.n {
+		high, low := bits.Mul64(a.words[i], by)
+		low, carry := bits.Add64(low, add, 0)
+		a.words[i], add = low, high+carry
+	}
+	if add != 0 {
+		a.words[a.n] = add
+		a.n++
+	}
+}
+
+// scale makes a a x base^n if n is positive.
+func (a *natural) scale(base uint64, n int64) {
+	for n > 0 {
+		by := uint64(1)
+		for ; n > 0 && by <= math.MaxUint64/base; n-- {
+			by *= base
+		}
+		a.mul(by, 0)
+	}
+}
+
+func (a *natural) compare(b *natural) int {
+	if a.n != b.n {
+		return cmp.Compare(a.n, b.n)
+	}
+	for i := a.n - 1; i >= 0; i-- {
+		if a.words[i] != b.words[i] {
+			return cmp.Compare(a.words[i], b.words[i])
+		}
+	}
+	return 0
 }

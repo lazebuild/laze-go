@@ -7,38 +7,7 @@ import (
 	"testing"
 
 	"laze.build/laze"
-	"laze.build/laze/lazejson"
 )
-
-// allocExcepted reports whether a case may allocate after the first pass, as docs/json-codec.md
-// lists for Go: a failure, which returns an *Error, and a number token longer than 32 bytes, which
-// a float decodes from, since string(v) is past the compiler's stack buffer. A number token is
-// taken for a float when it has a fraction or an exponent. An invalid value is excepted too, since
-// MarshalAppend takes a valid one.
-func allocExcepted(c *suiteCase) bool {
-	if c.Error != nil || c.Invalid != nil {
-		return true
-	}
-	in := c.in
-	for i := 0; i < len(in); {
-		switch {
-		case in[i] == '"':
-			i = int(lazejson.CloseQuote(in, uint32(i)+1)) + 1
-		case lazejson.StartsNumber(in[i]):
-			j := i
-			for j < len(in) && strings.IndexByte("0123456789+-.eE", in[j]) >= 0 {
-				j++
-			}
-			if j-i > 32 {
-				return true
-			}
-			i = j
-		default:
-			i++
-		}
-	}
-	return false
-}
 
 // TestJSONAllocs checks that the calls of a Codec allocate nothing once their buffers have
 // grown. Every suite case that succeeds, unmarshalled or given as bytes, and marshalled with one
@@ -51,11 +20,9 @@ func TestJSONAllocs(t *testing.T) {
 	if testing.Short() {
 		t.Skip("big stages 128 MiB items")
 	}
-	var cases, excepted []*suiteCase
+	var cases []*suiteCase
 	for _, c := range loadSuite(t) {
-		if allocExcepted(c) {
-			excepted = append(excepted, c)
-		} else {
+		if c.Error == nil && c.Invalid == nil {
 			cases = append(cases, c)
 		}
 	}
@@ -124,5 +91,4 @@ func TestJSONAllocs(t *testing.T) {
 		}
 		t.Fatalf("warm cases allocate %v times:\n%s", n, strings.Join(allocating, "\n"))
 	}
-	t.Logf("%d cases allocate nothing warm; %d excepted", len(cases), len(excepted))
 }
