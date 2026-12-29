@@ -157,12 +157,12 @@ func (c *{{ n }}Client) {{ gname(m.name) }}({{ (["ctx context.Context"] + m.para
     {% end %}
 {% end %}
 {# A param's Go name: "_" after a Go keyword, and after the names of the code's own params, locals and
-   packages. #}
-{% define pname(s: string) %}{{ iskeyword(s) != ""
+   packages, and then after an import's alias. #}
+{% define pname(s: string) %}{% let p = iskeyword(s) != ""
     || s in ["ctx", "call", "out", "args", "member", "err", "r", "c", "x", "a", "v", "laze", "math",
         "context", "io"]
     ? s + "_"
-    : s }}{% end %}
+    : s %}{{ gen.input.links.exists(l, galias(l.alias) == p) ? p + "_" : p }}{% end %}
 {# The kind of node i's end: its kind after aliases and refinements. #}
 {% define endkind(i: s64) %}{{ string(gen.input.layout.types[int(gen.input.nodes[i].end)].kind) }}{% end %}
 {# Whether member m's result is in memory and inline, which the host writes through its view. #}

@@ -123,6 +123,18 @@ func TestGeneratedViewsBuild(t *testing.T) {
 		"-o", filepath.Join(dir, "linked"), "branch.json")
 	run(t, filepath.Join(gen, "linked"), "-D", "importPath=gencheck/cycle", "-use", "api.json", "-o", filepath.Join(dir, "cycle"), "cycle.json")
 	run(t, filepath.Join(root, ".laze/examples/bookstore"), "-D", "importPath=gencheck", "-o", dir, "schema.json")
+	// Imports, each a name that the code of one uses otherwise, and a param of the name of its type's import.
+	for _, a := range []string{"api", "b", "key", "c", "ctx", "member", "args", "call", "err", "v", "implementI", "codeNames"} {
+		in := filepath.Join(dir, "as-"+strings.ToLower(a)+".json")
+		doc := strings.ReplaceAll(`{"$schema": "laze:schema", "$package": "example:as-`+strings.ToLower(a)+`", "$use": {"ALIAS": "example:api"},
+			"code": {"$type": "enum", "cases": ["a"]}, "books": {"$type": "list", "of": "ALIAS.book"}, "book": {"$type": "option", "of": "ALIAS.book"},
+			"byName": {"$type": "map", "key": "string", "value": "ALIAS.book"},
+			"i": {"$type": "interface", "f": {"$type": "func", "params": {"ALIAS": "ALIAS.book"}, "result": "ALIAS.book"}}}`, "ALIAS", a)
+		if err := os.WriteFile(in, []byte(doc), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run(t, gen, "-D", "importPath=gencheck/"+a, "-use", "linked/api.json", "-o", filepath.Join(dir, a), in)
+	}
 	module(t, dir, "gencheck")
 	if out, err := goCmd(dir, "vet", "./..."); err != nil {
 		t.Fatalf("go vet: %v\n%s", err, out)

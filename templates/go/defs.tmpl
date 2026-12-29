@@ -37,7 +37,8 @@
 {# An import's alias as a Go name: "_" after a keyword, a predeclared name, or a name the file uses otherwise. #}
 {% define galias(a: string) %}{{ iskeyword(a) != ""
     || a in ["laze", "context", "io", "iter", "math", "strconv", "file", "a", "e", "i", "k", "n", "p",
-        "v", "x", "ok", "src", "yield"]
+        "v", "x", "ok", "src", "yield", "b", "key", "c", "ctx", "member", "args", "call", "err"]
+    || a.startsWith("implement") || a.endsWith("Names")
     ? a + "_"
     : a }}{% end %}
 {# An import stub's Go type: its declared name in the import's package. #}
