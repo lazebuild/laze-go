@@ -89,3 +89,40 @@ func TestExport(t *testing.T) {
 	traps(t, "no room", func() { Export(fill{probe, lazewasm.MaxLen}, 0, []uint64{uint64(p), uint64(len(in))}) })
 	Realloc(p, uint32(len(in)), 1, 0)
 }
+
+// rename is host code of a func whose result is a person, which it names twice. After a refusal it
+// writes no person.
+type rename struct {
+	x       laze.Interface
+	refused bool
+}
+
+func (r rename) Interface() laze.Interface { return r.x }
+
+func (r rename) Height() uint32 { return 0 }
+
+func (r rename) Call(_ context.Context, _ uint32, _ []laze.Arg, call *laze.Call) (uint64, error) {
+	if state.refused = r.refused; r.refused {
+		return 0, nil
+	}
+	v := lazetest.Must(call.Out.New(8, 4))
+	for _, name := range []string{"secret", "Ada"} {
+		v.PutStr(0, lazetest.Must(call.Out.NewString(name)))
+	}
+	return 0, nil
+}
+
+// The guest gives a value without what else the implementation left in the arena, and an empty result
+// after a refusal, as the host discards it.
+func TestExportValue(t *testing.T) {
+	doc := `{"$schema":"laze:schema","$package":"example:abi","person":{"$type":"record","name":"string"},"probe":{"$type":"interface","f":{"$type":"func","result":"person"}}}`
+	probe, _ := lazetest.Must(lazetest.Build(doc, lazetest.NoDocuments)).Interface("probe")
+	for refused, want := range map[bool]string{false: "\x00\x00\x00\x00\x00\x00\x00\x00\x10\x00\x00\x00\x03\x00\x00\x00Ada", true: ""} {
+		Export(rename{probe, refused}, 0, nil)
+		r := state.held[0]
+		if got := string(r.b[r.at-addr(r.b):][:r.n]); got != want {
+			t.Errorf("refused %v: a result of the bytes %q, want %q", refused, got, want)
+		}
+		Realloc(r.at, r.n, 1, 0)
+	}
+}
