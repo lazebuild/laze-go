@@ -275,6 +275,7 @@ func (m *machine) callHost(ctx context.Context, st *state, callees []callee, kep
 
 // callError stops the run for err, the error of a host call, and returns false.
 func (m *machine) callError(err error) bool {
+	m.err = err
 	var ce *laze.CallError
 	switch {
 	case errors.Is(err, laze.ErrTooLarge):
