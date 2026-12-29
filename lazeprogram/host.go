@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"slices"
 	"strconv"
 	"unicode/utf8"
 
@@ -364,6 +365,8 @@ func (m *machine) arg(st *state, c *callee, i int, s slot) bool {
 			a.List = a.Value.List(0)
 		}
 	}
+	// Host code that appends to the bytes writes over nothing after them.
+	a.Bytes = slices.Clip(a.Bytes)
 	return true
 }
 

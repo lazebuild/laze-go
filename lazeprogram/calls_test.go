@@ -181,6 +181,28 @@ func TestArgumentWithoutRoomStops(t *testing.T) {
 	}
 }
 
+// Host code that appends to an argument writes over nothing: not the set's constants, which every later
+// render reads, nor the argument beside it.
+func TestHostCodeAppends(t *testing.T) {
+	decls := `"bytes":{"$type":"list","of":"u8"},"h":{"$type":"interface","s":{"$type":"func","params":{"s":"string"},"result":"bool"},"b":{"$type":"func","params":{"b":"bytes","c":"bytes"},"result":"u32"}}`
+	e, err := exportMain(t, decls, "{{ h.s('a constant') ? 1 : 0 }}{{ h.b([1u, 2u], [3u]) }} and text", func(member uint32, args []laze.Arg, _ *laze.Call) (uint64, error) {
+		_ = append(args[0].Bytes, "XXXXXXXXXXXXXXXXXXXXXXXX"...)
+		if member == 1 {
+			return uint64(args[1].Bytes[0]), nil
+		}
+		return 1, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		var out strings.Builder
+		if err := e.Render(context.Background(), new(laze.Arena), 0, []laze.Arg{{Kind: laze.ArgSink, Sink: &out}}); err != nil || out.String() != "13 and text" {
+			t.Errorf("%q, %v", &out, err)
+		}
+	}
+}
+
 // A string builtin on a long string allocates nothing in an arena that has rendered before.
 func TestStringBuiltinAllocs(t *testing.T) {
 	doc := `{"$schema":"laze:schema","$package":"example:set","page":{"$type":"interface","main":{"$type":"func","params":{"x":"string","out":{"$type":"sink","of":"u8"}}}},"web":{"$type":"world","exports":["page"]}}`

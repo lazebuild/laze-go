@@ -71,6 +71,16 @@ func TestContained(t *testing.T) {
 	}
 }
 
+// TestRegionAppend checks that code of an import that appends to a text it is given does not write over the
+// guest's memory.
+func TestRegionAppend(t *testing.T) {
+	mem := []byte("a guest's memory")
+	b, err := lazewasm.Region(mem, 2, 5)
+	if _ = append(b, "XXX"...); err != nil || string(b) != "guest" || string(mem) != "a guest's memory" {
+		t.Errorf("%q, %v, and the memory is %q", b, err, mem)
+	}
+}
+
 // TestSignatures runs laze/conformance/abi/signatures.json.
 func TestSignatures(t *testing.T) {
 	var suite struct {

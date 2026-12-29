@@ -198,7 +198,7 @@ func Export(impl laze.Implementation, member uint32, raw []uint64) uint64 {
 		}
 		h := find(uint32(raw[i]), uint32(raw[i+1]))
 		start := h.at - addr(h.b)
-		a, err := lazewasm.Arg(t, h.b[start:start+h.n], &arenas[k])
+		a, err := lazewasm.Arg(t, h.b[start:][:h.n:h.n], &arenas[k])
 		if err != nil {
 			panic("laze: " + err.Error())
 		}
