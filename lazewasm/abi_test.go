@@ -188,13 +188,16 @@ func (g *guest) Func(_ context.Context, _ laze.Interface, _ uint32, params []uin
 // takes later calls.
 func TestBadArguments(t *testing.T) {
 	x, _ := link(t, `{"$schema":"laze:schema","$package":"example:case","e":{"$type":"enum","cases":["a","b"]},"f":{"$type":"flags","flags":["a","b"]},
-		"i":{"$type":"interface","text":{"$type":"func","params":{"x":"string"}},"enum":{"$type":"func","params":{"x":"e"}},"flags":{"$type":"func","params":{"x":"f"}}}}`).Interface("i")
+		"i":{"$type":"interface","text":{"$type":"func","params":{"x":"string"}},"enum":{"$type":"func","params":{"x":"e"}},"flags":{"$type":"func","params":{"x":"f"}},
+			"bytes":{"$type":"func","params":{"x":{"$type":"list","of":"u8"}}}}}`).Interface("i")
 	g := new(guest)
 	h := lazewasm.NewHost(g)
+	long := laze.OpenArena(make([]byte, 1<<28))
 	for i, c := range []struct{ bad, good laze.Arg }{
 		{laze.String(lazetest.Must(lazetest.Arena().NewBytes([]byte("a\xff")))).Arg(), lazetest.Must(lazetest.Arena().NewString("a")).Arg()},
 		{laze.Arg{Bits: 2}, laze.Arg{Bits: 1}},
 		{laze.Arg{Bits: 4}, laze.Arg{Bits: 3}},
+		{laze.Arg{Arena: long, Bits: 1 << 28 << 32}, laze.Arg{Arena: long, Bits: 1 << 32}},
 	} {
 		call := func(x0 laze.Arg) error {
 			_, err := laze.Call(context.Background(), lazetest.Arena(), h.Export(x), uint32(i), []laze.Arg{x0})

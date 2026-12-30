@@ -159,6 +159,8 @@ func (v *validator) arg(t Type, pass Pass, x Arg) {
 		// One region of bytes shares with none, and may start at 0, as text that passes to wasm does.
 		b, end := p.arena.in().Side(p.ptr), uint64(p.ptr)+uint64(p.n)
 		switch {
+		case p.n > arena.MaxListBytes:
+			v.err = verr("too_large", p.ptr)
 		case end > uint64(len(b)):
 			v.err = verr("out_of_bounds", p.ptr)
 		case isText(k) && !v.measure && !utf8.Valid(b[p.ptr:end]):
