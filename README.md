@@ -332,6 +332,7 @@ go test -count=1 ./...
 (cd examples/bookstore && go test -count=1 ./...)
 go generate ./...
 go test -run '^$' -bench . ./lazeprogram ./lazejson
+(cd examples/bookstore && go test -run '^$' -bench . ./wasmhost)
 ```
 
 `lazeschema` and `cmd/laze` run Laze's own compiler, `liblazec.wasm`, which

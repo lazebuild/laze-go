@@ -281,7 +281,7 @@ func newBooks() books {
 
 // guests returns the Rust guest of laze/examples/bookstore and the Go guest of go-guest, which it
 // builds.
-func guests(t *testing.T) map[string][]byte {
+func guests(t testing.TB) map[string][]byte {
 	rust, err := os.ReadFile("../../../.laze/examples/bookstore/bookstore_rust.wasm")
 	if err != nil {
 		t.Fatal(err)
@@ -365,6 +365,28 @@ func TestGuests(t *testing.T) {
 				t.Errorf("the request after it: %v", err)
 			}
 		}
+	}
+}
+
+// BenchmarkGetBook calls a guest, which calls the host's shelf.
+func BenchmarkGetBook(b *testing.B) {
+	ctx := context.Background()
+	for name, module := range guests(b) {
+		b.Run(name, func(b *testing.B) {
+			in := must(wasmhost.Instantiate(ctx, module, bookstore.ImplementShelf(newBooks())))
+			defer in.Close(ctx)
+			store := must(bookstore.NewBookstore(must(in.Export(bookstore.InterfaceBookstore))))
+			req := must(bookstore.NewGetBookRequest(lazetest.Arena()))
+			req.SetPath(must(req.VIEW.Arena.NewString("publishers/lazebuild/books/good-omens")))
+			a := laze.NewArena(make([]byte, 64<<10), 5<<20)
+			b.ReportAllocs()
+			for b.Loop() {
+				a.Reset()
+				if _, err := store.GetBook(ctx, a, req); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
 
