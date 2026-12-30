@@ -240,6 +240,21 @@ func TestCollisions(t *testing.T) {
 	}
 }
 
+// TestDocBuildLine checks that a line of a $doc is not a build constraint of the generated file, which
+// gofmt would move to its start.
+func TestDocBuildLine(t *testing.T) {
+	dir := t.TempDir()
+	in := filepath.Join(dir, "s.json")
+	if err := os.WriteFile(in, []byte(`{"$schema": "laze:schema", "$package": "example:s", "r": {"$type": "record", "$doc": "Usage:\n+build none", "x": "u8"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(t, dir, "-D", "importPath=doc", "-o", dir, in)
+	module(t, dir, "doc")
+	if out, err := goCmd(dir, "vet", "./s"); err != nil {
+		t.Fatalf("go vet: %v\n%s", err, out)
+	}
+}
+
 // TestGoWasmNames checks that templates/go-wasm names Go packages and names as templates/go does:
 // its names.tmpl is the same file, and its defs of gpkg, ginput and glink are the same text.
 func TestGoWasmNames(t *testing.T) {
