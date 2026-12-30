@@ -115,7 +115,7 @@ func (t Type) Measure(a *Arena, x Arg) (size, span uint64, err error) {
 	t = t.Deref()
 	pass := t.Pass()
 	if pass == PassBits {
-		n := uint64(t.node().size())
+		n := uint64(t.node().Size())
 		return n, n, nil
 	}
 	v := validator{a: a.in(), low: math.MaxUint32, measure: true}
@@ -396,17 +396,17 @@ const (
 func (t Type) Pass() Pass {
 	t = t.Deref()
 	n := t.node()
-	switch k := n.kind(); {
-	case k <= kindChar || k == kindEnum || k == kindFlags:
+	switch k := n.Kind(); {
+	case k <= offsets.KindChar || k == offsets.KindEnum || k == offsets.KindFlags:
 		return PassBits
-	case isText(k), k == kindList && n.length() == 0, k == kindMap:
+	case isText(k), k == offsets.KindList && n.Len() == 0, k == offsets.KindMap:
 		return PassRange
-	case k == kindSink:
-		if e := t.child(n.elem()).node().kind(); e == kindU8 || e == kindTrusted {
+	case k == offsets.KindSink:
+		if e := t.child(n.Elem()).node().Kind(); e == offsets.KindU8 || e == offsets.KindTrusted {
 			return PassSink
 		}
 		return PassValues
-	case k == kindSource:
+	case k == offsets.KindSource:
 		return PassSource
 	}
 	return PassPlace
@@ -478,7 +478,7 @@ func (f ValuesFunc) Put(v View) error { return f(v) }
 func (t Type) Bits(v View) uint64 {
 	n := t.Deref().node()
 	var bits uint64
-	switch n.size() {
+	switch n.Size() {
 	case 1:
 		bits = uint64(v.U8(0))
 	case 2:
@@ -488,8 +488,8 @@ func (t Type) Bits(v View) uint64 {
 	default:
 		bits = v.U64(0)
 	}
-	if isSigned(n.kind()) {
-		shift := 64 - 8*n.size()
+	if n.Kind().Signed() {
+		shift := 64 - 8*n.Size()
 		bits = uint64(int64(bits<<shift) >> shift)
 	}
 	return bits
@@ -500,15 +500,15 @@ func (t Type) Bits(v View) uint64 {
 // past the last flag for flags. An integer takes the low bits, and any bits are a float.
 func (t Type) ValidBits(bits uint64) bool {
 	n := t.Deref().node()
-	switch n.kind() {
-	case kindBool:
+	switch n.Kind() {
+	case offsets.KindBool:
 		return bits <= 1
-	case kindChar:
+	case offsets.KindChar:
 		return bits <= unicode.MaxRune && (bits < 0xd800 || bits > 0xdfff)
-	case kindEnum:
-		return bits < uint64(n.labels())
-	case kindFlags:
-		return bits>>n.labels() == 0
+	case offsets.KindEnum:
+		return bits < uint64(n.Labels())
+	case offsets.KindFlags:
+		return bits>>n.Labels() == 0
 	}
 	return true
 }

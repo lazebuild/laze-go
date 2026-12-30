@@ -12,6 +12,7 @@ import (
 	htmlescape "laze.build/laze/internal/escape"
 	"laze.build/laze/internal/jsonnum"
 	"laze.build/laze/internal/layout"
+	"laze.build/laze/internal/offsets"
 	"laze.build/laze/internal/order"
 	meta "laze.build/laze/internal/schema"
 )
@@ -114,12 +115,12 @@ func (e *encoder) uint(off, size uint32) uint64 {
 }
 
 // disc returns the discriminant of the variant or result of node n at off.
-func (e *encoder) disc(n node, off uint32) uint32 { return uint32(e.uint(off, n.discSize())) }
+func (e *encoder) disc(n node, off uint32) uint32 { return uint32(e.uint(off, n.DiscSize())) }
 
 // deref returns the node and offset that n at off reaches through boxes. A node that is no box is
 // the common case, kept small enough to inline.
 func (e *encoder) deref(n node, off uint32) (node, uint32) {
-	if n.kind() == meta.KindBox {
+	if n.Kind() == offsets.KindBox {
 		n, off = e.unbox(n, off)
 	}
 	return n, off
@@ -128,7 +129,7 @@ func (e *encoder) deref(n node, off uint32) (node, uint32) {
 func (e *encoder) unbox(n node, off uint32) (node, uint32) {
 	for range maxChain {
 		n, off = e.node(e.t.elem(n)), e.u32(off)
-		if n.kind() != meta.KindBox {
+		if n.Kind() != offsets.KindBox {
 			return n, off
 		}
 	}
@@ -141,11 +142,11 @@ func (e *encoder) unbox(n node, off uint32) (node, uint32) {
 func (e *encoder) begin(n node, off uint32) code {
 	some := false
 	for range len(e.mem) + maxChain {
-		switch n.kind() {
-		case meta.KindBox:
+		switch n.Kind() {
+		case offsets.KindBox:
 			off = e.u32(off)
-		case meta.KindOption:
-			p, ok := off+n.payloadOffset(), e.mem[off] != 0
+		case offsets.KindOption:
+			p, ok := off+n.Payload(), e.mem[off] != 0
 			if !ok && some {
 				return codeUnrepresentable
 			}
@@ -154,7 +155,7 @@ func (e *encoder) begin(n node, off uint32) code {
 				return 0
 			}
 			some, off = true, p
-		case meta.KindVariant:
+		case offsets.KindVariant:
 			if some && n.untagged() && e.t.caseTy(n, e.disc(n, off)) == none {
 				return codeUnrepresentable
 			}
@@ -168,38 +169,38 @@ func (e *encoder) begin(n node, off uint32) code {
 }
 
 // isLeaf reports whether k writes one token, a primitive or an enum's name.
-func isLeaf(k meta.Kind) bool { return k <= meta.KindString || k == meta.KindEnum }
+func isLeaf(k offsets.Kind) bool { return k <= offsets.KindString || k == offsets.KindEnum }
 
 // leaf writes the value of the leaf n at off.
 func (e *encoder) leaf(n node, off uint32) {
-	switch n.kind() {
-	case meta.KindBool:
+	switch n.Kind() {
+	case offsets.KindBool:
 		if e.mem[off] != 0 {
 			e.out = append(e.out, "true"...)
 		} else {
 			e.out = append(e.out, "false"...)
 		}
-	case meta.KindS8, meta.KindS16, meta.KindS32, meta.KindS64:
-		shift := 64 - 8*n.size()
-		x := int64(e.uint(off, n.size())<<shift) >> shift
+	case offsets.KindS8, offsets.KindS16, offsets.KindS32, offsets.KindS64:
+		shift := 64 - 8*n.Size()
+		x := int64(e.uint(off, n.Size())<<shift) >> shift
 		if x < 0 {
 			e.int(true, -uint64(x))
 		} else {
 			e.int(false, uint64(x))
 		}
-	case meta.KindU8, meta.KindU16, meta.KindU32, meta.KindU64:
-		e.int(false, e.uint(off, n.size()))
-	case meta.KindF32:
+	case offsets.KindU8, offsets.KindU16, offsets.KindU32, offsets.KindU64:
+		e.int(false, e.uint(off, n.Size()))
+	case offsets.KindF32:
 		e.float(float64(math.Float32frombits(e.u32(off))), 32)
-	case meta.KindF64:
+	case offsets.KindF64:
 		e.float(math.Float64frombits(e.u64(off)), 64)
-	case meta.KindChar:
+	case offsets.KindChar:
 		var buf [utf8.UTFMax]byte
 		e.string(utf8.AppendRune(buf[:0], rune(e.u32(off))))
-	case meta.KindString:
+	case offsets.KindString:
 		e.string(e.str(off))
-	case meta.KindEnum:
-		e.string(n.name(uint32(e.uint(off, n.size()))))
+	case offsets.KindEnum:
+		e.string(n.name(uint32(e.uint(off, n.Size()))))
 	default:
 		panic("laze: not a leaf")
 	}
@@ -207,18 +208,18 @@ func (e *encoder) leaf(n node, off uint32) {
 
 func (e *encoder) value(n node, off uint32) code {
 	t := n.ty
-	if isLeaf(n.kind()) {
+	if isLeaf(n.Kind()) {
 		e.leaf(n, off)
 		return 0
 	}
-	switch k := n.kind(); k {
-	case meta.KindFlags:
+	switch k := n.Kind(); k {
+	case offsets.KindFlags:
 		return e.flags(n, off)
-	case meta.KindList, meta.KindMap:
-		if k == meta.KindMap || n.entries() {
+	case offsets.KindList, offsets.KindMap:
+		if k == offsets.KindMap || n.entries() {
 			return e.openMap(n, t, off)
 		}
-		ptr, length := off, n.len()
+		ptr, length := off, n.Len()
 		if length == 0 {
 			ptr, length = e.u32(off), e.u32(off+4)
 		}
@@ -226,12 +227,12 @@ func (e *encoder) value(n node, off uint32) code {
 			e.base64(alphabet, e.mem[ptr:ptr+length])
 			return 0
 		}
-		e.push('[', encFrame{op: encList, ty: t, off: ptr, n: length, aux: e.t.elem(n), skip: e.node(e.t.elem(n)).size()})
-	case meta.KindRecord:
-		e.push('{', encFrame{op: encRecord, ty: t, off: off, n: n.fieldCount(), aux: none, skip: none, rest: n.rest()})
-	case meta.KindTuple:
-		e.push('[', encFrame{op: encTuple, ty: t, off: off, n: n.fieldCount()})
-	case meta.KindVariant, meta.KindResult:
+		e.push('[', encFrame{op: encList, ty: t, off: ptr, n: length, aux: e.t.elem(n), skip: e.node(e.t.elem(n)).Size()})
+	case offsets.KindRecord:
+		e.push('{', encFrame{op: encRecord, ty: t, off: off, n: n.FieldCount(), aux: none, skip: none, rest: n.rest()})
+	case offsets.KindTuple:
+		e.push('[', encFrame{op: encTuple, ty: t, off: off, n: n.FieldCount()})
+	case offsets.KindVariant, offsets.KindResult:
 		switch {
 		case n.untagged():
 			return e.untagged(n, off)
@@ -240,7 +241,7 @@ func (e *encoder) value(n node, off uint32) code {
 		}
 		e.push('{', encFrame{op: encCased, ty: t, off: off})
 		e.key(n.name(e.disc(n, off)))
-	case meta.Kind(layout.NodeKindTrusted):
+	case offsets.Kind(layout.NodeKindTrusted):
 		return codeUnrepresentable
 	default:
 		panic("laze: option or box not followed")
@@ -314,7 +315,7 @@ func (e *encoder) listStep() code {
 	if fr.i == fr.n {
 		return e.pop(']')
 	}
-	if el := e.node(fr.aux); isLeaf(el.kind()) {
+	if el := e.node(fr.aux); isLeaf(el.Kind()) {
 		for i := range fr.n {
 			if i > 0 {
 				e.out = append(e.out, ',')
@@ -350,7 +351,7 @@ func (e *encoder) casedStep() code {
 	e.fr.i = 1
 	n := e.node(fr.ty)
 	if p := e.t.caseTy(n, e.disc(n, fr.off)); p != none {
-		return e.begin(e.node(p), fr.off+n.payloadOffset())
+		return e.begin(e.node(p), fr.off+n.Payload())
 	}
 	e.out = append(e.out, "null"...)
 	return 0
@@ -358,10 +359,10 @@ func (e *encoder) casedStep() code {
 
 func (e *encoder) openMap(n node, t, off uint32) code {
 	el := e.t.elem(n)
-	size := e.node(el).size()
+	size := e.node(el).Size()
 	ptr, length := e.u32(off), e.u32(off+4)
 	e.push('{', encFrame{op: encMap, ty: t, off: ptr, n: length, aux: el, skip: size})
-	if n.kind() == meta.KindList {
+	if n.Kind() == offsets.KindList {
 		return e.entriesUnique(el, ptr, length, size)
 	}
 	return 0
@@ -456,11 +457,11 @@ func (e *encoder) recordStep() code {
 		field := e.t.field(r, i)
 		u, at := e.deref(e.node(field.ty), fr.off+field.offset)
 		if i != rest {
-			if u.kind() == meta.KindOption && e.mem[at] == 0 {
+			if u.Kind() == offsets.KindOption && e.mem[at] == 0 {
 				continue
 			}
 			e.key(str(mem, names[i*8:]))
-			if !isLeaf(u.kind()) {
+			if !isLeaf(u.Kind()) {
 				e.fr.i = i + 1
 				return e.begin(u, at)
 			}
@@ -471,9 +472,9 @@ func (e *encoder) recordStep() code {
 			continue
 		}
 		el := e.t.elem(u)
-		ptr, length, size := e.u32(at), e.u32(at+4), e.node(el).size()
+		ptr, length, size := e.u32(at), e.u32(at+4), e.node(el).Size()
 		if j < length {
-			if j == 0 && u.kind() == meta.KindList {
+			if j == 0 && u.Kind() == offsets.KindList {
 				if err := e.entriesUnique(el, ptr, length, size); err != 0 {
 					return err
 				}
@@ -496,7 +497,7 @@ func (e *encoder) tagged(n node, t, off uint32) code {
 	var roff uint32
 	floor := e.t.n
 	if hasPayload {
-		r, roff = e.deref(e.node(p), off+n.payloadOffset())
+		r, roff = e.deref(e.node(p), off+n.Payload())
 		floor = e.t.n
 		if n.fallback() == i {
 			fi, _ := r.find(tag)
@@ -516,7 +517,7 @@ func (e *encoder) tagged(n node, t, off uint32) code {
 	e.t.truncate(floor)
 	fr := encFrame{op: encRecord, ty: none, aux: t, skip: skip, rest: none}
 	if hasPayload {
-		fr.ty, fr.off, fr.n, fr.rest = r.ty, roff, r.fieldCount(), r.rest()
+		fr.ty, fr.off, fr.n, fr.rest = r.ty, roff, r.FieldCount(), r.rest()
 	}
 	e.push('{', fr)
 	e.key(tag)
@@ -527,7 +528,7 @@ func (e *encoder) tagged(n node, t, off uint32) code {
 // bare reports whether the record n at off writes no member, leaving out field skip.
 func (e *encoder) bare(n node, off, skip uint32) bool {
 	floor, rest := e.t.n, n.rest()
-	for i := range n.fieldCount() {
+	for i := range n.FieldCount() {
 		if i == skip {
 			continue
 		}
@@ -540,7 +541,7 @@ func (e *encoder) bare(n node, off, skip uint32) bool {
 			}
 			continue
 		}
-		if ft.kind() != meta.KindOption || e.mem[at] != 0 {
+		if ft.Kind() != offsets.KindOption || e.mem[at] != 0 {
 			return false
 		}
 	}
@@ -556,21 +557,21 @@ func (e *encoder) untagged(n node, off uint32) code {
 		e.out = append(e.out, "null"...)
 		return 0
 	}
-	po := off + n.payloadOffset()
+	po := off + n.Payload()
 	u, uo := e.deref(e.node(p), po)
 	c := n.class(3)
 	other := c != none && c != i
 	var quoted bool
-	switch u.kind() {
-	case meta.KindS64:
+	switch u.Kind() {
+	case offsets.KindS64:
 		x := int64(e.u64(uo))
 		quoted = other && (x > jsonnum.SafeMax || x < -jsonnum.SafeMax)
-	case meta.KindU64:
+	case offsets.KindU64:
 		quoted = other && e.u64(uo) > jsonnum.SafeMax
-	case meta.KindF32:
+	case offsets.KindF32:
 		x := float64(math.Float32frombits(e.u32(uo)))
 		quoted = math.IsNaN(x) || math.IsInf(x, 0)
-	case meta.KindF64:
+	case offsets.KindF64:
 		x := math.Float64frombits(e.u64(uo))
 		quoted = math.IsNaN(x) || math.IsInf(x, 0)
 	}
@@ -581,7 +582,7 @@ func (e *encoder) untagged(n node, off uint32) code {
 }
 
 func (e *encoder) flags(n node, off uint32) code {
-	bits := e.uint(off, n.size())
+	bits := e.uint(off, n.Size())
 	e.out = append(e.out, '[')
 	for i := range n.nameCount() {
 		if bits>>i&1 == 1 {

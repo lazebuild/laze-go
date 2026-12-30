@@ -90,3 +90,11 @@ func TestOffsets(t *testing.T) {
 		t.Errorf("rule case %d, want %d", offsets.TypeCaseRule, got)
 	}
 }
+
+func TestKinds(t *testing.T) {
+	for k := range offsets.KindWorld + 1 {
+		if got, want := k.String(), layout.NodeKind(k).String(); got != want {
+			t.Errorf("kind %d is %s, want %s", k, got, want)
+		}
+	}
+}

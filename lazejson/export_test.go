@@ -3,7 +3,6 @@ package lazejson
 import (
 	"laze.build/laze"
 	"laze.build/laze/internal/offsets"
-	meta "laze.build/laze/internal/schema"
 )
 
 var (
@@ -33,18 +32,18 @@ func ReadNode(l *laze.Linked, i uint32) Node {
 	t.reset(laze.Type{Linked: l})
 	n := t.at(i)
 	x := Node{
-		Kind: uint8(n.kind()), Height: n.height(), Size: n.size(), Align: n.align(),
+		Kind: uint8(n.Kind()), Height: n.Height(), Size: n.Size(), Align: n.Align(),
 		Rest: n.rest(), Fallback: n.fallback(), Tag: string(n.tag()),
 		Shorthand: n.shorthand(), Untagged: n.untagged(), Entries: n.entries(),
 	}
-	if n.l[offsets.NodeShape] != offsets.ShapeBase {
-		switch n.kind() {
-		case meta.KindList:
-			x.Len = n.len()
-		case meta.KindVariant, meta.KindResult:
-			x.DiscSize = n.discSize()
-		case meta.KindRecord, meta.KindTuple:
-			x.Fields = n.fieldCount()
+	if !n.IsRef() {
+		switch n.Kind() {
+		case offsets.KindList:
+			x.Len = n.Len()
+		case offsets.KindVariant, offsets.KindResult:
+			x.DiscSize = n.DiscSize()
+		case offsets.KindRecord, offsets.KindTuple:
+			x.Fields = n.FieldCount()
 		}
 	}
 	for j := range n.nameCount() {

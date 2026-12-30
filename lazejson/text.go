@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"unicode/utf8"
 
+	"laze.build/laze/internal/offsets"
 	"laze.build/laze/internal/order"
-	meta "laze.build/laze/internal/schema"
 )
 
 // plainRun returns the length of the run at the start of s of bytes a string holds as they are,
@@ -185,19 +185,19 @@ func magnitude(d []byte) (mag uint64, c code) {
 }
 
 // intBits returns the little-endian bits of an integer of kind k, if it's in range.
-func intBits(k meta.Kind, neg bool, mag uint64) (uint64, bool) {
+func intBits(k offsets.Kind, neg bool, mag uint64) (uint64, bool) {
 	var width uint
 	switch k {
-	case meta.KindS8, meta.KindU8:
+	case offsets.KindS8, offsets.KindU8:
 		width = 8
-	case meta.KindS16, meta.KindU16:
+	case offsets.KindS16, offsets.KindU16:
 		width = 16
-	case meta.KindS32, meta.KindU32:
+	case offsets.KindS32, offsets.KindU32:
 		width = 32
 	default:
 		width = 64
 	}
-	if isSigned(k) {
+	if k.Signed() {
 		lim := uint64(1) << (width - 1)
 		if neg {
 			return -mag, mag <= lim
@@ -207,36 +207,21 @@ func intBits(k meta.Kind, neg bool, mag uint64) (uint64, bool) {
 	return mag, (mag == 0 || !neg) && (width == 64 || mag>>width == 0)
 }
 
-func isInt(k meta.Kind) bool { return k >= meta.KindS8 && k <= meta.KindU64 }
+func isInt(k offsets.Kind) bool { return k >= offsets.KindS8 && k <= offsets.KindU64 }
 
 // key is a map key, ordered as spec/schema.md orders a map's entries.
 type key = order.Key
 
-func isSigned(k meta.Kind) bool {
-	return k == meta.KindS8 || k == meta.KindS16 || k == meta.KindS32 || k == meta.KindS64
-}
-
-// This compiles only if order gives each key kind the schema's number.
-var _ = map[bool]int{false: 0, order.Bool == order.Kind(meta.KindBool) &&
-	order.S8 == order.Kind(meta.KindS8) && order.U8 == order.Kind(meta.KindU8) &&
-	order.S16 == order.Kind(meta.KindS16) && order.U16 == order.Kind(meta.KindU16) &&
-	order.S32 == order.Kind(meta.KindS32) && order.U32 == order.Kind(meta.KindU32) &&
-	order.S64 == order.Kind(meta.KindS64) && order.U64 == order.Kind(meta.KindU64) &&
-	order.Char == order.Kind(meta.KindChar) && order.String == order.Kind(meta.KindString): 1}
-
-// scalarKey returns the key of kind k whose bytes start b, a string's into mem.
-func scalarKey(k meta.Kind, mem, b []byte) key { return order.Read(order.Kind(k), mem, b) }
-
 // keyText returns k's JSON member text, unescaped, using buf for any but a string.
 func keyText(k key, buf *[21]byte) []byte {
 	switch {
-	case k.Kind == order.String:
+	case k.Kind == offsets.KindString:
 		return k.S
-	case k.Kind == order.Bool && k.N != 0:
+	case k.Kind == offsets.KindBool && k.N != 0:
 		return append(buf[:0], "true"...)
-	case k.Kind == order.Bool:
+	case k.Kind == offsets.KindBool:
 		return append(buf[:0], "false"...)
-	case k.Kind == order.Char:
+	case k.Kind == offsets.KindChar:
 		return utf8.AppendRune(buf[:0], rune(k.N))
 	case k.Kind.Signed():
 		return strconv.AppendInt(buf[:0], int64(k.N), 10)

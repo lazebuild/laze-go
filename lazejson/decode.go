@@ -7,7 +7,7 @@ import (
 
 	"laze.build/laze"
 	"laze.build/laze/internal/jsonnum"
-	meta "laze.build/laze/internal/schema"
+	"laze.build/laze/internal/offsets"
 )
 
 // op is what an open frame decodes.
@@ -91,7 +91,7 @@ type decoder struct {
 func (d *decoder) decode(t laze.Type) (uint32, fault) {
 	ty := d.t.reset(t)
 	n := d.node(ty)
-	off, ok := d.a.Alloc(n.size(), n.align())
+	off, ok := d.a.Alloc(n.Size(), n.Align())
 	if !ok {
 		return 0, fault{codeTooLarge, 0}
 	}
@@ -180,12 +180,12 @@ func (d *decoder) at(at uint32) uint32 {
 func (d *decoder) unbox(t, s, at uint32) (uint32, uint32, fault) {
 	for range maxChain {
 		n := d.node(t)
-		if n.kind() != meta.KindBox {
+		if n.Kind() != offsets.KindBox {
 			return t, s, fault{}
 		}
 		t = d.t.elem(n)
 		e := d.node(t)
-		cell, ok := d.a.Alloc(e.size(), e.align())
+		cell, ok := d.a.Alloc(e.Size(), e.Align())
 		if !ok {
 			return 0, s, fault{codeTooLarge, d.at(at)}
 		}
@@ -227,20 +227,20 @@ func (d *decoder) begin(t uint32, s uint32) fault {
 		}
 		left--
 		n := d.node(t)
-		if d.level+n.height() > maxDepth {
+		if d.level+n.Height() > maxDepth {
 			return fault{codeDepthLimit, d.here()}
 		}
 		var e fault
-		switch n.kind() {
-		case meta.KindBox:
+		switch n.Kind() {
+		case offsets.KindBox:
 			t, s, e = d.unbox(t, s, none)
-		case meta.KindOption:
+		case offsets.KindOption:
 			if c == 'n' {
 				return d.lit("null")
 			}
 			d.put(s, 1, 1)
-			s, t = s+n.payloadOffset(), d.t.elem(n)
-		case meta.KindVariant:
+			s, t = s+n.Payload(), d.t.elem(n)
+		case offsets.KindVariant:
 			if !n.untagged() {
 				return d.value(t, s, c)
 			}
@@ -251,13 +251,13 @@ func (d *decoder) begin(t uint32, s uint32) fault {
 			if i == none {
 				return d.mismatch(d.level)
 			}
-			d.put(s, uint64(i), n.discSize())
+			d.put(s, uint64(i), n.DiscSize())
 			d.level++
 			p := d.t.caseTy(n, i)
 			if p == none {
 				return d.lit("null")
 			}
-			t, s = p, s+n.payloadOffset()
+			t, s = p, s+n.Payload()
 		default:
 			return d.value(t, s, c)
 		}
@@ -288,50 +288,50 @@ func untaggedCase(n node, c byte) (uint32, bool) {
 
 func (d *decoder) value(t uint32, s uint32, c byte) fault {
 	n := d.node(t)
-	switch k := n.kind(); {
-	case k == meta.KindBool && c == 't':
+	switch k := n.Kind(); {
+	case k == offsets.KindBool && c == 't':
 		e := d.lit("true")
 		if e.Ok() {
 			d.put(s, 1, 1)
 		}
 		return e
-	case k == meta.KindBool && c == 'f':
+	case k == offsets.KindBool && c == 'f':
 		return d.lit("false")
-	case k == meta.KindF32 || k == meta.KindF64:
+	case k == offsets.KindF32 || k == offsets.KindF64:
 		return d.float(n, s, c)
 	case isInt(k):
 		return d.int(n, s, c)
-	case c == '"' && k == meta.KindChar:
+	case c == '"' && k == offsets.KindChar:
 		return d.char(s)
-	case c == '"' && k == meta.KindString:
+	case c == '"' && k == offsets.KindString:
 		return d.string(s)
-	case c == '"' && k == meta.KindEnum:
+	case c == '"' && k == offsets.KindEnum:
 		return d.enum(n, s)
-	case c == '"' && k == meta.KindVariant && n.shorthand():
+	case c == '"' && k == offsets.KindVariant && n.shorthand():
 		return d.shorthand(n, s)
-	case c == '{' && k == meta.KindVariant && n.tag() != nil:
+	case c == '{' && k == offsets.KindVariant && n.tag() != nil:
 		return d.tagged(t, s)
-	case c == '{' && (k == meta.KindVariant || k == meta.KindResult):
+	case c == '{' && (k == offsets.KindVariant || k == offsets.KindResult):
 		return d.open(opCased, t, s, 0, 0)
-	case c == '{' && k == meta.KindRecord:
+	case c == '{' && k == offsets.KindRecord:
 		return d.openRecord(n, t, s)
-	case c == '"' && k == meta.KindList && n.hasBase64():
+	case c == '"' && k == offsets.KindList && n.hasBase64():
 		return d.base64(n, s)
-	case c == '{' && k == meta.KindMap, c == '{' && k == meta.KindList && n.entries():
+	case c == '{' && k == offsets.KindMap, c == '{' && k == offsets.KindList && n.entries():
 		o := opMap
-		if k == meta.KindList {
+		if k == offsets.KindList {
 			o = opEntries
 		}
-		return d.open(o, t, s, d.t.elem(n), d.node(d.t.elem(n)).size())
-	case c == '[' && k == meta.KindList && !(n.entries() || n.hasBase64()):
+		return d.open(o, t, s, d.t.elem(n), d.node(d.t.elem(n)).Size())
+	case c == '[' && k == offsets.KindList && !(n.entries() || n.hasBase64()):
 		o := opList
-		if n.len() != 0 {
+		if n.Len() != 0 {
 			o = opTuple
 		}
-		return d.open(o, t, s, d.t.elem(n), d.node(d.t.elem(n)).size())
-	case c == '[' && k == meta.KindTuple:
+		return d.open(o, t, s, d.t.elem(n), d.node(d.t.elem(n)).Size())
+	case c == '[' && k == offsets.KindTuple:
 		return d.open(opTuple, t, s, 0, 0)
-	case c == '[' && k == meta.KindFlags:
+	case c == '[' && k == offsets.KindFlags:
 		return d.open(opFlags, t, s, 0, 0)
 	}
 	return d.mismatch(d.level)
@@ -341,7 +341,7 @@ func (d *decoder) openRecord(n node, t uint32, s uint32) fault {
 	if e := d.open(opRecord, t, s, 0, 0); !e.Ok() {
 		return e
 	}
-	w, e := d.push((n.fieldCount()+7)/8, d.fr.at)
+	w, e := d.push((n.FieldCount()+7)/8, d.fr.at)
 	d.fr.base = w
 	return e
 }
@@ -373,13 +373,13 @@ func (d *decoder) close(base uint32) {
 }
 
 func (d *decoder) int(n node, s uint32, c byte) fault {
-	k := n.kind()
+	k := n.Kind()
 	at := d.here()
 	var neg bool
 	var mag uint64
 	var code code
 	switch {
-	case c == '"' && (k == meta.KindS64 || k == meta.KindU64):
+	case c == '"' && (k == offsets.KindS64 || k == offsets.KindU64):
 		t, e := d.text()
 		if !e.Ok() {
 			return e
@@ -411,7 +411,7 @@ func (d *decoder) int(n node, s uint32, c byte) fault {
 	if !ok {
 		return fault{codeOutOfRange, at}
 	}
-	d.put(s, x, n.size())
+	d.put(s, x, n.Size())
 	return fault{}
 }
 
@@ -424,7 +424,7 @@ const (
 
 func (d *decoder) float(n node, s uint32, c byte) fault {
 	bits := 64
-	if n.kind() == meta.KindF32 {
+	if n.Kind() == offsets.KindF32 {
 		bits = 32
 	}
 	var x float64
@@ -506,7 +506,7 @@ func (d *decoder) base64(n node, s uint32) fault {
 	if !ok {
 		return fault{codeBadBase64, at}
 	}
-	if n.len() == 0 {
+	if n.Len() == 0 {
 		d.a.SetLen(p + m)
 		if m == 0 {
 			p = 1
@@ -514,7 +514,7 @@ func (d *decoder) base64(n node, s uint32) fault {
 		d.put(s, uint64(p)|uint64(m)<<32, 8)
 		return fault{}
 	}
-	if m != n.len() {
+	if m != n.Len() {
 		return fault{codeWrongLength, at}
 	}
 	copy(d.buf[s:s+m], d.buf[p:p+m])
@@ -533,6 +533,6 @@ func (d *decoder) enum(n node, s uint32) fault {
 		return fault{codeUnknownCase, at}
 	}
 	d.drop(t)
-	d.put(s, uint64(i), n.size())
+	d.put(s, uint64(i), n.Size())
 	return fault{}
 }

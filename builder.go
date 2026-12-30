@@ -2,6 +2,7 @@ package laze
 
 import (
 	"laze.build/laze/internal/arena"
+	"laze.build/laze/internal/offsets"
 	"laze.build/laze/internal/order"
 )
 
@@ -9,15 +10,15 @@ import (
 type Key uint8
 
 const (
-	KeyString = Key(order.String)
-	KeyU8     = Key(order.U8)
-	KeyU16    = Key(order.U16)
-	KeyU32    = Key(order.U32)
-	KeyU64    = Key(order.U64)
-	KeyS8     = Key(order.S8)
-	KeyS16    = Key(order.S16)
-	KeyS32    = Key(order.S32)
-	KeyS64    = Key(order.S64)
+	KeyString = Key(offsets.KindString)
+	KeyU8     = Key(offsets.KindU8)
+	KeyU16    = Key(offsets.KindU16)
+	KeyU32    = Key(offsets.KindU32)
+	KeyU64    = Key(offsets.KindU64)
+	KeyS8     = Key(offsets.KindS8)
+	KeyS16    = Key(offsets.KindS16)
+	KeyS32    = Key(offsets.KindS32)
+	KeyS64    = Key(offsets.KindS64)
 )
 
 // Builder builds a list or map of a length not known yet. It stages elements at the working end of its
@@ -89,7 +90,7 @@ func (b *Builder) FinishMap(k Key) (List, error) {
 		panic("laze: map key kind")
 	}
 	a := b.check()
-	keyOf := func(at uint32) order.Key { return order.Read(order.Kind(k), a.Bytes(), a.Mem(at)) }
+	keyOf := func(at uint32) order.Key { return order.Read(offsets.Kind(k), a.Bytes(), a.Mem(at)) }
 	ascending := true
 	for i := uint32(1); i < b.n && ascending; i++ {
 		ascending = order.Compare(keyOf(b.base-i*b.size), keyOf(b.base-(i+1)*b.size)) < 0

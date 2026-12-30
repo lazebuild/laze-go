@@ -5,8 +5,7 @@ import (
 	"unicode/utf8"
 
 	"laze.build/laze/internal/arena"
-
-	meta "laze.build/laze/internal/schema"
+	"laze.build/laze/internal/offsets"
 )
 
 // more reads `,` or the closing byte. It reports whether an item follows, with pos at it.
@@ -74,7 +73,7 @@ func (d *decoder) listStep() fault {
 // down, so they are staged last first.
 func (d *decoder) closeList() fault {
 	fr := d.fr
-	n, size, align := fr.count, fr.next, d.node(fr.aux).align()
+	n, size, align := fr.count, fr.next, d.node(fr.aux).Align()
 	if d.a.End() != fr.base-n*size {
 		panic("laze: list staging out of step")
 	}
@@ -90,12 +89,12 @@ func (d *decoder) closeList() fault {
 func (d *decoder) tupleStep() fault {
 	fr := d.fr
 	n := d.node(fr.ty)
-	fixed := n.kind() == meta.KindList
+	fixed := n.Kind() == offsets.KindList
 	var length uint32
 	if fixed {
-		length = n.len()
+		length = n.Len()
 	} else {
-		length = n.fieldCount()
+		length = n.FieldCount()
 	}
 	more, e := d.more(']')
 	if !e.Ok() {
@@ -175,10 +174,10 @@ func (d *decoder) casedStep() fault {
 	}
 	d.drop(k)
 	d.fr.next, d.fr.aux = 1, i
-	d.put(fr.off, uint64(i), n.discSize())
+	d.put(fr.off, uint64(i), n.DiscSize())
 	d.level = uint32(fr.level)
 	if p := d.t.caseTy(n, i); p != none {
-		return d.begin(p, fr.off+n.payloadOffset())
+		return d.begin(p, fr.off+n.Payload())
 	}
 	if d.peek() == 'n' {
 		return d.lit("null")
@@ -220,7 +219,7 @@ func (d *decoder) tagged(t uint32, s uint32) fault {
 	} else {
 		d.drop(k)
 	}
-	d.put(s, uint64(i), n.discSize())
+	d.put(s, uint64(i), n.DiscSize())
 	var kept, ok bool
 	if !first {
 		if kept, ok = d.goBack(); !ok {
@@ -242,10 +241,10 @@ func (d *decoder) openTagged(n node, t uint32, s uint32, i uint32, fallback bool
 	rt, rs := none, s
 	if p := d.t.caseTy(n, i); p != none {
 		var e fault
-		if rt, rs, e = d.unbox(p, s+n.payloadOffset(), at); !e.Ok() {
+		if rt, rs, e = d.unbox(p, s+n.Payload(), at); !e.Ok() {
 			return e
 		}
-		if d.level+1+d.node(rt).height() > maxDepth {
+		if d.level+1+d.node(rt).Height() > maxDepth {
 			return fault{codeDepthLimit, at}
 		}
 	}
@@ -259,7 +258,7 @@ func (d *decoder) openTagged(n node, t uint32, s uint32, i uint32, fallback bool
 	d.fr.level++
 	fields := uint32(0)
 	if rt != none {
-		fields = d.node(rt).fieldCount()
+		fields = d.node(rt).FieldCount()
 	}
 	w, e := d.push(d.fr.bitsetLen(fields), at)
 	d.fr.base = w
@@ -272,7 +271,7 @@ func (d *decoder) tagFirst(n node, fallback bool, tagText uint64) fault {
 	fr := d.fr
 	bit := uint32(0)
 	if fr.ty != none {
-		bit = d.node(fr.ty).fieldCount()
+		bit = d.node(fr.ty).FieldCount()
 	}
 	if fallback {
 		bit, _ = d.node(fr.ty).find(n.tag())
@@ -353,31 +352,31 @@ func (d *decoder) shorthand(n node, s uint32) fault {
 	} else {
 		d.drop(k)
 	}
-	d.put(s, uint64(i), n.discSize())
+	d.put(s, uint64(i), n.DiscSize())
 	p := d.t.caseTy(n, i)
 	if p == none {
 		return fault{}
 	}
-	r, rs, e := d.unbox(p, s+n.payloadOffset(), at)
+	r, rs, e := d.unbox(p, s+n.Payload(), at)
 	if !e.Ok() {
 		return e
 	}
 	rn := d.node(r)
-	if d.level+1+rn.height() > maxDepth {
+	if d.level+1+rn.Height() > maxDepth {
 		return fault{codeDepthLimit, at}
 	}
 	floor, rest := d.t.n, rn.rest()
-	for i := range rn.fieldCount() {
+	for i := range rn.FieldCount() {
 		d.t.truncate(floor)
 		f := d.t.field(rn, i)
 		u := d.node(d.t.unboxed(f.ty))
 		var x uint64
 		switch {
 		case i == rest:
-			x = uint64(d.node(d.t.elem(u)).align())
+			x = uint64(d.node(d.t.elem(u)).Align())
 		case !named && bytes.Equal(rn.name(i), n.tag()):
 			x = tag
-		case u.kind() != meta.KindOption:
+		case u.Kind() != offsets.KindOption:
 			return fault{codeMissingField, at}
 		}
 		_, fs, e := d.unbox(f.ty, rs+f.offset, at)
@@ -410,7 +409,7 @@ func (d *decoder) recordMember(k text) fault {
 	fr := d.fr
 	fields := uint32(0)
 	if fr.ty != none {
-		fields = d.node(fr.ty).fieldCount()
+		fields = d.node(fr.ty).FieldCount()
 	}
 	if fr.op == opTagged && bytes.Equal(k.b, d.node(fr.aux).tag()) {
 		d.drop(k)
@@ -434,7 +433,7 @@ func (d *decoder) recordMember(k text) fault {
 		if fr.dup == 0 {
 			d.fr.dup = d.here()
 		}
-		clear(d.buf[s : s+d.node(f.ty).size()])
+		clear(d.buf[s : s+d.node(f.ty).Size()])
 	}
 	d.fr.next = i + 1
 	d.level = uint32(fr.level)
@@ -457,7 +456,7 @@ func (d *decoder) restMember(r node, k text) fault {
 	}
 	// The rest field, a map or entries list, is a level below the record.
 	d.level = uint32(d.fr.level) + 1
-	size := d.node(e).size()
+	size := d.node(e).Size()
 	w, err := d.push(size+4, none)
 	if !err.Ok() {
 		return err
@@ -499,18 +498,18 @@ func (d *decoder) mapStep() fault {
 // placed or dropped.
 func (d *decoder) keyValue(e uint32, k text) (uint64, fault) {
 	b, kind := k.b, d.t.keyPath(e).kind
-	if kind == meta.KindString {
+	if kind == offsets.KindString {
 		return d.place(k), fault{}
 	}
 	d.drop(k)
 	var code code
 	switch kind {
-	case meta.KindChar:
+	case offsets.KindChar:
 		if r, size := utf8.DecodeRune(b); len(b) > 0 && size == len(b) {
 			return uint64(r), fault{}
 		}
 		code = codeBadKey
-	case meta.KindBool:
+	case offsets.KindBool:
 		switch string(b) {
 		case "true":
 			return 1, fault{}
@@ -543,7 +542,7 @@ func (d *decoder) entry(e uint32, s uint32, key uint64) fault {
 		return err
 	}
 	rn := d.node(r)
-	if rn.kind() == meta.KindRecord {
+	if rn.Kind() == offsets.KindRecord {
 		d.level++
 	}
 	floor, kf := d.t.n, d.t.field(rn, 0)
@@ -551,7 +550,7 @@ func (d *decoder) entry(e uint32, s uint32, key uint64) fault {
 	if !err.Ok() {
 		return err
 	}
-	d.put(ks, key, d.node(kt).size())
+	d.put(ks, key, d.node(kt).Size())
 	d.t.truncate(floor)
 	vf := d.t.field(rn, 1)
 	return d.begin(vf.ty, rs+vf.offset)

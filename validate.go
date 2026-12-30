@@ -1,14 +1,13 @@
 package laze
 
 import (
-	"bytes"
-	"cmp"
 	"encoding/binary"
 	"strconv"
 	"unicode/utf8"
 
 	"laze.build/laze/internal/arena"
 	"laze.build/laze/internal/offsets"
+	"laze.build/laze/internal/order"
 )
 
 // maxDepth is how many levels deep a value nests, counting the records, tuples, lists, maps,
@@ -116,9 +115,9 @@ func (v *validator) place(t Type, p View) {
 		return
 	}
 	n := l.nodes.At(ty)
-	e := v.region(p.Offset, uint64(le32(n[offsets.NodeSize:])), uint32(n[offsets.NodeAlign]))
+	e := v.region(p.Offset, uint64(n.Size()), n.Align())
 	var f frame
-	if e == nil && n[offsets.NodePlain] == 0 {
+	if e == nil && !n.Plain() {
 		f, e = v.part(l, ty, p.Offset, 0)
 	}
 	v.close(f, e)
@@ -129,13 +128,13 @@ func (v *validator) place(t Type, p View) {
 func (v *validator) arg(t Type, pass Pass, x Arg) {
 	n := t.node()
 	p := x.List()
-	switch k := n.kind(); {
-	case k == kindBox:
-		v.place(t.child(n.elem()), x.View())
+	switch k := n.Kind(); {
+	case k == offsets.KindBox:
+		v.place(t.child(n.Elem()), x.View())
 	case pass == PassPlace:
 		v.place(t, x.View())
 	case p.n == 0:
-	case isText(k) || k == kindList && t.child(n.elem()).node().kind() == kindU8:
+	case isText(k) || k == offsets.KindList && t.child(n.Elem()).node().Kind() == offsets.KindU8:
 		// One region of bytes shares with none, and may start at 0, as text that passes to wasm does.
 		b, end := p.arena.in().Side(p.ptr), uint64(p.ptr)+uint64(p.n)
 		switch {
@@ -163,7 +162,7 @@ func (v *validator) open(t Type, p View) (*Linked, uint32, bool) {
 	v.start, v.end = v.a.Len(), v.a.End()
 	v.links[0] = t.Linked
 	l, ty := t.Linked, t.Index
-	if l.nodes.At(ty)[offsets.NodeShape] == offsets.ShapeBase {
+	if l.nodes.At(ty).IsRef() {
 		l, ty = v.follow(l, ty)
 	}
 	return l, ty, true
@@ -198,14 +197,14 @@ func (v *validator) run(f frame) *ValidateError {
 			ty, off, level = le32(c[offsets.CheckType:]), off+le32(c[offsets.CheckOffset:]), level+uint32(c[offsets.CheckLevels])
 			// A string, bool, char or option that is none needs nothing of its node, which may be an
 			// import stub.
-			switch c[offsets.CheckKind] {
-			case kindString:
+			switch offsets.Kind(c[offsets.CheckKind]) {
+			case offsets.KindString:
 				checked, e = true, v.string(off)
-			case kindBool:
+			case offsets.KindBool:
 				checked, e = true, v.bool(off)
-			case kindChar:
+			case offsets.KindChar:
 				checked, e = true, v.char(off)
-			case kindOption:
+			case offsets.KindOption:
 				checked = v.buf[off] == 0
 			}
 		case stepElems:
@@ -215,7 +214,7 @@ func (v *validator) run(f frame) *ValidateError {
 			vo, vt := s.nodes.Field(ty, 1)
 			e = v.key(s, ty, off, f.i)
 			ty, off = vt, off+vo
-			checked = s.nodes.At(vt)[offsets.NodePlain] != 0
+			checked = s.nodes.At(vt).Plain()
 		}
 		if e != nil {
 			return e
@@ -250,61 +249,61 @@ func (v *validator) run(f frame) *ValidateError {
 // of no values if there are none.
 func (v *validator) part(s *Linked, ty, off, level uint32) (frame, *ValidateError) {
 	for {
-		if s.nodes.At(ty)[offsets.NodeShape] == offsets.ShapeBase {
+		if s.nodes.At(ty).IsRef() {
 			s, ty = v.follow(s, ty)
 		}
 		n := s.nodes.At(ty)
-		switch k := n[offsets.NodeKind]; k {
-		case kindBool:
+		switch k := n.Kind(); k {
+		case offsets.KindBool:
 			return frame{}, v.bool(off)
-		case kindChar:
+		case offsets.KindChar:
 			return frame{}, v.char(off)
-		case kindString, kindTrusted:
+		case offsets.KindString, offsets.KindTrusted:
 			return frame{}, v.string(off)
-		case kindRecord, kindTuple:
+		case offsets.KindRecord, offsets.KindTuple:
 			return v.frame(s, ty, off, 1, level), nil
-		case kindList, kindMap:
-			if size := le32(n[offsets.NodeLen:]); k == kindList && size > 0 {
-				return v.frame(s, le32(n[offsets.NodeElem:]), off, size, level+1), nil
+		case offsets.KindList, offsets.KindMap:
+			if size := n.Len(); k == offsets.KindList && size > 0 {
+				return v.frame(s, n.Elem(), off, size, level+1), nil
 			}
 			return v.items(s, n, v.u32(off), v.u32(off+4), off, level)
-		case kindBox:
-			ty = le32(n[offsets.NodeElem:])
+		case offsets.KindBox:
+			ty = n.Elem()
 			en := s.nodes.At(ty)
 			ptr := v.u32(off)
 			if ptr == 0 {
 				return frame{}, verr("null_box", off)
 			}
-			if e := v.region(ptr, uint64(le32(en[offsets.NodeSize:])), uint32(en[offsets.NodeAlign])); e != nil {
+			if e := v.region(ptr, uint64(en.Size()), en.Align()); e != nil {
 				return frame{}, e
 			}
 			off = ptr
-		case kindOption:
+		case offsets.KindOption:
 			switch v.buf[off] {
 			case 0:
 				return frame{}, nil
 			case 1:
-				ty, off = le32(n[offsets.NodeElem:]), off+uint32(n[offsets.NodeAlign])
+				ty, off = n.Elem(), off+n.Align()
 			default:
 				return frame{}, verr("bad_discriminant", off)
 			}
-		case kindVariant, kindResult:
-			disc := v.load(off, uint32(n[offsets.NodeDiscSize]))
-			if disc >= le32(n[offsets.NodeCases+4:]) {
+		case offsets.KindVariant, offsets.KindResult:
+			disc := v.load(off, n.DiscSize())
+			if disc >= n.CaseCount() {
 				return frame{}, verr("bad_discriminant", off)
 			}
 			payload, ok := s.nodes.Case(ty, disc)
 			if !ok {
 				return frame{}, nil
 			}
-			ty, off, level = payload, off+uint32(n[offsets.NodeAlign]), level+1
-		case kindEnum:
-			if v.load(off, le32(n[offsets.NodeSize:])) >= le32(n[offsets.NodeLabels:]) {
+			ty, off, level = payload, off+n.Align(), level+1
+		case offsets.KindEnum:
+			if v.load(off, n.Size()) >= n.Labels() {
 				return frame{}, verr("bad_discriminant", off)
 			}
 			return frame{}, nil
-		case kindFlags:
-			if count := le32(n[offsets.NodeLabels:]); count < 32 && v.load(off, le32(n[offsets.NodeSize:]))>>count != 0 {
+		case offsets.KindFlags:
+			if count := n.Labels(); count < 32 && v.load(off, n.Size())>>count != 0 {
 				return frame{}, verr("bad_flags", off)
 			}
 			return frame{}, nil
@@ -313,9 +312,9 @@ func (v *validator) part(s *Linked, ty, off, level uint32) (frame, *ValidateErro
 		}
 		// A box's target or a payload, a region root.
 		switch n := s.nodes.At(ty); {
-		case level+uint32(n[offsets.NodeHeight]) > maxDepth:
+		case level+n.Height() > maxDepth:
 			return frame{}, verr("depth_limit", off)
-		case n[offsets.NodePlain] != 0:
+		case n.Plain():
 			return frame{}, nil
 		}
 	}
@@ -324,17 +323,17 @@ func (v *validator) part(s *Linked, ty, off, level uint32) (frame, *ValidateErro
 // items claims the region at ptr of the count elements or entries of a value of node n of s, a list
 // or a map, and returns their parts. The value is in one at level level, and one too large fails
 // at off.
-func (v *validator) items(s *Linked, n *[offsets.SizeofNode]byte, ptr, count, off, level uint32) (frame, *ValidateError) {
-	ety := le32(n[offsets.NodeElem:])
+func (v *validator) items(s *Linked, n *offsets.Node, ptr, count, off, level uint32) (frame, *ValidateError) {
+	ety := n.Elem()
 	en := s.nodes.At(ety)
-	size := uint64(count) * uint64(le32(en[offsets.NodeSize:]))
+	size := uint64(count) * uint64(en.Size())
 	if size > arena.MaxListBytes {
 		return frame{}, verr("too_large", off)
 	}
-	if e := v.region(ptr, size, uint32(en[offsets.NodeAlign])); e != nil {
+	if e := v.region(ptr, size, en.Align()); e != nil {
 		return frame{}, e
 	}
-	return v.elems(s, ety, ptr, count, n[offsets.NodeKind] == kindMap, level)
+	return v.elems(s, ety, ptr, count, n.Kind() == offsets.KindMap, level)
 }
 
 // elems returns the parts of the n elements from ptr of a list of node ty of s, or with isMap the
@@ -344,14 +343,14 @@ func (v *validator) elems(s *Linked, ty, ptr, n uint32, isMap bool, level uint32
 		return frame{}, nil
 	}
 	en := s.nodes.At(ty)
-	height := uint32(en[offsets.NodeHeight])
+	height := en.Height()
 	if isMap {
 		// An entry tuple is no level, since its key and value are in the map.
 		if level+height > maxDepth {
 			vo, _ := s.nodes.Field(ty, 1)
 			return frame{}, verr("depth_limit", ptr+vo)
 		}
-		return frame{k: v.k, ty: ty, off: ptr, n: n, size: le32(en[offsets.NodeSize:]), end: 1, step: stepEntries, level: uint8(level + 1)}, nil
+		return frame{k: v.k, ty: ty, off: ptr, n: n, size: en.Size(), end: 1, step: stepEntries, level: uint8(level + 1)}, nil
 	}
 	if level+1+height > maxDepth {
 		return frame{}, verr("depth_limit", ptr)
@@ -362,17 +361,17 @@ func (v *validator) elems(s *Linked, ty, ptr, n uint32, isMap bool, level uint32
 // frame returns the parts of the n values of node ty of s from off, in a value at level level, or
 // none if the values are plain.
 func (v *validator) frame(s *Linked, ty, off, n, level uint32) frame {
-	if s.nodes.At(ty)[offsets.NodeShape] == offsets.ShapeBase {
+	if s.nodes.At(ty).IsRef() {
 		s, ty = v.follow(s, ty)
 	}
 	e := s.nodes.At(ty)
-	if e[offsets.NodePlain] != 0 {
+	if e.Plain() {
 		return frame{}
 	}
-	f := frame{k: v.k, ty: ty, off: off, n: n, size: le32(e[offsets.NodeSize:]), end: 1, step: stepElems, level: uint8(level)}
-	if k := e[offsets.NodeKind]; k == kindRecord || k == kindTuple {
-		f.first = le32(e[offsets.NodeChecks:])
-		f.at, f.end = f.first, f.first+le32(e[offsets.NodeChecks+4:])*offsets.SizeofCheck
+	f := frame{k: v.k, ty: ty, off: off, n: n, size: e.Size(), end: 1, step: stepElems, level: uint8(level)}
+	if k := e.Kind(); k == offsets.KindRecord || k == offsets.KindTuple {
+		f.first, f.end = e.Checks()
+		f.at = f.first
 		f.step, f.level = stepChecks, f.level+1
 	}
 	return f
@@ -394,18 +393,18 @@ func (v *validator) key(s *Linked, ty, off, i uint32) *ValidateError {
 	_, kt := s.nodes.Field(ty, 0)
 	n := s.nodes.At(kt)
 	var e *ValidateError
-	switch n[offsets.NodeKind] {
-	case kindString:
+	switch n.Kind() {
+	case offsets.KindString:
 		e = v.string(off)
-	case kindBool:
+	case offsets.KindBool:
 		e = v.bool(off)
-	case kindChar:
+	case offsets.KindChar:
 		e = v.char(off)
 	}
 	if e != nil {
 		return e
 	}
-	if i > 0 && v.keyCmp(n[offsets.NodeKind], le32(n[offsets.NodeSize:]), off-le32(s.nodes.At(ty)[offsets.NodeSize:]), off) >= 0 {
+	if i > 0 && order.Compare(order.Read(n.Kind(), v.buf, v.buf[off-s.nodes.At(ty).Size():]), order.Read(n.Kind(), v.buf, v.buf[off:])) >= 0 {
 		return verr("unsorted_map", off)
 	}
 	return nil
@@ -558,30 +557,4 @@ func (v *validator) load(off, size uint32) uint32 {
 		return uint32(binary.LittleEndian.Uint16(v.buf[off:]))
 	}
 	return v.u32(off)
-}
-
-// keyCmp orders two valid map keys of kind k and size bytes.
-func (v *validator) keyCmp(k uint8, size, a, b uint32) int {
-	if k == kindString {
-		return bytes.Compare(v.strAt(a), v.strAt(b))
-	}
-	x, y := v.uint(a, size), v.uint(b, size)
-	if isSigned(k) {
-		shift := 64 - 8*size
-		return cmp.Compare(int64(x<<shift)>>shift, int64(y<<shift)>>shift)
-	}
-	return cmp.Compare(x, y)
-}
-
-func (v *validator) uint(off, size uint32) uint64 {
-	var x uint64
-	for i := size; i > 0; i-- {
-		x = x<<8 | uint64(v.buf[off+i-1])
-	}
-	return x
-}
-
-func (v *validator) strAt(off uint32) []byte {
-	ptr, n := v.u32(off), v.u32(off+4)
-	return v.buf[ptr : ptr+n]
 }

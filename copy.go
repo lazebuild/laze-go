@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 
 	"laze.build/laze/internal/arena"
+	"laze.build/laze/internal/offsets"
 )
 
 // CopyAt copies the valid value v into dst, a zero value of v's type in its arena, which may be v's. It
@@ -32,15 +33,15 @@ func (t Type) Copy(a *Arena, x Arg) (Arg, error) {
 	l := x.List()
 	var at uint32
 	switch {
-	case isText(n.kind()):
+	case isText(n.Kind()):
 		at = c.str(l.ptr, l.n)
 	case t.Pass() == PassRange:
 		var items parts
-		at, items = c.list(t.child(n.elem()), l.ptr, l.n)
+		at, items = c.list(t.child(n.Elem()), l.ptr, l.n)
 		c.run(items)
 	default:
-		if n.kind() == kindBox {
-			t = t.child(n.elem())
+		if n.Kind() == offsets.KindBox {
+			t = t.child(n.Elem())
 		}
 		at = c.region(t)
 		c.value(t, l.ptr, at)
@@ -113,7 +114,7 @@ func (c *copier) run(w parts) {
 			fo, ft := t.Linked.nodes.Field(t.Index, w.i)
 			t, off, at = t.child(ft), off+fo, at+fo
 		} else {
-			w.off, w.at = off+n.size(), at+n.size()
+			w.off, w.at = off+n.Size(), at+n.Size()
 		}
 		w.i++
 		open := c.fill(t, off, at)
@@ -147,7 +148,7 @@ func (c *copier) bytes(off, n, align uint32) uint32 {
 // region allocates a zeroed value of type t, and returns its offset.
 func (c *copier) region(t Type) uint32 {
 	n := t.node()
-	return c.alloc(n.size(), n.align())
+	return c.alloc(n.Size(), n.Align())
 }
 
 // fill copies the value at off to the zeroed bytes at at, following boxes, options and payloads up to a
@@ -155,49 +156,49 @@ func (c *copier) region(t Type) uint32 {
 func (c *copier) fill(t Type, off, at uint32) parts {
 	for {
 		n := t.node()
-		switch k := n.kind(); {
+		switch k := n.Kind(); {
 		case isText(k):
 			c.putPair(at, c.str(c.u32(off), c.u32(off+4)), c.u32(off+4))
 			return parts{}
-		case k == kindList && n.length() > 0:
-			if elem := t.child(n.elem()); !flat(elem.node().kind()) {
-				return parts{t: elem, off: off, at: at, n: n.length()}
+		case k == offsets.KindList && n.Len() > 0:
+			if elem := t.child(n.Elem()); !flat(elem.node().Kind()) {
+				return parts{t: elem, off: off, at: at, n: n.Len()}
 			}
-			c.move(off, at, n.size())
+			c.move(off, at, n.Size())
 			return parts{}
-		case k == kindList || k == kindMap:
-			moved, items := c.list(t.child(n.elem()), c.u32(off), c.u32(off+4))
+		case k == offsets.KindList || k == offsets.KindMap:
+			moved, items := c.list(t.child(n.Elem()), c.u32(off), c.u32(off+4))
 			c.putPair(at, moved, c.u32(off+4))
 			return items
-		case k == kindRecord || k == kindTuple:
-			return parts{t: t, off: off, at: at, n: n.fieldCount(), fields: true}
-		case k == kindBox:
-			t, off = t.child(n.elem()), c.u32(off)
+		case k == offsets.KindRecord || k == offsets.KindTuple:
+			return parts{t: t, off: off, at: at, n: n.FieldCount(), fields: true}
+		case k == offsets.KindBox:
+			t, off = t.child(n.Elem()), c.u32(off)
 			to := c.region(t)
 			c.putU32(at, to)
 			if at = to; c.full {
 				return parts{}
 			}
-		case k == kindOption:
+		case k == offsets.KindOption:
 			some := c.src[off]
 			if some == 0 {
 				return parts{}
 			}
 			c.dst.Mem(at)[0] = some
-			p := n.payloadOffset()
-			t, off, at = t.child(n.elem()), off+p, at+p
-		case k == kindVariant || k == kindResult:
-			c.move(off, at, n.discSize())
+			p := n.Payload()
+			t, off, at = t.child(n.Elem()), off+p, at+p
+		case k == offsets.KindVariant || k == offsets.KindResult:
+			c.move(off, at, n.DiscSize())
 			var disc [4]byte
-			copy(disc[:], c.src[off:off+n.discSize()])
+			copy(disc[:], c.src[off:off+n.DiscSize()])
 			ct, ok := t.Linked.nodes.Case(t.Index, le32(disc[:]))
 			if !ok {
 				return parts{}
 			}
-			p := n.payloadOffset()
+			p := n.Payload()
 			t, off, at = t.child(ct), off+p, at+p
 		default:
-			c.move(off, at, n.size())
+			c.move(off, at, n.Size())
 			return parts{}
 		}
 	}
@@ -217,11 +218,11 @@ func (c *copier) list(elem Type, ptr, count uint32) (uint32, parts) {
 	e := elem.node()
 	switch {
 	case count == 0:
-		return e.align(), parts{}
-	case flat(e.kind()):
-		return c.bytes(ptr, count*e.size(), e.align()), parts{}
+		return e.Align(), parts{}
+	case flat(e.Kind()):
+		return c.bytes(ptr, count*e.Size(), e.Align()), parts{}
 	}
-	moved := c.alloc(count*e.size(), e.align())
+	moved := c.alloc(count*e.Size(), e.Align())
 	return moved, parts{t: elem, off: ptr, at: moved, n: count}
 }
 
@@ -241,7 +242,7 @@ func (c *copier) move(off, at, n uint32) {
 }
 
 // flat reports whether a value of kind k is its own bytes, with no pointers and no padding.
-func flat(k uint8) bool { return k < kindString }
+func flat(k offsets.Kind) bool { return k < offsets.KindString }
 
 func (c *copier) u32(off uint32) uint32 { return binary.LittleEndian.Uint32(c.src[off:]) }
 

@@ -2,9 +2,8 @@ package lazejson
 
 import (
 	"laze.build/laze/internal/arena"
+	"laze.build/laze/internal/offsets"
 	"laze.build/laze/internal/order"
-
-	meta "laze.build/laze/internal/schema"
 )
 
 func (d *decoder) closeMap() fault {
@@ -22,7 +21,7 @@ func (d *decoder) closeMap() fault {
 // into one allocation, in key order, or with keep in input order. It returns the list or map's inline bits.
 func (d *decoder) gather(e, n uint32, keep bool) (uint64, fault) {
 	fr := &d.fr
-	size, align := d.node(e).size(), d.node(e).align()
+	size, align := d.node(e).Size(), d.node(e).Align()
 	if d.a.End() != fr.base-n*(size+4) {
 		panic("laze: entry staging out of step")
 	}
@@ -77,7 +76,7 @@ func (d *decoder) arrange(perm, n, e uint32, keep bool) fault {
 		return c < 0 || c == 0 && a > b
 	})
 	if w, ok := firstRepeat(words, keyOf, func(a, b uint32) bool { return a > b }); ok {
-		return fault{codeDuplicateKey, le32(d.buf[w+d.node(e).size():])}
+		return fault{codeDuplicateKey, le32(d.buf[w+d.node(e).Size():])}
 	}
 	d.a.SetEnd(perm)
 	return fault{}
@@ -91,7 +90,7 @@ func (d *decoder) closeRecord() fault {
 	n, ri := uint32(0), none
 	if fr.ty != none {
 		r := d.node(fr.ty)
-		n, ri = r.fieldCount(), r.rest()
+		n, ri = r.FieldCount(), r.rest()
 		if fr.op == opTagged && d.buf[bits+n/8]>>(n%8)&1 == 0 {
 			panic("laze: tag not seen")
 		}
@@ -131,7 +130,7 @@ func (d *decoder) closeRecord() fault {
 func (d *decoder) absent(r node, i uint32) fault {
 	fr := d.fr
 	f := d.t.field(r, i)
-	if d.node(d.t.unboxed(f.ty)).kind() != meta.KindOption {
+	if d.node(d.t.unboxed(f.ty)).Kind() != offsets.KindOption {
 		return fault{codeMissingField, fr.at}
 	}
 	_, s, e := d.unbox(f.ty, fr.off+f.offset, fr.at)
@@ -148,7 +147,7 @@ func (d *decoder) finishRest(f field) fault {
 	u := d.node(d.t.unboxed(f.ty))
 	e := d.t.elem(u)
 	top := d.a.End()
-	pair, err := d.gather(e, (fr.base-top)/(d.node(e).size()+4), u.kind() == meta.KindList)
+	pair, err := d.gather(e, (fr.base-top)/(d.node(e).Size()+4), u.Kind() == offsets.KindList)
 	switch {
 	case fr.dup != 0 && err.Code == codeDuplicateKey:
 		return fault{codeDuplicateKey, min(err.Offset, fr.dup)}

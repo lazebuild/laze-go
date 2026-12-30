@@ -6,14 +6,14 @@ import (
 
 	"laze.build/laze"
 	"laze.build/laze/internal/offsets"
+	"laze.build/laze/internal/order"
 	meta "laze.build/laze/internal/schema"
 )
 
 // The codec reads each layout node in place (laze spec/layout.md), and a node's JSON record only
 // for a node with JSON names or options. Nothing is built ahead.
 
-// jsonSize is the size of layout.json's nodeJson. A node is taken as a *[offsets.SizeofNode]byte,
-// so its fixed members are reads at constant offsets that need no check.
+// jsonSize is the size of layout.json's nodeJson.
 const jsonSize = 68
 
 // These are the offsets of the members of a nodeJson, as lazelayout lays them out. node_test
@@ -87,7 +87,7 @@ func (t *models) slot(l *laze.Linked) uint32 {
 // at returns node ty.
 func (t *models) at(ty uint32) node {
 	s := (*offsets.Nodes)(t.s[ty>>slotShift].Nodes())
-	return node{s, s.At(ty & (1<<slotShift - 1)), ty}
+	return node{s.At(ty & (1<<slotShift - 1)), s, ty}
 }
 
 // count returns the node count of ty's schema.
@@ -98,7 +98,7 @@ func (t *models) count(ty uint32) uint32 {
 // child returns node i of n's schema, dereferenced. That is the node itself for a data node, and
 // otherwise the end of its chain of references, into imports too.
 func (t *models) child(n node, i uint32) uint32 {
-	if n.s.At(i)[offsets.NodeShape] != offsets.ShapeBase {
+	if !n.s.At(i).IsRef() {
 		return n.ty>>slotShift<<slotShift | i
 	}
 	return t.chase(n.ty>>slotShift<<slotShift | i)
@@ -106,26 +106,12 @@ func (t *models) child(n node, i uint32) uint32 {
 
 // chase follows the chain of references from ty.
 func (t *models) chase(ty uint32) uint32 {
-	m, i := ty>>slotShift, ty&(1<<slotShift-1)
-	l := t.s[m]
-	s := (*offsets.Nodes)(l.Nodes())
-	for range len(s.List)/offsets.SizeofNode + 1 {
-		n := s.At(i)
-		switch {
-		case n[offsets.NodeShape] != offsets.ShapeBase:
-			return typeOf(m, i)
-		case n[offsets.NodeBase] != offsets.BaseImport:
-			i = le32(n[offsets.NodeTarget:])
-		default:
-			d := laze.Type{Linked: l, Index: i}.Deref()
-			return typeOf(t.slot(d.Linked), d.Index)
-		}
-	}
-	panic("laze: a reference loop")
+	d := laze.Type{Linked: t.s[ty>>slotShift], Index: ty & (1<<slotShift - 1)}.Deref()
+	return typeOf(t.slot(d.Linked), d.Index)
 }
 
 // elem returns a list's, map's, option's or box's element.
-func (t *models) elem(n node) uint32 { return t.child(n, le32(n.l[offsets.NodeElem:])) }
+func (t *models) elem(n node) uint32 { return t.child(n, n.Elem()) }
 
 // field is a record's or tuple's field: its type and offset.
 type field struct{ ty, offset uint32 }
@@ -138,7 +124,7 @@ func (t *models) field(n node, i uint32) field {
 
 // caseTy returns the payload of case i of a variant or result, or none.
 func (t *models) caseTy(n node, i uint32) uint32 {
-	p, ok := opt(list(n.s.Mem, n.l[offsets.NodeCases:], 8)[i*8:])
+	p, ok := n.s.Case(n.ty&(1<<slotShift-1), i)
 	if !ok {
 		return none
 	}
@@ -155,7 +141,7 @@ func (t *models) unboxed(ty uint32) uint32 {
 func (t *models) boxes(ty uint32) (uint32, uint32) {
 	for i := range uint32(maxChain) {
 		n := t.at(ty)
-		if n.kind() != meta.KindBox {
+		if n.Kind() != offsets.KindBox {
 			return ty, i
 		}
 		ty = t.elem(n)
@@ -166,7 +152,7 @@ func (t *models) boxes(ty uint32) (uint32, uint32) {
 // keyPath is the way from an entry's bytes to its key, field 0 of the entry: the boxes around the
 // entry, the key's offset in it, the boxes around the key, and the key's kind.
 type keyPath struct {
-	kind              meta.Kind
+	kind              offsets.Kind
 	outer, off, inner uint32
 }
 
@@ -176,7 +162,7 @@ func (t *models) keyPath(ty uint32) keyPath {
 	r, outer := t.boxes(ty)
 	f := t.field(t.at(r), 0)
 	k, inner := t.boxes(f.ty)
-	kind := t.at(k).kind()
+	kind := t.at(k).Kind()
 	t.truncate(n)
 	return keyPath{kind, outer, f.offset, inner}
 }
@@ -190,38 +176,19 @@ func (p keyPath) key(mem, b []byte) key {
 	for range p.inner {
 		b = mem[le32(b):]
 	}
-	return scalarKey(p.kind, mem, b)
+	return order.Read(p.kind, mem, b)
 }
 
-// node is a layout node as the codec reads it, in the file. len, discSize and fieldCount, and elem,
-// field and caseTy of models, each read a part that only some kinds have, which the caller knows the
-// node to have.
+// node is a layout node with the nodes of its layout and its type.
 type node struct {
+	*offsets.Node
 	s  *offsets.Nodes
-	l  *[offsets.SizeofNode]byte
 	ty uint32
 }
 
-func (n node) kind() meta.Kind { return meta.Kind(n.l[offsets.NodeKind]) }
-func (n node) height() uint32  { return uint32(n.l[offsets.NodeHeight]) }
-func (n node) size() uint32    { return le32(n.l[offsets.NodeSize:]) }
-func (n node) align() uint32   { return uint32(n.l[offsets.NodeAlign]) }
-
-// payloadOffset returns where the payload of a variant, option or result starts in it.
-func (n node) payloadOffset() uint32 { return n.align() }
-
-// len returns the length of a fixed list, or 0 for a list of any length.
-func (n node) len() uint32 { return le32(n.l[offsets.NodeLen:]) }
-
-// discSize returns the size of the discriminant of a variant or result.
-func (n node) discSize() uint32 { return uint32(n.l[offsets.NodeDiscSize]) }
-
-// fieldCount returns a record's or tuple's field count.
-func (n node) fieldCount() uint32 { return le32(n.l[offsets.NodeFields+4:]) }
-
 // json returns the node's JSON record, or nil when it has no names and no options.
 func (n node) json() *[jsonSize]byte {
-	b := n.l[offsets.NodeJSON:]
+	b := n.Node[offsets.NodeJSON:]
 	if b[0] == 0 {
 		return nil
 	}
@@ -344,7 +311,7 @@ func (n node) fieldNamed(next uint32, k []byte) (uint32, bool) {
 	if j == nil {
 		return 0, false
 	}
-	if next < n.fieldCount() {
+	if next < n.FieldCount() {
 		p := name(n.s.Mem, j, next)
 		// Names of one length often differ in their last byte, which is cheaper than a call to compare.
 		if l := len(p); l == len(k) && (l == 0 || p[l-1] == k[l-1]) && bytes.Equal(p, k) {

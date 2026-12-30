@@ -91,7 +91,7 @@ func (l *Linked) Package() string { return l.Schema.At(offsets.SchemaPackage).St
 // Type and false for a missing name or a declaration that is not a type.
 func (l *Linked) Lookup(name string) (Type, bool) {
 	i, ok := l.lookup(name)
-	if !ok || i >= l.count() || !isType((Type{l, i}).node().kind()) {
+	if !ok || i >= l.count() || !isType((Type{l, i}).node().Kind()) {
 		return Type{}, false
 	}
 	return Type{l, i}, true

@@ -48,17 +48,3 @@ func view(b []byte, off uint32) laze.View {
 	}
 	return laze.View{Arena: laze.OpenArena(b), Offset: off}
 }
-
-func TestKinds(t *testing.T) {
-	if len(laze.Kinds) != int(layout.NodeKindRule)+1 {
-		t.Fatalf("%d kinds, want %d", len(laze.Kinds), layout.NodeKindRule+1)
-	}
-	for i, k := range laze.Kinds {
-		if layout.NodeKind(k) != layout.NodeKind(i) {
-			t.Errorf("kind %s is %d", layout.NodeKind(i), k)
-		}
-		if i < int(layout.NodeKindRule) && meta.Kind(i).String() != layout.NodeKind(i).String() {
-			t.Errorf("kind %d: %s, node kind %s", i, meta.Kind(i), layout.NodeKind(i))
-		}
-	}
-}
