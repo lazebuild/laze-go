@@ -13,6 +13,5 @@
 //
 // An *Error gives the offset of the value at fault. Pointer turns it into an RFC 6901 pointer, such as
 // /items/3/name, and LineCol into a line and column. Both need the text up to there, which an io.TeeReader keeps
-// while Unmarshal reads it, as the example of Pointer shows. Find turns a pointer, such as a rule violation's path,
-// into the offset of its value in the text.
+// while Unmarshal reads it, as the example of Pointer shows.
 package lazejson

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"io"
 	"strconv"
-	"strings"
 	"unicode/utf8"
 
 	"laze.build/laze"
@@ -215,69 +214,10 @@ func Pointer(text []byte, off int) string {
 	return string(segment(text, pending, out))
 }
 
-// Find returns the offset in text, valid JSON, of the value at RFC 6901 pointer at, if it has one.
-func Find(text []byte, at string) (int, bool) {
-	i := skipSpace(text, 0)
-	var name []byte
-	for _, part := range strings.Split(at, "/")[1:] {
-		object := text[i] == '{'
-		if !object && text[i] != '[' {
-			return 0, false
-		}
-		i = skipSpace(text, i+1)
-		for item := uint32(0); ; item++ {
-			if text[i] == ']' || text[i] == '}' {
-				return 0, false
-			}
-			if object {
-				name = segment(text, seg{segKey, uint32(i)}, name[:0])
-				i = skipSpace(text, skipSpace(text, stringEnd(text, i+1)+1)+1)
-			} else {
-				name = segment(text, seg{segIndex, item}, name[:0])
-			}
-			if string(name[1:]) == part {
-				break
-			}
-			if i = skipValue(text, i); text[i] == ',' {
-				i = skipSpace(text, i+1)
-			}
-		}
-	}
-	return i, true
-}
-
 // LineCol returns the place of offset off in text: its line and its column in bytes, from 1.
 func LineCol(text []byte, off int) (line, col uint32) {
 	before := text[:off]
 	return uint32(bytes.Count(before, []byte{'\n'})) + 1, uint32(off - bytes.LastIndexByte(before, '\n'))
-}
-
-func skipSpace(text []byte, i int) int {
-	for i < len(text) && isSpace(text[i]) {
-		i++
-	}
-	return i
-}
-
-// skipValue returns the offset of the `,`, `]` or `}` after the value at i, in valid JSON.
-func skipValue(text []byte, i int) int {
-	for depth := 0; ; i++ {
-		switch text[i] {
-		case '"':
-			i = stringEnd(text, i+1)
-		case '[', '{':
-			depth++
-		case ',':
-			if depth == 0 {
-				return i
-			}
-		case ']', '}':
-			if depth == 0 {
-				return i
-			}
-			depth--
-		}
-	}
 }
 
 func isScalarEnd(c byte) bool {
