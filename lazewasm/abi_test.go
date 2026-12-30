@@ -402,8 +402,6 @@ type host struct {
 
 func (h host) Interface() laze.Interface { return h.x }
 
-func (h host) Height() uint32 { return 0 }
-
 func (h host) Run(_ context.Context, a *laze.Arena, _ uint32, args []laze.Arg) (uint64, error) {
 	return h.f(a, args)
 }

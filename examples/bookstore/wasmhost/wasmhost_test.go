@@ -62,8 +62,6 @@ type echo struct{ x laze.Interface }
 
 func (e echo) Interface() laze.Interface { return e.x }
 
-func (e echo) Height() uint32 { return 0 }
-
 func (e echo) Run(_ context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	if e.x.MemberName(member) == "say" {
 		_, err := args[1].Stream.(io.Writer).Write(args[0].List().Bytes())
@@ -392,8 +390,6 @@ type back struct {
 }
 
 func (b *back) Interface() laze.Interface { return probe }
-
-func (b *back) Height() uint32 { return 0 }
 
 func (b *back) Run(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	return laze.Call(ctx, a, b.export, member, args)

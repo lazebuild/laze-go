@@ -765,8 +765,6 @@ type generatorHost struct{ host Generator }
 
 func (x generatorHost) Interface() laze.Interface { return InterfaceGenerator }
 
-func (x generatorHost) Height() uint32 { return 0 }
-
 func (x generatorHost) Run(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	switch member {
 	case 0:
@@ -867,8 +865,6 @@ func ImplementInput(host Input) laze.Implementation { return inputHost{host} }
 type inputHost struct{ host Input }
 
 func (x inputHost) Interface() laze.Interface { return InterfaceInput }
-
-func (x inputHost) Height() uint32 { return 0 }
 
 func (x inputHost) Run(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	switch member {

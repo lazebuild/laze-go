@@ -138,7 +138,6 @@ type Instance struct {
 	callees []callee
 	values  *laze.Arena // the values, memory 0 of every render, in an arena that nothing is added to
 	slots   []slot      // the slot of each value
-	height  uint32
 }
 
 // Instantiate links s to impls, one for each interface it imports and uses, in any order. Then it reads each
@@ -172,13 +171,7 @@ func Instantiate(ctx context.Context, a *laze.Arena, s *Set, impls ...laze.Imple
 	if err != nil {
 		return nil, err
 	}
-	in := &Instance{set: s, height: 1}
-	for k, x := range bound {
-		if in.height = max(in.height, 1+x.Implementation.Height()); in.height > laze.MaxHeight {
-			i := needs[k].Interface
-			return nil, &laze.BindError{Code: "instance_height", Package: i.Package(), Interface: i.Name()}
-		}
-	}
+	in := &Instance{set: s}
 	for j, h := range p.Hosts().All() {
 		k := h.Import()
 		i := needs[k].Interface
@@ -275,9 +268,6 @@ type Export struct {
 
 // Interface returns the interface it exports.
 func (e *Export) Interface() laze.Interface { return e.iface }
-
-// Height returns how many instances its calls pass through: 1, and its instance's imports'.
-func (e *Export) Height() uint32 { return e.in.height }
 
 // Run renders the func member with args, one for each of its params. They end with the func's sinks: a
 // laze.PassSink of its output, and for a set that writes HTML a laze.PassValues of its reports, each a

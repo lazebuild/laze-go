@@ -15,10 +15,6 @@ import (
 	"laze.build/laze/internal/offsets"
 )
 
-// MaxHeight is the greatest height of an instance, which is 1 more than that of its highest
-// implementation. So calls between instances nest at most 16 deep.
-const MaxHeight = 16
-
 // Interface is interface Index of Linked, which lists its interfaces in declaration order
 // (laze spec/interface.md).
 type Interface struct {
@@ -137,9 +133,6 @@ func (x Interface) Hash(i uint32) []byte {
 type Implementation interface {
 	// Interface returns the interface whose members it runs.
 	Interface() Interface
-	// Height returns how many instances its calls pass through: 0 for host code, and an
-	// instance's height for one of its exports.
-	Height() uint32
 	// Run runs member of Interface with args, one for each of its params, and returns its result: a
 	// scalar's bits, or where in a the value is, each as an Arg's Bits hold it, or 0 for a func without a
 	// result. Type.Result gives those of a value in memory.
@@ -555,9 +548,8 @@ type Bound struct {
 }
 
 // BindError is why Bind failed. Code is "missing_interface", "duplicate_interface",
-// "unused_interface", "missing_func" or "incompatible_func", or "instance_height" for an instance that
-// would be more than MaxHeight high (laze spec/interface.md Instantiate). Member is set for missing_func
-// and incompatible_func.
+// "unused_interface", "missing_func" or "incompatible_func"
+// (laze spec/interface.md Instantiate). Member is set for missing_func and incompatible_func.
 type BindError struct {
 	Code, Package, Interface, Member string
 }

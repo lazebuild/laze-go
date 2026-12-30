@@ -22,8 +22,6 @@ type impl struct {
 
 func (i impl) Interface() laze.Interface { return i.x }
 
-func (i impl) Height() uint32 { return 0 }
-
 func (i impl) Run(_ context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	return i.run(a, member, args)
 }

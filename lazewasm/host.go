@@ -73,9 +73,6 @@ type export struct {
 
 func (e *export) Interface() laze.Interface { return e.x }
 
-// Height returns 1: the calls pass through the instance.
-func (e *export) Height() uint32 { return 1 }
-
 func (e *export) Run(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	h := e.h
 	if !h.mu.TryLock() {

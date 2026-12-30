@@ -231,8 +231,6 @@ type catalogHost struct{ host Catalog }
 
 func (x catalogHost) Interface() laze.Interface { return InterfaceCatalog }
 
-func (x catalogHost) Height() uint32 { return 0 }
-
 func (x catalogHost) Run(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	switch member {
 	case 0:

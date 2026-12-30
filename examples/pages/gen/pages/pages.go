@@ -55,8 +55,6 @@ type pagesHost struct{ host Pages }
 
 func (x pagesHost) Interface() laze.Interface { return InterfacePages }
 
-func (x pagesHost) Height() uint32 { return 0 }
-
 func (x pagesHost) Run(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	switch member {
 	case 0:

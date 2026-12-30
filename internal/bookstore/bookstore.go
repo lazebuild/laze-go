@@ -595,8 +595,6 @@ type bookstoreHost struct{ host Bookstore }
 
 func (x bookstoreHost) Interface() laze.Interface { return InterfaceBookstore }
 
-func (x bookstoreHost) Height() uint32 { return 0 }
-
 func (x bookstoreHost) Run(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	switch member {
 	case 0:
@@ -654,8 +652,6 @@ func ImplementShelf(host Shelf) laze.Implementation { return shelfHost{host} }
 type shelfHost struct{ host Shelf }
 
 func (x shelfHost) Interface() laze.Interface { return InterfaceShelf }
-
-func (x shelfHost) Height() uint32 { return 0 }
 
 func (x shelfHost) Run(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	switch member {

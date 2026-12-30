@@ -79,8 +79,6 @@ type fill struct {
 
 func (f fill) Interface() laze.Interface { return f.x }
 
-func (f fill) Height() uint32 { return 0 }
-
 func (f fill) Run(_ context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	if member == number {
 		return uint64(f.size), nil

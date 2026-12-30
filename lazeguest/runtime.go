@@ -289,9 +289,6 @@ func NewImport(x laze.Interface, funcs ...func(raw []uint64) uint64) *Import {
 // Interface returns the interface that the guest imports.
 func (m *Import) Interface() laze.Interface { return m.x }
 
-// Height returns 0: the host's code is not counted.
-func (m *Import) Height() uint32 { return 0 }
-
 // Run calls the import of member. An argument in memory passes as a pointer into the guest's own memory, to a copy if
 // it is not text or bytes. A sink or a source has to be one that the host opened for the export in progress, or the
 // call fails. A result in memory is in the buffer that the host made with Realloc, from which it is copied to a's

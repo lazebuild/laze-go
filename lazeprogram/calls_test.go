@@ -121,8 +121,6 @@ type fn struct {
 
 func (f *fn) Interface() laze.Interface { return f.iface }
 
-func (f *fn) Height() uint32 { return 0 }
-
 func (f *fn) Run(_ context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	return f.answer(a, member, args)
 }
@@ -763,31 +761,6 @@ func TestInterleavedChecks(t *testing.T) {
 		other()
 		next()
 	})
-}
-
-// high is an implementation of a height.
-type high struct {
-	fn
-	height uint32
-}
-
-func (h *high) Height() uint32 { return h.height }
-
-// An instance is at most 16 high. An interface in Go, which adds no height, binds to the exports of any.
-func TestInstanceHeight(t *testing.T) {
-	pkg, set := loadSet(t, nil, `{"$schema":"laze:schema","$package":"example:set","h":{"$type":"interface","f":{"$type":"func","result":"u32"}},"page":{"$type":"interface","main":{"$type":"func","params":{"out":{"$type":"sink","of":"u8"}}}},"web":{"$type":"world","imports":["h"],"exports":["page"]}}`, "{% define main %}{{ h.f() }}{% end %}")
-	x, _ := pkg.Interface("h")
-	top := &high{fn{iface: x}, laze.MaxHeight}
-	if _, err := laze.Bind([]laze.Need{{Interface: x, Members: []uint32{0}}}, []laze.Implementation{top}); err != nil {
-		t.Error(err)
-	}
-	if _, err := lazeprogram.Instantiate(context.Background(), new(laze.Arena), set, top); err == nil || err.Error() != "instance_height: example:set h" {
-		t.Errorf("an instance above one of %d: %v", top.height, err)
-	}
-	top.height--
-	if _, err := lazeprogram.Instantiate(context.Background(), new(laze.Arena), set, top); err != nil {
-		t.Error(err)
-	}
 }
 
 // writerFunc is a func as an io.Writer.

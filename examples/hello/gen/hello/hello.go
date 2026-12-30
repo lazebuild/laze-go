@@ -80,8 +80,6 @@ type greeterHost struct{ host Greeter }
 
 func (x greeterHost) Interface() laze.Interface { return InterfaceGreeter }
 
-func (x greeterHost) Height() uint32 { return 0 }
-
 func (x greeterHost) Run(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	switch member {
 	case 0:

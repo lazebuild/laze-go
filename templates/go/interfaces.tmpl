@@ -33,8 +33,6 @@ type {{ keys[i] }}Host struct{ host {{ n }} }
 
 func (x {{ keys[i] }}Host) Interface() laze.Interface { return {{ c }} }
 
-func (x {{ keys[i] }}Host) Height() uint32 { return 0 }
-
 func (x {{ keys[i] }}Host) Run(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	switch member {
         {% for j, m in x.members %}

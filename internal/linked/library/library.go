@@ -363,8 +363,6 @@ type packerHost struct{ host Packer }
 
 func (x packerHost) Interface() laze.Interface { return InterfacePacker }
 
-func (x packerHost) Height() uint32 { return 0 }
-
 func (x packerHost) Run(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	switch member {
 	case 0:

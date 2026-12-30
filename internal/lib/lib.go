@@ -1161,8 +1161,6 @@ type jsonHost struct{ host Json }
 
 func (x jsonHost) Interface() laze.Interface { return InterfaceJson }
 
-func (x jsonHost) Height() uint32 { return 0 }
-
 func (x jsonHost) Run(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	switch member {
 	case 0:
@@ -1254,8 +1252,6 @@ type schemasHost struct{ host Schemas }
 
 func (x schemasHost) Interface() laze.Interface { return InterfaceSchemas }
 
-func (x schemasHost) Height() uint32 { return 0 }
-
 func (x schemasHost) Run(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	switch member {
 	case 0:
@@ -1318,8 +1314,6 @@ func ImplementTemplates(host Templates) laze.Implementation { return templatesHo
 type templatesHost struct{ host Templates }
 
 func (x templatesHost) Interface() laze.Interface { return InterfaceTemplates }
-
-func (x templatesHost) Height() uint32 { return 0 }
 
 func (x templatesHost) Run(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	switch member {
@@ -1394,8 +1388,6 @@ func ImplementValues(host Values) laze.Implementation { return valuesHost{host} 
 type valuesHost struct{ host Values }
 
 func (x valuesHost) Interface() laze.Interface { return InterfaceValues }
-
-func (x valuesHost) Height() uint32 { return 0 }
 
 func (x valuesHost) Run(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	switch member {

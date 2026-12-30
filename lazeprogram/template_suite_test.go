@@ -343,8 +343,6 @@ type host struct {
 
 func (h *host) Interface() laze.Interface { return h.iface }
 
-func (h *host) Height() uint32 { return 0 }
-
 func (h *host) Run(_ context.Context, a *laze.Arena, member uint32, _ []laze.Arg) (uint64, error) {
 	key := h.iface.Name() + "." + h.iface.MemberName(member)
 	v, ok := h.answers[key]
