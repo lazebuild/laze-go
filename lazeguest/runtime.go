@@ -40,6 +40,8 @@ var state struct {
 	refused bool
 	// copies are the arenas into which an Import copies arguments that are not contained.
 	copies [maxMemory]laze.Arena
+	// work is the work arena that validates the result of an export.
+	work laze.Arena
 	// result is where the host writes the pair of the result in memory of an Import's call.
 	result [8]byte
 }
@@ -164,9 +166,9 @@ func (p *port) Put(v laze.View) error {
 //
 // Each argument in memory is a region that the guest holds for the host, which the call borrows,
 // and the guest holds the result's bytes until the host frees them. If the host refused a sink or a
-// source and the implementation fails, Export returns 0, or an empty result in memory, which the
-// host does not read. It traps if an argument breaks the ABI, if the implementation fails
-// otherwise, or if its arena of up to 2^28 - 1 bytes had no room.
+// source, Export returns 0, or an empty result in memory, which the host does not read. It traps if
+// an argument breaks the ABI, if the implementation fails otherwise, if its result is not valid, or
+// if its arena of up to 2^28 - 1 bytes had no room.
 func Export(impl laze.Implementation, member uint32, raw []uint64) uint64 {
 	x := impl.Interface()
 	n := x.Params(member)
@@ -215,7 +217,7 @@ func Export(impl laze.Implementation, member uint32, raw []uint64) uint64 {
 	t, ok := x.MemberType(member)
 	inMemory := ok && t.ArgKind() != laze.ArgScalar
 	switch {
-	case err != nil && state.refused:
+	case state.refused:
 		if inMemory {
 			return uint64(give(nil, 0, 0))
 		}
@@ -228,12 +230,20 @@ func Export(impl laze.Implementation, member uint32, raw []uint64) uint64 {
 		return r
 	}
 	b := out.Bytes()
-	start, length := uint32(0), uint32(len(b))
 	if kind := t.ArgKind(); kind == laze.ArgText || kind == laze.ArgBytes {
 		v := laze.View{Arena: &out, Offset: laze.Reserved}
-		start, length = v.U32(0), v.U32(4)
+		return uint64(give(b, v.U32(0), v.U32(4)))
 	}
-	return uint64(give(b, start, length))
+	// The arena may hold more than the result, which is then copied.
+	var from, copied laze.Arena
+	a, err := lazewasm.Arg(t, b, &from)
+	if err == nil {
+		b, err = lazewasm.Lower(t, a, &state.work, &copied)
+	}
+	if err != nil {
+		panic("laze: the result: " + err.Error())
+	}
+	return uint64(give(b, 0, uint32(len(b))))
 }
 
 // Import is an interface that the guest imports: a laze.Implementation whose members call the
