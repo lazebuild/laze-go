@@ -119,8 +119,8 @@ func failed(message string) error { return &laze.CallError{Code: "call_failed", 
 
 var errTooLarge = &laze.CallError{Code: "too_large"}
 
-// Region returns the n bytes at ptr of a memory mem. It fails call_failed if they are not all in
-// it, or are MaxLen or more. Their end may pass 2^32.
+// Region returns the n bytes at ptr of a memory mem, without room to append to them in it. It fails
+// call_failed if they are not all in it, or are MaxLen or more. Their end may pass 2^32.
 func Region(mem []byte, ptr, n uint32) ([]byte, error) {
 	if n >= MaxLen {
 		return nil, failed("a region of " + strconv.FormatUint(uint64(n), 10) + " bytes, 2^28 or more")
@@ -128,7 +128,7 @@ func Region(mem []byte, ptr, n uint32) ([]byte, error) {
 	if uint64(ptr)+uint64(n) > uint64(len(mem)) {
 		return nil, failed("a region at " + strconv.FormatUint(uint64(ptr), 10) + " past the end of memory")
 	}
-	return mem[ptr : ptr+n], nil
+	return mem[ptr:][:n:n], nil
 }
 
 // Pair returns the bytes of a result in memory, whose pair, a pointer and a length, is at addr of a
@@ -143,7 +143,7 @@ func pair(mem []byte, addr uint32) (held, []byte, error) {
 	if uint64(addr)+8 > uint64(len(mem)) {
 		return held{}, nil, failed("a pair at " + strconv.FormatUint(uint64(addr), 10) + " past the end of memory")
 	}
-	p := mem[addr : addr+8]
+	p := mem[addr:]
 	r := held{binary.LittleEndian.Uint32(p), binary.LittleEndian.Uint32(p[4:])}
 	b, err := Region(mem, r.ptr, r.n)
 	return r, b, err
