@@ -41,7 +41,7 @@ import (
         {% let same = ns.filter(y, y.startsWith(g + "\t")) %}
         {% if same[0] == x && size(same) > 1 %}
 
-// laze gen: {{ same[0].substring(size(g) + 1) }} and {{ same[1].substring(size(g) + 1) }} make the Go name {{ g }}
+var _ int = {{ gquote("laze gen: " + same[0].substring(size(g) + 1) + " and " + same[1].substring(size(g) + 1) + " make the Go name " + g) }}
         {% end %}
     {% end %}
 
