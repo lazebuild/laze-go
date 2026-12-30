@@ -306,7 +306,7 @@ func (m *machine) callError(err error) bool {
 }
 
 // arg sets argument i of a call of c from s, a value of its param's type (spec/template.md Calls).
-// A string or bytes in memory, or an object or a list or map in memory of the param's layout,
+// A string or bytes in memory, or an object or a list or map in memory of the param's type,
 // passes in place. Another value is written to the arena of written arguments.
 func (m *machine) arg(st *state, c *callee, i int, s slot) bool {
 	b := m.r.b
@@ -375,13 +375,13 @@ func (m *machine) arg(st *state, c *callee, i int, s slot) bool {
 }
 
 // inPlace returns the value s is in memory, if it is a value of data node d there: an object of
-// d's layout, or a list or map in memory of d's elements, with a header unless d has a length.
+// d, or a list or map in memory of d's elements, with a header unless d has a length.
 func (m *machine) inPlace(s slot, d uint32) (laze.View, bool) {
 	b := m.r.b
 	n := &b.nodes[d]
 	switch s.kind() {
 	case kindObject:
-		if !b.sameLayout(s.a(), d) {
+		if s.a() != d {
 			return laze.View{}, false
 		}
 	case kindListMem, kindMapMem:
@@ -722,7 +722,7 @@ func (m *machine) encode(s slot, d uint32, w *arena.Arena) (uint32, string, stri
 			}
 			open[depth] = list{v, d, at, 0, width}
 			depth++
-		case v.kind() == kindObject && b.sameLayout(v.a(), d):
+		case v.kind() == kindObject && v.a() == d:
 			src := laze.Value{Type: b.typeOf(v.a()), View: laze.View{Arena: m.r.arenas[v.mem()], Offset: uint32(v.b)}}
 			if laze.CopyAt(laze.View{Arena: (*laze.Arena)(w), Offset: off}, src) != nil {
 				m.stop = stopArena
