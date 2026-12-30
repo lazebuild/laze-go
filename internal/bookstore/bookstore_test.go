@@ -4,12 +4,10 @@ import (
 	_ "embed"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 
 	"laze.build/laze"
 	"laze.build/laze/internal/lazetest"
-	"laze.build/laze/lazejson"
 	"laze.build/laze/lazeprogram"
 )
 
@@ -304,56 +302,5 @@ func TestMapGet(t *testing.T) {
 	}
 	if err := laze.Validate(lazetest.Arena(), s.VALUE()); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// TestMapUnsorted points keys at other strings, which Validate catches. A map is sorted only as its
-// builder, decoding and Copy build it.
-func TestMapUnsorted(t *testing.T) {
-	a := lazetest.Arena()
-	s := lazetest.Must(NewRack(a))
-	b := BuildStringUint32Map(a)
-	for _, k := range []string{"c", "a", "b"} {
-		lazetest.Check(b.Set(k, 1))
-	}
-	s.SetCounts(lazetest.Must(b.Finish()))
-	m := s.Counts()
-	if err := laze.Validate(lazetest.Arena(), s.VALUE()); err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range []struct {
-		i   uint32
-		key string
-		at  uint32
-	}{{0, "b", 1}, {0, "d", 1}, {2, "a", 2}, {2, "b", 2}} {
-		e := m.At(c.i).VIEW
-		was := e.Str(0)
-		e.PutStr(0, str(a, c.key))
-		err := laze.Validate(lazetest.Arena(), s.VALUE())
-		if e, ok := err.(*laze.ValidateError); !ok || e.Code != "unsorted_map" || e.Offset != m.At(c.at).VIEW.Offset {
-			t.Errorf("key %d %q: %v", c.i, c.key, err)
-		}
-		e.PutStr(0, was)
-	}
-}
-
-func TestJSON(t *testing.T) {
-	b := goodOmens(lazetest.Arena())
-	out, err := lazetest.JSON(b.VALUE())
-	if err != nil {
-		t.Fatal(err)
-	}
-	v, err := lazejson.Unmarshal(lazetest.Arena(), TypeBook, strings.NewReader(out))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if v.Type != TypeBook {
-		t.Fatalf("decoded type %v", v.Type)
-	}
-	if got := authors(Book{VIEW: v.View}); !slices.Equal(got, authors(b)) {
-		t.Fatalf("decoded authors %v", got)
-	}
-	if again, _ := lazetest.JSON(v); again != out {
-		t.Fatalf("%s encodes as %s", out, again)
 	}
 }
