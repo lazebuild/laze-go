@@ -246,7 +246,7 @@ method returns a scalar result with its error. A struct result is written throug
 `out`, a view at `laze.Reserved` of the call's `Out`, whose arena holds what it points to, and the
 method returns only an error. A string, list, map or box result is allocated in its last param, `a`,
 the call's `Out`, and returned. A value member is a method without params. A param named as a param
-or local of the code, or as a Go keyword, gets `_` after it.
+or local of the code, an import's alias or a Go keyword, gets `_` after it.
 
 ```go
 type Catalog interface {
