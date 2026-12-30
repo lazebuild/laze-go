@@ -47,7 +47,8 @@ type Host struct {
 	// broken is why the instance is broken, once it is.
 	broken string
 
-	// serving is held by a call of an import, which is in a call of an export.
+	// serving is held by a call of an import, which is in a call of an export, and by a call of the
+	// guest's cabi_realloc.
 	serving sync.Mutex
 	// out holds the result of the import's code, with the arenas of its validation and its copy,
 	// and arenas and args hold its arguments.
@@ -95,14 +96,8 @@ func (h *Host) Call(ctx context.Context, x laze.Interface, member uint32, args [
 	if uint32(len(args)) != x.Params(member) {
 		return 0, mismatch
 	}
-	r, err := h.call(ctx, x, member, args, call.Out)
-	if e := h.Ports.Close(); e != nil && h.broken == "" {
-		if e.(*laze.CallError).Code == "refused" {
-			return 0, e
-		}
-		return 0, h.broke(e)
-	}
-	return r, err
+	defer h.Ports.Close()
+	return h.call(ctx, x, member, args, call.Out)
 }
 
 func (h *Host) call(ctx context.Context, x laze.Interface, member uint32, args []laze.Arg, out *laze.Arena) (uint64, error) {
@@ -144,7 +139,7 @@ func (h *Host) call(ctx context.Context, x laze.Interface, member uint32, args [
 	var given [maxMemory + 1]held
 	for i, l := range lowered[:k] {
 		size := uint32(len(l.b))
-		ptr, err := h.guest.Realloc(ctx, 0, 0, 1, size)
+		ptr, err := h.realloc(ctx, held{}, size)
 		if err != nil {
 			return 0, h.broke(err)
 		}
@@ -160,6 +155,11 @@ func (h *Host) call(ctx context.Context, x laze.Interface, member uint32, args [
 	if err != nil {
 		return 0, h.broke(err)
 	}
+	// The fds are open until the export returns.
+	refused := h.Ports.Close()
+	if refused != nil && refused.(*laze.CallError).Code != "refused" {
+		return 0, h.broke(refused)
+	}
 	t, ok := x.MemberType(member)
 	inMemory := ok && t.ArgKind() != laze.ArgScalar
 	if ok && !inMemory {
@@ -171,14 +171,17 @@ func (h *Host) call(ctx context.Context, x laze.Interface, member uint32, args [
 			return 0, h.broke(err)
 		}
 		// A refused call's result is not read.
-		if k, r = k+1, 0; !h.Ports.Refused() {
+		if k, r = k+1, 0; refused == nil {
 			err = Lift(t, b, out)
 		}
 	}
 	for _, g := range given[:k] {
-		if _, e := h.guest.Realloc(ctx, g.ptr, g.n, 1, 0); e != nil {
+		if _, e := h.realloc(ctx, g, 0); e != nil {
 			return 0, h.broke(e)
 		}
+	}
+	if refused != nil {
+		return 0, refused
 	}
 	if err != nil {
 		if e := err.(*laze.CallError); e.Code == "call_failed" {
@@ -186,13 +189,20 @@ func (h *Host) call(ctx context.Context, x laze.Interface, member uint32, args [
 		}
 		return 0, err
 	}
-	if inMemory && !h.Ports.Refused() && t.ArgKind() != laze.ArgText && t.ArgKind() != laze.ArgBytes {
+	if inMemory && t.ArgKind() != laze.ArgText && t.ArgKind() != laze.ArgBytes {
 		v := laze.Value{Type: t, View: laze.View{Arena: out, Offset: laze.Reserved}}
 		if _, err := laze.Validate(&h.work, v); err != nil {
 			return 0, h.broke(errors.New("the result is not valid: " + err.Error()))
 		}
 	}
 	return r, nil
+}
+
+// realloc calls the guest's cabi_realloc, which gets busy if it calls an import.
+func (h *Host) realloc(ctx context.Context, old held, size uint32) (uint32, error) {
+	h.serving.Lock()
+	defer h.serving.Unlock()
+	return h.guest.Realloc(ctx, old.ptr, old.n, 1, size)
 }
 
 // broke breaks the instance because of err, and returns the error of the call.
