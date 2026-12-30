@@ -316,30 +316,16 @@ func (b *bundles) token(above, f *checkFrame, mem []byte, buf *[21]byte) ([]byte
 	step, node := f.get(checkStep), above.get(checkNode)
 	i := step & stepIndexBits
 	switch step &^ stepIndexBits {
-	case stepField:
-		x, _ := meta.ExprOf(b.typeOf(node))
-		r, _ := x.Record()
-		field := r.Fields().At(i)
-		name, ok := meta.Type(field.Type()).FieldJSON()
-		if !ok {
-			name = field.Name()
-		}
-		return name.Bytes(), name.CompareString(meta.JSONRest) != 0
-	case stepIndex:
-		return strconv.AppendUint(buf[:0], uint64(i), 10), true
-	case stepCase:
+	case stepField, stepCase:
 		if b.nodes[node].kind == layout.NodeKindResult {
 			return append(buf[:0], [2]string{"ok", "error"}[i]...), true
 		}
-		x, _ := meta.ExprOf(b.typeOf(node))
-		v, _ := x.Variant()
-		c := v.Cases().At(i)
-		if t, ok := c.Type().Get(); ok {
-			if name, ok := t.FieldJSON(); ok {
-				return name.Bytes(), true
-			}
-		}
-		return c.Name().Bytes(), true
+		box, _ := meta.NodeOf(b.typeOf(node)).Json().Get()
+		j := box.Get()
+		rest, ok := j.Rest().Get()
+		return j.Names().At(i).Bytes(), !ok || rest != i
+	case stepIndex:
+		return strconv.AppendUint(buf[:0], uint64(i), 10), true
 	case stepKey:
 		return b.key(b.elem(node), f.get(checkAt), mem, buf), true
 	}

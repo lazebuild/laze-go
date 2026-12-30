@@ -128,10 +128,7 @@ func MustPanic(t *testing.T, what string, f func()) {
 // type from the layout, found by its expression's field names.
 func FieldOf(t laze.Type, name string) (layout.NodeField, bool) {
 	t = t.Deref()
-	x, ok := meta.ExprOf(t)
-	if !ok {
-		return layout.NodeField{}, false
-	}
+	x := meta.Type{VIEW: laze.View{Arena: t.Linked.Schema.Arena, Offset: meta.NodeOf(t).Expr()}}
 	r, ok := x.Record()
 	if !ok {
 		return layout.NodeField{}, false

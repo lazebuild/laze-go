@@ -83,7 +83,7 @@ func TestModelLinksAPI(t *testing.T) {
 		t.Errorf("book links %q, decl %d", link(TypeBook), k.Decl())
 	}
 	entry := elem(field(t, TypeShelf, "byIsbn"))
-	x, _ := meta.ExprOf(TypeItem)
+	x := meta.Type{VIEW: laze.View{Arena: Compiled.Schema.Arena, Offset: meta.NodeOf(TypeItem).Expr()}}
 	v, _ := x.Variant()
 	ci := slices.IndexFunc(slices.Collect(func(yield func(string) bool) {
 		for _, c := range v.Cases().All() {
