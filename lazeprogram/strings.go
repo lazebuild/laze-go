@@ -9,6 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"laze.build/laze/internal/arena"
 	"laze.build/laze/internal/jsonnum"
 	"laze.build/laze/internal/program"
 )
@@ -214,9 +215,9 @@ var strArgs = [program.BuiltinQuote + 1]uint8{
 }
 
 // newString pays a step per 64 bytes of a string of n bytes, and returns the free space to append it to,
-// which built then makes a built value.
+// which built then makes a built value. No string is longer than arena.MaxListBytes.
 func (m *machine) newString(n uint64) ([]byte, bool) {
-	if !m.payBytes(n) || !m.fail(m.free(int(n))) {
+	if !m.payBytes(n) || !m.fail(n <= arena.MaxListBytes && m.free(int(n))) {
 		return nil, false
 	}
 	return m.a.Free()[:0], true

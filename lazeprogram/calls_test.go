@@ -976,3 +976,20 @@ func TestLongObjects(t *testing.T) {
 		}
 	}
 }
+
+// No string that a render builds is of 2^28 bytes or more, also in an arena that has the room.
+func TestLongestBuiltString(t *testing.T) {
+	doc := `{"$schema":"laze:schema","$package":"example:set","page":{"$type":"interface","main":{"$type":"func","params":{"x":"string","out":{"$type":"sink","of":"u8"}}}},"web":{"$type":"world","exports":["page"]}}`
+	_, set := loadSet(t, nil, doc, "{% define main %}{{ size(x.replace('a', x)) }}{% end %}")
+	e, _ := lazetest.Must(lazeprogram.Instantiate(context.Background(), new(laze.Arena), set)).Export("page")
+	// The run touches none of the block if it stops before it writes the string.
+	block := make([]byte, 1<<28+1<<20)
+	for n, want := range map[int]error{1 << 10: nil, 1 << 14: laze.ErrTooLarge} {
+		x := lazetest.Must(lazetest.Arena().NewString(strings.Repeat("a", n)))
+		var out strings.Builder
+		err := render(e, laze.NewArena(block, 1<<30), x.Arg(), laze.Arg{Stream: &out})
+		if !errors.Is(err, want) || err == nil && out.String() != strconv.Itoa(n*n) {
+			t.Errorf("a string of %d bytes: %q, %v, want %v", n*n, &out, err, want)
+		}
+	}
+}
