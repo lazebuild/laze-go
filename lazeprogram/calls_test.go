@@ -294,6 +294,22 @@ func TestInvalidResults(t *testing.T) {
 	}
 }
 
+// The error of host code is found in that of the render, and of Instantiate for a value.
+func TestHostErrors(t *testing.T) {
+	gone := errors.New("gone")
+	for _, c := range []struct{ member, expr, want string }{
+		{`{"$type":"func","result":"bool"}`, "h.f()", "s.tmpl:2:4: call_failed: h.f: gone"},
+		{`"bool"`, "h.f", "the value h.f: call_failed: gone"},
+	} {
+		err := renderMain(t, `"h":{"$type":"interface","f":`+c.member+`}`, "{{ "+c.expr+" ? 1 : 0 }}", func(uint32, []laze.Arg, *laze.Call) (uint64, error) {
+			return 0, gone
+		}, new(laze.Arena), io.Discard)
+		if !errors.Is(err, gone) || err.Error() != c.want {
+			t.Errorf("%v, which holds the host's error: %v, want %s", err, errors.Is(err, gone), c.want)
+		}
+	}
+}
+
 // A host whose result does not fit the arena it writes in fails with ErrTooLarge, which stops the
 // render too_large.
 func TestResultWithoutRoomStops(t *testing.T) {

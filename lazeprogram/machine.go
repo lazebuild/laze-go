@@ -68,7 +68,8 @@ type machine struct {
 	at     [2]uint32 // the func and pc of the instruction where exec returned
 	paused paused    // where the run last paused
 	// Why a run stopped: the message of a stopRender, stopAt or stopCall, the position of a stopAt
-	// or stopCall, the code and member of a stopCall, and the sink's error of a stopRefused.
+	// or stopCall, the code and member of a stopCall, and the error of the sink of a stopRefused or of
+	// the host code that failed.
 	msg  string
 	pos  uint32
 	code string

@@ -213,7 +213,7 @@ func Instantiate(ctx context.Context, s *Set, impls ...laze.Implementation) (*In
 			case errors.Is(err, laze.ErrTooLarge):
 				return nil, fail("too_large", "")
 			case !errors.As(err, &ce):
-				return nil, fail("call_failed", err.Error())
+				err = &laze.CallError{Code: "call_failed", Message: err.Error(), Err: err}
 			}
 			return nil, fmt.Errorf("the value %s: %w", name, err)
 		}
@@ -295,7 +295,6 @@ func (e *Export) Call(ctx context.Context, member uint32, args []laze.Arg, call 
 	defer st.end()
 	err := e.run(ctx, st, call.Out, member, args, call.Limits)
 	call.Spent = st.m.spent()
-	var re *RenderError
 	switch {
 	case err == nil:
 		return 0, nil
@@ -303,8 +302,8 @@ func (e *Export) Call(ctx context.Context, member uint32, args []laze.Arg, call 
 		return 0, &laze.CallError{Code: "refused", Err: err}
 	case errors.Is(err, laze.ErrTooLarge):
 		return 0, &laze.CallError{Code: "too_large"}
-	case errors.As(err, &re) && re.Limit != "":
-		return 0, &laze.CallError{Code: string(re.Limit), Err: err}
+	case st.m.limited() != "":
+		return 0, &laze.CallError{Code: string(st.m.limited()), Err: err}
 	}
 	return 0, &laze.CallError{Code: "call_failed", Message: err.Error(), Err: err}
 }
@@ -421,7 +420,8 @@ func (e *Export) run(ctx context.Context, st *state, work *laze.Arena, member ui
 		t := i.ParamType(member, uint32(j))
 		kind := t.ArgKind()
 		if counted += 8; counted > most {
-			return &RenderError{Message: string(laze.MemoryLimit), Limit: laze.MemoryLimit}
+			m.stop = stopMemory
+			return m.stopped(in, false)
 		}
 		if a.Kind != kind {
 			return &RenderError{Message: what(uint32(j)) + " is not of its type"}
@@ -459,7 +459,8 @@ func (e *Export) run(ctx context.Context, st *state, work *laze.Arena, member ui
 		}
 		size += 8 + n
 		if counted += span; counted > most {
-			return &RenderError{Message: string(laze.MemoryLimit), Limit: laze.MemoryLimit}
+			m.stop = stopMemory
+			return m.stopped(in, false)
 		}
 		if kind != laze.ArgScalar {
 			used++
@@ -590,15 +591,16 @@ func (m *machine) stopped(in *Instance, ran bool) error {
 	p := in.set.p
 	var at uint32
 	var message string
+	err := m.err
 	switch m.stop {
 	case stopArena:
 		return laze.ErrTooLarge
 	case stopRefused:
 		return m.err
 	case stopCost, stopMemory:
-		message = string(m.limited())
+		message, err = string(m.limited()), m.limited()
 		if !ran {
-			return &RenderError{Message: message, Limit: m.limited()}
+			return &RenderError{Message: message, Err: err}
 		}
 		at = m.stoppedAt(p)
 	case stopRender:
@@ -609,27 +611,22 @@ func (m *machine) stopped(in *Instance, ran bool) error {
 		at, message = m.pos, m.code+": "+in.callees[m.host].name+": "+m.msg
 	}
 	label, line, col := sourceAt(p, at)
-	return &RenderError{Label: label.String(), Line: line, Col: col, Message: message, Limit: m.limited()}
+	return &RenderError{Label: label.String(), Line: line, Col: col, Message: message, Err: err}
 }
 
 // RenderError is why a render failed, with its place: the label of a source, and the Line and Col
 // there, from 1, Col in bytes. Line is 0 for an error at no place, such as an argument a render
-// was not given. Limit is the limit that stopped the render, whose name is then Message, or "" if
-// something else did.
+// was not given. Err, if not nil, is the cause: the laze.Limit that the render went past, whose name is
+// then Message, or the error of the host code that the render called.
 type RenderError struct {
 	Label     string
 	Line, Col uint32
 	Message   string
-	Limit     laze.Limit
+	Err       error
 }
 
-// Unwrap returns e.Limit, or nil if the render went past none.
-func (e *RenderError) Unwrap() error {
-	if e.Limit == "" {
-		return nil
-	}
-	return e.Limit
-}
+// Unwrap returns e.Err.
+func (e *RenderError) Unwrap() error { return e.Err }
 
 func (e *RenderError) Error() string {
 	if e.Line == 0 {
