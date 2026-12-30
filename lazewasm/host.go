@@ -120,7 +120,10 @@ func (h *Host) call(ctx context.Context, x laze.Interface, member uint32, args [
 			if a.Kind != laze.ArgScalar {
 				return 0, mismatch
 			}
-			params[n] = core(Result(t), a.Bits)
+			if err := t.CheckScalar(a.Bits); err != nil {
+				return 0, err
+			}
+			params[n] = core(t, a.Bits)
 			n++
 		case laze.ArgSink, laze.ArgValues, laze.ArgSource:
 			fd, err := h.Ports.Open(t, a)
@@ -159,6 +162,9 @@ func (h *Host) call(ctx context.Context, x laze.Interface, member uint32, args [
 	}
 	t, ok := x.MemberType(member)
 	inMemory := ok && t.ArgKind() != laze.ArgScalar
+	if ok && !inMemory {
+		r = core(t, r)
+	}
 	if inMemory {
 		var b []byte
 		if given[k], b, err = pair(h.guest.Memory(), uint32(r)); err != nil {
@@ -224,7 +230,7 @@ func (h *Host) Serve(ctx context.Context, impl laze.Implementation, member uint3
 		var err error
 		switch t.ArgKind() {
 		case laze.ArgScalar:
-			h.args[j] = laze.Arg{Kind: laze.ArgScalar, Bits: params[i]}
+			h.args[j] = laze.Arg{Kind: laze.ArgScalar, Bits: core(t, params[i])}
 			i++
 			continue
 		case laze.ArgSink, laze.ArgValues, laze.ArgSource:
@@ -257,7 +263,7 @@ func (h *Host) Serve(ctx context.Context, impl laze.Implementation, member uint3
 		return 0, nil
 	}
 	if t.ArgKind() == laze.ArgScalar {
-		return core(Result(t), r), nil
+		return core(t, r), nil
 	}
 	b, err := Lower(t, readResult(t, &h.out), &h.check, &h.copied)
 	if err != nil {
@@ -283,11 +289,21 @@ func (h *Host) Serve(ctx context.Context, impl laze.Implementation, member uint3
 	return 0, nil
 }
 
-// core returns the core value of type v of a scalar whose bits, as laze.Arg.Bits holds them, are
-// bits: an i32 or an f32 in the low 32 bits.
-func core(v ValType, bits uint64) uint64 {
-	if v == I32 || v == F32 {
-		return uint64(uint32(bits))
+// core returns the core value of a scalar of type t whose bits, as laze.Arg.Bits holds them, are bits.
+// An i32 or an f32 is in the low 32 bits, and an integer narrower than that is extended to it (laze
+// spec/abi.md Signature). A guest's core value may have anything in the bits above, which this clears.
+func core(t laze.Type, bits uint64) uint64 {
+	switch t.Kind() {
+	case "s8":
+		bits = uint64(int8(bits))
+	case "u8":
+		bits = uint64(uint8(bits))
+	case "s16":
+		bits = uint64(int16(bits))
+	case "u16":
+		bits = uint64(uint16(bits))
+	case "s64", "u64", "f64":
+		return bits
 	}
-	return bits
+	return uint64(uint32(bits))
 }
