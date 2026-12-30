@@ -683,6 +683,17 @@ func TestInstantiateGuardsTheArena(t *testing.T) {
 	}
 }
 
+// Flags that a set imports are read in the arena of the instance, while a render works in another.
+func TestImportedFlags(t *testing.T) {
+	answer := func(*laze.Arena, uint32, []laze.Arg) (uint64, error) { return 2, nil }
+	var out strings.Builder
+	err := renderMain(t, `"h":{"$type":"interface","v":"rights"},"rights":{"$type":"flags","flags":["r","w"]}`,
+		"{{ h.v.r ? 1 : 0 }}{{ h.v.w ? 1 : 0 }}", answer, lazetest.Arena(), &out)
+	if err != nil || out.String() != "01" {
+		t.Errorf("%q, %v", &out, err)
+	}
+}
+
 // A set that imports no values runs no code, so it needs no room and no call.
 func TestInstantiateWithoutValues(t *testing.T) {
 	_, set := loadSet(t, nil, `{"$schema":"laze:schema","$package":"example:set",

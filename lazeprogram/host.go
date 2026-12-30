@@ -411,8 +411,8 @@ func (m *machine) passed(k uint8, d uint32, pass laze.Pass, x laze.Arg) (s slot,
 		if !m.fail(ok) {
 			return slot{}, 0, false
 		}
-		binary.LittleEndian.PutUint64(m.buf[at:], x.Bits)
-		return mk(kindObject, self<<1, 0, d, uint64(at)), 0, true
+		binary.LittleEndian.PutUint64(m.mems[k][at:], x.Bits)
+		return mk(kindObject, k<<1, 0, d, uint64(at)), 0, true
 	case layout.NodeKindString, layout.NodeKindTrusted:
 		return strSlot(uint64(k), l.Offset(), l.Len()), 0, true
 	case layout.NodeKindList:
