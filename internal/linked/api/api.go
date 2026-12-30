@@ -22,7 +22,7 @@ var file []byte
 // Compiled is this package, compiled and linked to its imports.
 var Compiled = laze.Link(file, nil)
 
-// The declared types, as lazejson.Unmarshal(a, TypeX, r) takes them.
+// The declared types, as lazeprogram.NewRules and a laze.Value take them.
 var (
 	TypeBook   = laze.Type{Linked: &Compiled, Index: 0}
 	TypeBoxed  = laze.Type{Linked: &Compiled, Index: 1}
@@ -46,6 +46,9 @@ func NewBook(a *laze.Arena) (Book, error) {
 func (x Book) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, View: x.VIEW}
 }
+
+// WRAP returns the Book at v.
+func (Book) WRAP(v laze.View) Book { return Book{VIEW: v} }
 
 func (x Book) Title() laze.String     { return x.VIEW.Str(0) }
 func (x Book) SetTitle(v laze.String) { x.VIEW.PutStr(0, v) }
@@ -81,6 +84,9 @@ func NewDims(a *laze.Arena) (Dims, error) {
 func (x Dims) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, View: x.VIEW}
 }
+
+// WRAP returns the Dims at v.
+func (Dims) WRAP(v laze.View) Dims { return Dims{VIEW: v} }
 
 // Len returns the number of elements. At returns element i, and panics if i is out of range.
 func (x Dims) Len() uint32           { return 3 }
@@ -131,6 +137,9 @@ func NewLabels(a *laze.Arena) (Labels, error) {
 func (x Labels) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 5}, View: x.VIEW}
 }
+
+// WRAP returns the Labels at v.
+func (Labels) WRAP(v laze.View) Labels { return Labels{VIEW: v} }
 
 // Len returns the number of elements. At returns element i, and panics if i is out of range.
 func (x Labels) Len() uint32                 { return 1 }

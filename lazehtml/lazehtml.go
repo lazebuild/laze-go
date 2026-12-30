@@ -21,7 +21,7 @@ var file []byte
 // Compiled is this package, compiled and linked to its imports.
 var Compiled = laze.Link(file, nil)
 
-// The declared types, as lazejson.Unmarshal(a, TypeX, r) takes them.
+// The declared types, as lazeprogram.NewRules and a laze.Value take them.
 var (
 	TypeFilter      = laze.Type{Linked: &Compiled, Index: 0}
 	TypeHtml        = laze.Type{Linked: &Compiled, Index: 1}
@@ -67,6 +67,9 @@ func NewReport(a *laze.Arena) (Report, error) {
 func (x Report) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, View: x.VIEW}
 }
+
+// WRAP returns the Report at v.
+func (Report) WRAP(v laze.View) Report { return Report{VIEW: v} }
 
 // The label of the hole's source.
 func (x Report) Label() laze.String { return x.VIEW.Str(0) }

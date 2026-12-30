@@ -38,7 +38,7 @@ func _() {
 	_ = map[bool]int{false: 0, program.SchemaHash == "sha256:78e7b61885e10b651bb2a7ab5f22057321ac4eb76b7e6300eed87a7430fdc3f8": 1}
 }
 
-// The declared types, as lazejson.Unmarshal(a, TypeX, r) takes them.
+// The declared types, as lazeprogram.NewRules and a laze.Value take them.
 var (
 	TypeDecodeResult  = laze.Type{Linked: &Compiled, Index: 1}
 	TypeDecoded       = laze.Type{Linked: &Compiled, Index: 2}
@@ -71,6 +71,9 @@ func NewDecodeResult(a *laze.Arena) (DecodeResult, error) {
 func (x DecodeResult) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 1}, View: x.VIEW}
 }
+
+// WRAP returns the DecodeResult at v.
+func (DecodeResult) WRAP(v laze.View) DecodeResult { return DecodeResult{VIEW: v} }
 
 // Ok returns the payload, if the value is the "ok" case.
 func (x DecodeResult) Ok() (Decoded, bool) {
@@ -112,6 +115,9 @@ func (x Decoded) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, View: x.VIEW}
 }
 
+// WRAP returns the Decoded at v.
+func (Decoded) WRAP(v laze.View) Decoded { return Decoded{VIEW: v} }
+
 // The value's offset in the arena.
 func (x Decoded) Off() uint32 { return x.VIEW.U32(0) }
 
@@ -139,6 +145,9 @@ func NewDiagnostic(a *laze.Arena) (Diagnostic, error) {
 func (x Diagnostic) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 3}, View: x.VIEW}
 }
+
+// WRAP returns the Diagnostic at v.
+func (Diagnostic) WRAP(v laze.View) Diagnostic { return Diagnostic{VIEW: v} }
 
 func (x Diagnostic) Severity() Severity     { return Severity(x.VIEW.U8(0)) }
 func (x Diagnostic) SetSeverity(v Severity) { x.VIEW.PutU8(0, uint8(v)) }
@@ -180,6 +189,9 @@ func (x Generated) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 4}, View: x.VIEW}
 }
 
+// WRAP returns the Generated at v.
+func (Generated) WRAP(v laze.View) Generated { return Generated{VIEW: v} }
+
 // The path of the code, which never leads out of the directory.
 func (x Generated) Path() laze.String { return x.VIEW.Str(0) }
 
@@ -204,6 +216,9 @@ func NewJsonError(a *laze.Arena) (JsonError, error) {
 func (x JsonError) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 6}, View: x.VIEW}
 }
+
+// WRAP returns the JsonError at v.
+func (JsonError) WRAP(v laze.View) JsonError { return JsonError{VIEW: v} }
 
 // The error's code, such as `duplicate_key`.
 func (x JsonError) Code() laze.String { return x.VIEW.Str(0) }
@@ -239,6 +254,9 @@ func (x LayoutError) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 7}, View: x.VIEW}
 }
 
+// WRAP returns the LayoutError at v.
+func (LayoutError) WRAP(v laze.View) LayoutError { return LayoutError{VIEW: v} }
+
 // The error's code, such as `out_of_bounds`.
 func (x LayoutError) Code() laze.String { return x.VIEW.Str(0) }
 
@@ -267,6 +285,9 @@ func (x Link) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 8}, View: x.VIEW}
 }
 
+// WRAP returns the Link at v.
+func (Link) WRAP(v laze.View) Link { return Link{VIEW: v} }
+
 // The package's name, with or without its version.
 func (x Link) Package() laze.String { return x.VIEW.Str(0) }
 
@@ -294,6 +315,9 @@ func NewLinked(a *laze.Arena) (Linked, error) {
 func (x Linked) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 9}, View: x.VIEW}
 }
+
+// WRAP returns the Linked at v.
+func (Linked) WRAP(v laze.View) Linked { return Linked{VIEW: v} }
 
 // Its `.laze` file, which holds its document, layout, program and hash (`bundle.md`).
 func (x Linked) File() Uint8List { return Uint8List{L: x.VIEW.List(0)} }
@@ -345,6 +369,9 @@ func (x Param) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 11}, View: x.VIEW}
 }
 
+// WRAP returns the Param at v.
+func (Param) WRAP(v laze.View) Param { return Param{VIEW: v} }
+
 func (x Param) Name() laze.String     { return x.VIEW.Str(0) }
 func (x Param) SetName(v laze.String) { x.VIEW.PutStr(0, v) }
 
@@ -366,6 +393,9 @@ func NewResolveError(a *laze.Arena) (ResolveError, error) {
 func (x ResolveError) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 12}, View: x.VIEW}
 }
+
+// WRAP returns the ResolveError at v.
+func (ResolveError) WRAP(v laze.View) ResolveError { return ResolveError{VIEW: v} }
 
 // The package name of the document at fault.
 func (x ResolveError) Package() laze.String { return x.VIEW.Str(0) }
@@ -429,6 +459,9 @@ func (x SourceFile) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 16}, View: x.VIEW}
 }
 
+// WRAP returns the SourceFile at v.
+func (SourceFile) WRAP(v laze.View) SourceFile { return SourceFile{VIEW: v} }
+
 // Its label, such as its path in the set, which an error names.
 func (x SourceFile) Label() laze.String { return x.VIEW.Str(0) }
 
@@ -453,6 +486,9 @@ func NewTemplateError(a *laze.Arena) (TemplateError, error) {
 func (x TemplateError) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 17}, View: x.VIEW}
 }
+
+// WRAP returns the TemplateError at v.
+func (TemplateError) WRAP(v laze.View) TemplateError { return TemplateError{VIEW: v} }
 
 // The file at fault, or empty.
 func (x TemplateError) Label() laze.String { return x.VIEW.Str(0) }
@@ -491,6 +527,9 @@ func (x TypeRef) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 19}, View: x.VIEW}
 }
 
+// WRAP returns the TypeRef at v.
+func (TypeRef) WRAP(v laze.View) TypeRef { return TypeRef{VIEW: v} }
+
 // The place of its schema in the list.
 func (x TypeRef) Schema() uint32 { return x.VIEW.U32(0) }
 
@@ -518,6 +557,9 @@ func NewViolation(a *laze.Arena) (Violation, error) {
 func (x Violation) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 21}, View: x.VIEW}
 }
+
+// WRAP returns the Violation at v.
+func (Violation) WRAP(v laze.View) Violation { return Violation{VIEW: v} }
 
 // The rule's id.
 func (x Violation) Rule() laze.String { return x.VIEW.Str(0) }
@@ -600,6 +642,9 @@ func (x StringOption) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 23}, View: x.VIEW}
 }
 
+// WRAP returns the StringOption at v.
+func (StringOption) WRAP(v laze.View) StringOption { return StringOption{VIEW: v} }
+
 // Get returns the value, if there is one.
 func (x StringOption) Get() (laze.String, bool) {
 	return x.VIEW.Str(4), x.VIEW.U8(0) != 0
@@ -669,6 +714,9 @@ func (x JsonEncodeResult) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 30}, View: x.VIEW}
 }
 
+// WRAP returns the JsonEncodeResult at v.
+func (JsonEncodeResult) WRAP(v laze.View) JsonEncodeResult { return JsonEncodeResult{VIEW: v} }
+
 // Ok returns the payload, if the value is the "ok" case.
 func (x JsonEncodeResult) Ok() (Uint8List, bool) {
 	return Uint8List{L: x.VIEW.List(4)}, x.VIEW.U8(0) == 0
@@ -706,6 +754,9 @@ func NewJsonEncodeToResult(a *laze.Arena) (JsonEncodeToResult, error) {
 func (x JsonEncodeToResult) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 35}, View: x.VIEW}
 }
+
+// WRAP returns the JsonEncodeToResult at v.
+func (JsonEncodeToResult) WRAP(v laze.View) JsonEncodeToResult { return JsonEncodeToResult{VIEW: v} }
 
 // Ok reports whether the value is the "ok" case.
 func (x JsonEncodeToResult) Ok() bool { return x.VIEW.U8(0) == 0 }
@@ -831,6 +882,9 @@ func (x SchemasBuildResult) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 41}, View: x.VIEW}
 }
 
+// WRAP returns the SchemasBuildResult at v.
+func (SchemasBuildResult) WRAP(v laze.View) SchemasBuildResult { return SchemasBuildResult{VIEW: v} }
+
 // Ok returns the payload, if the value is the "ok" case.
 func (x SchemasBuildResult) Ok() (LinkedList, bool) {
 	return LinkedList{L: x.VIEW.List(4)}, x.VIEW.U8(0) == 0
@@ -907,6 +961,11 @@ func NewTemplatesCompileResult(a *laze.Arena) (TemplatesCompileResult, error) {
 // VALUE returns x as a value of its type.
 func (x TemplatesCompileResult) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 46}, View: x.VIEW}
+}
+
+// WRAP returns the TemplatesCompileResult at v.
+func (TemplatesCompileResult) WRAP(v laze.View) TemplatesCompileResult {
+	return TemplatesCompileResult{VIEW: v}
 }
 
 // Ok returns the payload, if the value is the "ok" case.
@@ -1026,6 +1085,11 @@ func (x TemplatesGenerateResult) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 51}, View: x.VIEW}
 }
 
+// WRAP returns the TemplatesGenerateResult at v.
+func (TemplatesGenerateResult) WRAP(v laze.View) TemplatesGenerateResult {
+	return TemplatesGenerateResult{VIEW: v}
+}
+
 // Ok returns the payload, if the value is the "ok" case.
 func (x TemplatesGenerateResult) Ok() (Generated, bool) {
 	return Generated{VIEW: x.VIEW.At(4)}, x.VIEW.U8(0) == 0
@@ -1062,6 +1126,11 @@ func NewValuesValidateResult(a *laze.Arena) (ValuesValidateResult, error) {
 // VALUE returns x as a value of its type.
 func (x ValuesValidateResult) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 54}, View: x.VIEW}
+}
+
+// WRAP returns the ValuesValidateResult at v.
+func (ValuesValidateResult) WRAP(v laze.View) ValuesValidateResult {
+	return ValuesValidateResult{VIEW: v}
 }
 
 // Ok returns the payload, if the value is the "ok" case.
@@ -1101,6 +1170,9 @@ func NewValuesCheckResult(a *laze.Arena) (ValuesCheckResult, error) {
 func (x ValuesCheckResult) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 58}, View: x.VIEW}
 }
+
+// WRAP returns the ValuesCheckResult at v.
+func (ValuesCheckResult) WRAP(v laze.View) ValuesCheckResult { return ValuesCheckResult{VIEW: v} }
 
 // Ok reports whether the value is the "ok" case.
 func (x ValuesCheckResult) Ok() bool { return x.VIEW.U8(0) == 0 }

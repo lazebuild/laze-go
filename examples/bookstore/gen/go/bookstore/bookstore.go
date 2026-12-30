@@ -23,7 +23,7 @@ var file []byte
 // Compiled is this package, compiled and linked to its imports.
 var Compiled = laze.Link(file, nil)
 
-// The declared types, as lazejson.Unmarshal(a, TypeX, r) takes them.
+// The declared types, as lazeprogram.NewRules and a laze.Value take them.
 var (
 	TypeAuthor         = laze.Type{Linked: &Compiled, Index: 0}
 	TypeBook           = laze.Type{Linked: &Compiled, Index: 1}
@@ -47,6 +47,9 @@ func (x Author) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, View: x.VIEW}
 }
 
+// WRAP returns the Author at v.
+func (Author) WRAP(v laze.View) Author { return Author{VIEW: v} }
+
 func (x Author) GivenName() laze.String     { return x.VIEW.Str(0) }
 func (x Author) SetGivenName(v laze.String) { x.VIEW.PutStr(0, v) }
 
@@ -68,6 +71,9 @@ func NewBook(a *laze.Arena) (Book, error) {
 func (x Book) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 1}, View: x.VIEW}
 }
+
+// WRAP returns the Book at v.
+func (Book) WRAP(v laze.View) Book { return Book{VIEW: v} }
 
 // The resource name: `publishers/{publisher_id}/books/{book_id}`.
 func (x Book) Path() laze.String { return x.VIEW.Str(0) }
@@ -134,6 +140,9 @@ func (x Error) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 4}, View: x.VIEW}
 }
 
+// WRAP returns the Error at v.
+func (Error) WRAP(v laze.View) Error { return Error{VIEW: v} }
+
 func (x Error) Code() Code     { return Code(x.VIEW.U8(0)) }
 func (x Error) SetCode(v Code) { x.VIEW.PutU8(0, uint8(v)) }
 
@@ -159,6 +168,9 @@ func (x GetBookRequest) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 5}, View: x.VIEW}
 }
 
+// WRAP returns the GetBookRequest at v.
+func (GetBookRequest) WRAP(v laze.View) GetBookRequest { return GetBookRequest{VIEW: v} }
+
 // The `path` of the book to get.
 func (x GetBookRequest) Path() laze.String { return x.VIEW.Str(0) }
 
@@ -178,6 +190,9 @@ func NewGetBookResult(a *laze.Arena) (GetBookResult, error) {
 func (x GetBookResult) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 6}, View: x.VIEW}
 }
+
+// WRAP returns the GetBookResult at v.
+func (GetBookResult) WRAP(v laze.View) GetBookResult { return GetBookResult{VIEW: v} }
 
 // Ok returns the payload, if the value is the "ok" case.
 func (x GetBookResult) Ok() (Book, bool) {
@@ -303,6 +318,9 @@ func NewBookOption(a *laze.Arena) (BookOption, error) {
 func (x BookOption) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 13}, View: x.VIEW}
 }
+
+// WRAP returns the BookOption at v.
+func (BookOption) WRAP(v laze.View) BookOption { return BookOption{VIEW: v} }
 
 // Get returns the value, if there is one.
 func (x BookOption) Get() (Book, bool) {

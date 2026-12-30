@@ -120,11 +120,11 @@ func checkBuilt(t *testing.T, ops []op) {
 		doc.WriteString(`"` + f.name + `":` + f.text(ops))
 	}
 	doc.WriteByte('}')
-	decoded, err := lazejson.Unmarshal(lazetest.Arena(), TypeKeys, bytes.NewReader(doc.Bytes()))
+	decoded, err := lazejson.Unmarshal(lazetest.Arena(), laze.Value{Type: TypeKeys}, bytes.NewReader(doc.Bytes()))
 	if err != nil {
 		t.Fatalf("%s: %v", doc.Bytes(), err)
 	}
-	if err := laze.Validate(lazetest.Arena(), built.VALUE()); err != nil {
+	if err := laze.Validate(lazetest.Arena(), built); err != nil {
 		t.Fatalf("built: %v", err)
 	}
 	want := lazetest.Must(lazetest.Copy(lazetest.Arena(), decoded)).View.Arena.Bytes()
@@ -236,7 +236,7 @@ func BenchmarkMap10k(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
 			a.Reset()
-			if _, err := lazejson.Unmarshal(a, TypeKeys, bytes.NewReader(doc.Bytes())); err != nil {
+			if _, err := lazejson.Unmarshal(a, laze.Value{Type: TypeKeys}, bytes.NewReader(doc.Bytes())); err != nil {
 				b.Fatal(err)
 			}
 		}

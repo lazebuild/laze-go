@@ -89,7 +89,7 @@ func setRack(a *laze.Arena) Rack {
 // TestBuilders builds a shelf with builders and checks it against the same shelf with its lists
 // made by NewXList and Set, and decoded.
 func TestBuilders(t *testing.T) {
-	decoded, err := lazejson.Unmarshal(lazetest.Arena(), TypeRack, strings.NewReader(rackText))
+	decoded, err := lazejson.Unmarshal(lazetest.Arena(), laze.Value{Type: TypeRack}, strings.NewReader(rackText))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestBuilders(t *testing.T) {
 		"built": builtRack(lazetest.Arena()),
 		"set":   setRack(lazetest.Arena()),
 	} {
-		if err := laze.Validate(lazetest.Arena(), s.VALUE()); err != nil {
+		if err := laze.Validate(lazetest.Arena(), s); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		if got := lazetest.Must(lazetest.Copy(lazetest.Arena(), s.VALUE())).View.Arena.Bytes(); !bytes.Equal(got, want) {
@@ -149,18 +149,18 @@ func TestUnmarshalDuringBuild(t *testing.T) {
 	au := BuildAuthorList(a)
 	lazetest.Must(au.Append()).SetGivenName(str(a, "A"))
 	in := strings.NewReader(`{"path":"p","isbn":["x"],"price":1,"published":false,"edition":0,"author":[{"givenName":"g","familyName":"f"}]}`)
-	v, err := lazejson.Unmarshal(a, TypeBook, in)
+	v, err := lazejson.Unmarshal(a, Book{}, in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	big := strings.NewReader(`{"path":"` + strings.Repeat("x", 1<<12) + `"}`)
 	var je *lazejson.Error
-	if _, err := lazejson.Unmarshal(a, TypeBook, big); !errors.As(err, &je) || je.Code != "too_large" {
+	if _, err := lazejson.Unmarshal(a, Book{}, big); !errors.As(err, &je) || je.Code != "too_large" {
 		t.Fatalf("big: %v", err)
 	}
 	lazetest.Must(au.Append()).SetFamilyName(str(a, "B"))
 	b.SetAuthor(lazetest.Must(au.Finish()))
-	if err := laze.Validate(lazetest.Arena(), b.VALUE()); err != nil {
+	if err := laze.Validate(lazetest.Arena(), b); err != nil {
 		t.Fatal(err)
 	}
 	if err := laze.Validate(lazetest.Arena(), v); err != nil {
@@ -179,17 +179,17 @@ func TestStagedValue(t *testing.T) {
 	au := BuildAuthorList(a)
 	e := lazetest.Must(au.Append())
 	e.SetGivenName(str(a, "x"))
-	if err := laze.Validate(a, e.VALUE()); err != nil {
+	if err := laze.Validate(a, e); err != nil {
 		t.Errorf("Validate: %v", err)
 	}
 	var text strings.Builder
-	if err := lazejson.Marshal(&text, a, e.VALUE()); err != nil || text.String() != `{"givenName":"x","familyName":""}` {
+	if err := lazejson.Marshal(&text, a, e); err != nil || text.String() != `{"givenName":"x","familyName":""}` {
 		t.Errorf("Marshal: %s, %v", &text, err)
 	}
 	b.SetAuthor(lazetest.Must(au.Finish()))
 	d := lazetest.Must(NewBook(a))
 	_ = BuildAuthorList(a)
-	if err := laze.Validate(a, d.VALUE()); err != nil {
+	if err := laze.Validate(a, d); err != nil {
 		t.Errorf("book with a dropped empty builder: %v", err)
 	}
 }

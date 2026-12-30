@@ -53,7 +53,7 @@ func everyOp(t *testing.T) []op {
 			case "user":
 				name := strings.Repeat("aé<", int(args[0].Bits))
 				user, _ := iface.MemberType(member)
-				v, err := lazejson.Unmarshal(a, user, strings.NewReader(`{"name":"`+name+`","tags":{"b":2,"a":1},"by":"`+name+`"}`))
+				v, err := lazejson.Unmarshal(a, laze.Value{Type: user}, strings.NewReader(`{"name":"`+name+`","tags":{"b":2,"a":1},"by":"`+name+`"}`))
 				return v.View.Arg().Bits, err
 			case "text":
 				return text(a, string(args[0].List().Bytes())+"!")
@@ -89,14 +89,14 @@ func everyOp(t *testing.T) []op {
 		iface, _ := pkg.Interface("h")
 		e, _ := lazetest.Must(lazeprogram.Instantiate(context.Background(), lazetest.Arena(), set, host(iface))).Export("page")
 		es, _ := pkg.Lookup("entries")
-		x := lazetest.Must(lazejson.Unmarshal(lazetest.Arena(), es, strings.NewReader(`{"es":{`+strings.Join(entries, ",")+`}}`)))
+		x := lazetest.Must(lazejson.Unmarshal(lazetest.Arena(), laze.Value{Type: es}, strings.NewReader(`{"es":{`+strings.Join(entries, ",")+`}}`)))
 		ops = append(ops, op{body, func(a *laze.Arena) (string, error) {
 			// A report may come before the output that precedes its hole.
 			var out, reported strings.Builder
 			sink := writerFunc(func(b []byte) (int, error) { defer fill(a); return out.Write(b) })
-			reports := laze.ValuesFunc(func(v laze.View) error {
+			reports := laze.ValuesFunc(func(r lazehtml.Report) error {
 				defer fill(a)
-				reported.WriteString(lazehtml.Report{VIEW: v}.String())
+				reported.WriteString(r.String())
 				return nil
 			})
 			err := render(e, a, laze.Arg{Bits: 700}, x.View.Arg(), laze.Arg{Stream: sink}, laze.Arg{Stream: reports})

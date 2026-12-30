@@ -22,7 +22,7 @@ var file []byte
 // Compiled is this package, compiled and linked to its imports.
 var Compiled = laze.Link(file, nil)
 
-// The declared types, as lazejson.Unmarshal(a, TypeX, r) takes them.
+// The declared types, as lazeprogram.NewRules and a laze.Value take them.
 var (
 	TypeAlphabet      = laze.Type{Linked: &Compiled, Index: 0}
 	TypeInterfaceDecl = laze.Type{Linked: &Compiled, Index: 1}
@@ -87,6 +87,9 @@ func (x InterfaceDecl) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 1}, View: x.VIEW}
 }
 
+// WRAP returns the InterfaceDecl at v.
+func (InterfaceDecl) WRAP(v laze.View) InterfaceDecl { return InterfaceDecl{VIEW: v} }
+
 // The node of its declaration.
 func (x InterfaceDecl) Node() uint32 { return x.VIEW.U32(0) }
 
@@ -114,6 +117,9 @@ func NewLayout(a *laze.Arena) (Layout, error) {
 func (x Layout) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, View: x.VIEW}
 }
+
+// WRAP returns the Layout at v.
+func (Layout) WRAP(v laze.View) Layout { return Layout{VIEW: v} }
 
 // The hash of each schema it uses, one per `$use` entry, in alias order. Two aliases of one package are two entries.
 func (x Layout) Imports() StringList { return StringList{L: x.VIEW.List(0)} }
@@ -172,6 +178,9 @@ func NewMember(a *laze.Arena) (Member, error) {
 func (x Member) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 3}, View: x.VIEW}
 }
+
+// WRAP returns the Member at v.
+func (Member) WRAP(v laze.View) Member { return Member{VIEW: v} }
 
 // The member's name.
 func (x Member) Name() laze.String { return x.VIEW.Str(0) }
@@ -232,6 +241,9 @@ func (x MemberParam) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 5}, View: x.VIEW}
 }
 
+// WRAP returns the MemberParam at v.
+func (MemberParam) WRAP(v laze.View) MemberParam { return MemberParam{VIEW: v} }
+
 // The param's name.
 func (x MemberParam) Name() laze.String { return x.VIEW.Str(0) }
 
@@ -261,6 +273,9 @@ func NewNode(a *laze.Arena) (Node, error) {
 func (x Node) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 6}, View: x.VIEW}
 }
+
+// WRAP returns the Node at v.
+func (Node) WRAP(v laze.View) Node { return Node{VIEW: v} }
 
 // The kind of the type, or of a declaration that is not a type.
 func (x Node) Kind() NodeKind { return NodeKind(x.VIEW.U8(0)) }
@@ -319,6 +334,9 @@ func NewNodeBase(a *laze.Arena) (NodeBase, error) {
 func (x NodeBase) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 7}, View: x.VIEW}
 }
+
+// WRAP returns the NodeBase at v.
+func (NodeBase) WRAP(v laze.View) NodeBase { return NodeBase{VIEW: v} }
 
 // NodeBaseCase is a case of NodeBase.
 type NodeBaseCase uint32
@@ -396,6 +414,9 @@ func (x NodeCheck) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 8}, View: x.VIEW}
 }
 
+// WRAP returns the NodeCheck at v.
+func (NodeCheck) WRAP(v laze.View) NodeCheck { return NodeCheck{VIEW: v} }
+
 // Where the part starts in the record or tuple, in bytes.
 func (x NodeCheck) Offset() uint32 { return x.VIEW.U32(0) }
 
@@ -436,6 +457,9 @@ func (x NodeElem) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 9}, View: x.VIEW}
 }
 
+// WRAP returns the NodeElem at v.
+func (NodeElem) WRAP(v laze.View) NodeElem { return NodeElem{VIEW: v} }
+
 // The node of the element of a list, of the entry of a map, which is a tuple of the key and the value, of the payload of an option or box, or of what a sink writes or a source reads.
 func (x NodeElem) Type() uint32 { return x.VIEW.U32(0) }
 
@@ -463,6 +487,9 @@ func NewNodeField(a *laze.Arena) (NodeField, error) {
 func (x NodeField) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 10}, View: x.VIEW}
 }
+
+// WRAP returns the NodeField at v.
+func (NodeField) WRAP(v laze.View) NodeField { return NodeField{VIEW: v} }
 
 // Where the field starts in the value, in bytes.
 func (x NodeField) Offset() uint32 { return x.VIEW.U32(0) }
@@ -492,6 +519,9 @@ func (x NodeImport) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 11}, View: x.VIEW}
 }
 
+// WRAP returns the NodeImport at v.
+func (NodeImport) WRAP(v laze.View) NodeImport { return NodeImport{VIEW: v} }
+
 // The index of the schema in `imports`.
 func (x NodeImport) From() uint32 { return x.VIEW.U32(0) }
 
@@ -519,6 +549,9 @@ func NewNodeJson(a *laze.Arena) (NodeJson, error) {
 func (x NodeJson) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 12}, View: x.VIEW}
 }
+
+// WRAP returns the NodeJson at v.
+func (NodeJson) WRAP(v laze.View) NodeJson { return NodeJson{VIEW: v} }
 
 // The JSON name of each field, case or flag, by its index (`layout.md` Names).
 func (x NodeJson) Names() StringList { return StringList{L: x.VIEW.List(0)} }
@@ -678,6 +711,9 @@ func (x NodeRecord) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 14}, View: x.VIEW}
 }
 
+// WRAP returns the NodeRecord at v.
+func (NodeRecord) WRAP(v laze.View) NodeRecord { return NodeRecord{VIEW: v} }
+
 // The fields of a record, the items of a tuple, or the key and the value of a map's entry, in order.
 func (x NodeRecord) Fields() NodeFieldList { return NodeFieldList{L: x.VIEW.List(0)} }
 
@@ -705,6 +741,9 @@ func NewNodeShape(a *laze.Arena) (NodeShape, error) {
 func (x NodeShape) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 15}, View: x.VIEW}
 }
+
+// WRAP returns the NodeShape at v.
+func (NodeShape) WRAP(v laze.View) NodeShape { return NodeShape{VIEW: v} }
 
 // NodeShapeCase is a case of NodeShape.
 type NodeShapeCase uint32
@@ -826,6 +865,9 @@ func (x NodeVariant) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 16}, View: x.VIEW}
 }
 
+// WRAP returns the NodeVariant at v.
+func (NodeVariant) WRAP(v laze.View) NodeVariant { return NodeVariant{VIEW: v} }
+
 // The node of each case's payload, or none for a case without one: the cases of a variant, or `ok` then `error` for a result.
 func (x NodeVariant) Cases() Uint32OptionList { return Uint32OptionList{L: x.VIEW.List(0)} }
 
@@ -853,6 +895,9 @@ func NewWorldDecl(a *laze.Arena) (WorldDecl, error) {
 func (x WorldDecl) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 17}, View: x.VIEW}
 }
+
+// WRAP returns the WorldDecl at v.
+func (WorldDecl) WRAP(v laze.View) WorldDecl { return WorldDecl{VIEW: v} }
 
 // The node of its declaration.
 func (x WorldDecl) Node() uint32 { return x.VIEW.U32(0) }
@@ -887,6 +932,9 @@ func NewWorldEntry(a *laze.Arena) (WorldEntry, error) {
 func (x WorldEntry) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 18}, View: x.VIEW}
 }
+
+// WRAP returns the WorldEntry at v.
+func (WorldEntry) WRAP(v laze.View) WorldEntry { return WorldEntry{VIEW: v} }
 
 // 0 for an interface of the world's own package. Otherwise 1 plus the index in `imports` of the package that declares it.
 func (x WorldEntry) Package() uint32 { return x.VIEW.U32(0) }
@@ -1084,6 +1132,9 @@ func NewUint8List32(a *laze.Arena) (Uint8List32, error) {
 func (x Uint8List32) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 23}, View: x.VIEW}
 }
+
+// WRAP returns the Uint8List32 at v.
+func (Uint8List32) WRAP(v laze.View) Uint8List32 { return Uint8List32{VIEW: v} }
 
 // Len returns the number of elements. At returns element i, and panics if i is out of range.
 func (x Uint8List32) Len() uint32           { return 32 }
@@ -1293,6 +1344,9 @@ func (x Uint32Option) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 28}, View: x.VIEW}
 }
 
+// WRAP returns the Uint32Option at v.
+func (Uint32Option) WRAP(v laze.View) Uint32Option { return Uint32Option{VIEW: v} }
+
 // Get returns the value, if there is one.
 func (x Uint32Option) Get() (uint32, bool) {
 	return x.VIEW.U32(4), x.VIEW.U8(0) != 0
@@ -1320,6 +1374,9 @@ func NewNodeJsonBoxOption(a *laze.Arena) (NodeJsonBoxOption, error) {
 func (x NodeJsonBoxOption) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 30}, View: x.VIEW}
 }
+
+// WRAP returns the NodeJsonBoxOption at v.
+func (NodeJsonBoxOption) WRAP(v laze.View) NodeJsonBoxOption { return NodeJsonBoxOption{VIEW: v} }
 
 // Get returns the value, if there is one.
 func (x NodeJsonBoxOption) Get() (NodeJsonBox, bool) {
@@ -1407,6 +1464,9 @@ func (x StringOption) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 36}, View: x.VIEW}
 }
 
+// WRAP returns the StringOption at v.
+func (StringOption) WRAP(v laze.View) StringOption { return StringOption{VIEW: v} }
+
 // Get returns the value, if there is one.
 func (x StringOption) Get() (laze.String, bool) {
 	return x.VIEW.Str(4), x.VIEW.U8(0) != 0
@@ -1477,6 +1537,9 @@ func NewAlphabetOption(a *laze.Arena) (AlphabetOption, error) {
 func (x AlphabetOption) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 39}, View: x.VIEW}
 }
+
+// WRAP returns the AlphabetOption at v.
+func (AlphabetOption) WRAP(v laze.View) AlphabetOption { return AlphabetOption{VIEW: v} }
 
 // Get returns the value, if there is one.
 func (x AlphabetOption) Get() (Alphabet, bool) {

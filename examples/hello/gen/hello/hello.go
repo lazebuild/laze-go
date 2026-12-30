@@ -21,7 +21,7 @@ var file []byte
 // Compiled is this package, compiled and linked to its imports.
 var Compiled = laze.Link(file, nil)
 
-// The declared types, as lazejson.Unmarshal(a, TypeX, r) takes them.
+// The declared types, as lazeprogram.NewRules and a laze.Value take them.
 var (
 	TypeReply = laze.Type{Linked: &Compiled, Index: 2}
 	TypeUser  = laze.Type{Linked: &Compiled, Index: 3}
@@ -41,6 +41,9 @@ func (x Reply) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, View: x.VIEW}
 }
 
+// WRAP returns the Reply at v.
+func (Reply) WRAP(v laze.View) Reply { return Reply{VIEW: v} }
+
 func (x Reply) Greeting() laze.String     { return x.VIEW.Str(0) }
 func (x Reply) SetGreeting(v laze.String) { x.VIEW.PutStr(0, v) }
 
@@ -57,6 +60,9 @@ func NewUser(a *laze.Arena) (User, error) {
 func (x User) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 3}, View: x.VIEW}
 }
+
+// WRAP returns the User at v.
+func (User) WRAP(v laze.View) User { return User{VIEW: v} }
 
 func (x User) Name() laze.String     { return x.VIEW.Str(0) }
 func (x User) SetName(v laze.String) { x.VIEW.PutStr(0, v) }

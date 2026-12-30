@@ -175,7 +175,7 @@ func (p *port) Put(v laze.View) error {
 	p.value = laze.Arena(arena.Make((*arena.Arena)(&state.a).Free(), 0))
 	to, err := p.of.New(&p.value)
 	if err == nil {
-		err = laze.CopyAt(to, laze.Value{Type: p.of, View: v})
+		err = laze.CopyAt(laze.Value{Type: p.of, View: to}, laze.Value{Type: p.of, View: v})
 	}
 	if err != nil {
 		return err

@@ -22,7 +22,7 @@ var file []byte
 // Compiled is this package, compiled and linked to its imports.
 var Compiled = laze.Link(file, nil)
 
-// The declared types, as lazejson.Unmarshal(a, TypeX, r) takes them.
+// The declared types, as lazeprogram.NewRules and a laze.Value take them.
 var (
 	TypeCard     = laze.Type{Linked: &Compiled, Index: 0}
 	TypeEmployee = laze.Type{Linked: &Compiled, Index: 1}
@@ -46,6 +46,9 @@ func NewCard(a *laze.Arena) (Card, error) {
 func (x Card) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, View: x.VIEW}
 }
+
+// WRAP returns the Card at v.
+func (Card) WRAP(v laze.View) Card { return Card{VIEW: v} }
 
 func (x Card) Line1() laze.String     { return x.VIEW.Str(0) }
 func (x Card) SetLine1(v laze.String) { x.VIEW.PutStr(0, v) }
@@ -88,6 +91,9 @@ func (x Employee) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 1}, View: x.VIEW}
 }
 
+// WRAP returns the Employee at v.
+func (Employee) WRAP(v laze.View) Employee { return Employee{VIEW: v} }
+
 func (x Employee) Profile() Profile { return Profile{VIEW: x.VIEW} }
 
 func (x Employee) Manager() EmployeeBoxOption { return EmployeeBoxOption{VIEW: x.VIEW.At(40)} }
@@ -105,6 +111,9 @@ func NewLookup(a *laze.Arena) (Lookup, error) {
 func (x Lookup) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, View: x.VIEW}
 }
+
+// WRAP returns the Lookup at v.
+func (Lookup) WRAP(v laze.View) Lookup { return Lookup{VIEW: v} }
 
 // Ok returns the payload, if the value is the "ok" case.
 //
@@ -153,6 +162,9 @@ func NewProfile(a *laze.Arena) (Profile, error) {
 func (x Profile) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 3}, View: x.VIEW}
 }
+
+// WRAP returns the Profile at v.
+func (Profile) WRAP(v laze.View) Profile { return Profile{VIEW: v} }
 
 func (x Profile) Id() uint64     { return x.VIEW.U64(0) }
 func (x Profile) SetId(v uint64) { x.VIEW.PutU64(0, v) }
@@ -218,6 +230,9 @@ func (x Status) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 5}, View: x.VIEW}
 }
 
+// WRAP returns the Status at v.
+func (Status) WRAP(v laze.View) Status { return Status{VIEW: v} }
+
 // StatusCase is a case of Status.
 type StatusCase uint32
 
@@ -267,6 +282,9 @@ func NewEmployeeBoxOption(a *laze.Arena) (EmployeeBoxOption, error) {
 func (x EmployeeBoxOption) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 7}, View: x.VIEW}
 }
+
+// WRAP returns the EmployeeBoxOption at v.
+func (EmployeeBoxOption) WRAP(v laze.View) EmployeeBoxOption { return EmployeeBoxOption{VIEW: v} }
 
 // Get returns the value, if there is one.
 func (x EmployeeBoxOption) Get() (EmployeeBox, bool) {

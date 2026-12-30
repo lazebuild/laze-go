@@ -73,7 +73,7 @@ func TestMapKeys(t *testing.T) {
 				t.Errorf("r: get %q", k)
 			}
 		}
-		if err := laze.Validate(lazetest.Arena(), x.VALUE()); err != nil {
+		if err := laze.Validate(lazetest.Arena(), x); err != nil {
 			t.Fatal(err)
 		}
 		c := lazetest.Must(lazetest.Copy(lazetest.Arena(), x.VALUE()))
@@ -84,7 +84,7 @@ func TestMapKeys(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		v, err := lazejson.Unmarshal(lazetest.Arena(), TypeKeys, strings.NewReader(out))
+		v, err := lazejson.Unmarshal(lazetest.Arena(), laze.Value{Type: TypeKeys}, strings.NewReader(out))
 		if err != nil {
 			t.Fatal(err)
 		}

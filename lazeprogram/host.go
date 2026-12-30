@@ -533,7 +533,7 @@ func (m *machine) encode(s slot, d uint32) (laze.View, string, string) {
 				}
 				for j := range count {
 					src := laze.Value{Type: b.typeOf(e), View: laze.View{Arena: m.arenas[v.mem()], Offset: start + j*en.size}}
-					if err := laze.CopyAt(laze.View{Arena: m.arenas[self], Offset: at + j*en.size}, src); !m.fail(err == nil) {
+					if err := laze.CopyAt(src.WRAP(laze.View{Arena: m.arenas[self], Offset: at + j*en.size}), src); !m.fail(err == nil) {
 						return laze.View{}, "", ""
 					}
 				}
@@ -544,7 +544,7 @@ func (m *machine) encode(s slot, d uint32) (laze.View, string, string) {
 			}
 		case v.kind() == kindObject && v.a() == d:
 			src := laze.Value{Type: b.typeOf(v.a()), View: laze.View{Arena: m.arenas[v.mem()], Offset: uint32(v.b)}}
-			if err := laze.CopyAt(laze.View{Arena: m.arenas[self], Offset: off}, src); !m.fail(err == nil) {
+			if err := laze.CopyAt(src.WRAP(laze.View{Arena: m.arenas[self], Offset: off}), src); !m.fail(err == nil) {
 				return laze.View{}, "", ""
 			}
 		default:

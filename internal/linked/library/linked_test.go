@@ -122,18 +122,17 @@ func TestModelLinksAPI(t *testing.T) {
 
 func TestCodecViewsValidateCopy(t *testing.T) {
 	a := lazetest.Arena()
-	v, err := lazejson.Unmarshal(a, TypeShelf, strings.NewReader(shelfJSON))
+	shelf, err := lazejson.Unmarshal(a, Shelf{}, strings.NewReader(shelfJSON))
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := lazetest.JSON(v)
+	out, err := lazetest.JSON(shelf.VALUE())
 	if err != nil || out != shelfJSON {
 		t.Fatalf("encodes as %s, %v", out, err)
 	}
-	if err := laze.Validate(lazetest.Arena(), v); err != nil {
+	if err := laze.Validate(lazetest.Arena(), shelf); err != nil {
 		t.Fatal(err)
 	}
-	shelf := Shelf{VIEW: v.View}
 	b := shelf.Books().At(0)
 	if b.Title().String() != "Dune" || b.Format() != api.FormatPaper {
 		t.Errorf("book %q %v", b.Title().String(), b.Format())
@@ -145,13 +144,9 @@ func TestCodecViewsValidateCopy(t *testing.T) {
 		t.Error("featured")
 	}
 
-	moved := lazetest.Must(lazetest.Copy(lazetest.Arena(), v))
+	moved := lazetest.Must(lazetest.Copy(lazetest.Arena(), shelf.VALUE()))
 	if again, _ := lazetest.JSON(moved); again != shelfJSON || moved.Type != TypeShelf {
 		t.Errorf("copy encodes as %s", again)
-	}
-	moved = lazetest.Must(lazetest.Copy(lazetest.Arena(), shelf.VALUE()))
-	if again, _ := lazetest.JSON(moved); again != shelfJSON {
-		t.Errorf("copy of the view encodes as %s", again)
 	}
 	book := lazetest.Must(lazetest.Copy(lazetest.Arena(), laze.Value{Type: TypeBook, View: b.VIEW}))
 	if b := (Book{VIEW: book.View}); book.Type != TypeBook || b.Title().String() != "Dune" || b.Tags().At(0).String() != "sf" {
@@ -160,14 +155,14 @@ func TestCodecViewsValidateCopy(t *testing.T) {
 
 	const itemJSON = `{"kind":"book","title":"Dune","tags":[],"format":"paper"}`
 	a.Reset()
-	v, err = lazejson.Unmarshal(a, TypeItem, strings.NewReader(itemJSON))
+	item, err := lazejson.Unmarshal(a, Item{}, strings.NewReader(itemJSON))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b, ok := (Item{VIEW: v.View}).Book(); !ok || b.Title().String() != "Dune" {
+	if b, ok := item.Book(); !ok || b.Title().String() != "Dune" {
 		t.Error("item's book")
 	}
-	if out, _ := lazetest.JSON(v); out != itemJSON {
+	if out, _ := lazetest.JSON(item.VALUE()); out != itemJSON {
 		t.Errorf("item encodes as %s", out)
 	}
 }
@@ -178,7 +173,7 @@ func TestOptionOfImportedBox(t *testing.T) {
 		t.Fatalf("head is %d bytes", n.Size())
 	}
 	for _, in := range []string{`{"head":{"title":"Ubik","tags":[],"format":"ebook"}}`, `{}`} {
-		v, err := lazejson.Unmarshal(lazetest.Arena(), TypeHolder, strings.NewReader(in))
+		v, err := lazejson.Unmarshal(lazetest.Arena(), laze.Value{Type: TypeHolder}, strings.NewReader(in))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -204,9 +199,9 @@ func TestOptionOfImportedBox(t *testing.T) {
 	}
 }
 
-// violations checks v with the rules of its type and returns each violation as its path and rule.
-func violations(v laze.Value) ([]string, error) {
-	r, err := lazeprogram.NewRules(v.Type)
+// violations checks v with the rules of t and returns each violation as its path and rule.
+func violations(t laze.Type, v laze.Value) ([]string, error) {
+	r, err := lazeprogram.NewRules(t)
 	if err != nil {
 		return nil, err
 	}
@@ -223,11 +218,11 @@ func violations(v laze.Value) ([]string, error) {
 func TestRulesAcrossLinks(t *testing.T) {
 	check := func(ty, as laze.Type, in string) []string {
 		t.Helper()
-		v, err := lazejson.Unmarshal(lazetest.Arena(), as, strings.NewReader(in))
+		v, err := lazejson.Unmarshal(lazetest.Arena(), laze.Value{Type: as}, strings.NewReader(in))
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, err := violations(laze.Value{Type: ty, View: v.View})
+		out, err := violations(ty, laze.Value{Type: ty, View: v.View})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -299,29 +294,30 @@ func TestResolveMatchesGenerated(t *testing.T) {
 	}
 }
 
-// A type linked to another writes its target's JSON. Book is a link without rules, so
-// api.Book's Value is used for it. Tagged adds rules, so its value is written out.
+// Book and Tagged are Go aliases of api.Book. Each writes its target's JSON, and the rules of each check it. Tagged
+// adds a rule, which no check of a value of TypeTagged skips.
 func TestValueTypes(t *testing.T) {
 	const in = `{"title":"Dune","tags":[],"format":"paper"}`
-	v, err := lazejson.Unmarshal(lazetest.Arena(), TypeBook, strings.NewReader(in))
+	b, err := lazejson.Unmarshal(lazetest.Arena(), Tagged{}, strings.NewReader(in))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.Type != TypeBook {
-		t.Errorf("decoded type %v", v.Type)
-	}
-	b := Book{VIEW: v.View}
 	for _, ty := range []laze.Type{TypeBook, TypeTagged, api.TypeBook} {
 		if out, err := lazetest.JSON(laze.Value{Type: ty, View: b.VIEW}); err != nil || out != in {
 			t.Errorf("encodes as %s, %v", out, err)
 		}
 	}
 
-	if vs, err := violations(b.VALUE()); err != nil || vs != nil {
-		t.Errorf("book: %v %v", vs, err)
+	for _, ty := range []laze.Type{TypeBook, api.TypeBook} {
+		if vs, err := violations(ty, b.VALUE()); err != nil || vs != nil {
+			t.Errorf("book: %v %v", vs, err)
+		}
 	}
-	if vs, err := violations(laze.Value{Type: TypeTagged, View: b.VIEW}); err != nil || !slices.Equal(vs, []string{" tagged"}) {
+	if vs, err := violations(TypeTagged, b.VALUE()); err != nil || !slices.Equal(vs, []string{" tagged"}) {
 		t.Errorf("tagged: %v %v", vs, err)
+	}
+	for _, ty := range []laze.Type{TypeTagged, TypeShelf} {
+		lazetest.MustPanic(t, "a value of another type", func() { violations(TypeBook, laze.Value{Type: ty, View: b.VIEW}) })
 	}
 }
 
@@ -340,7 +336,7 @@ func (packer) Pack(_ context.Context, a *laze.Arena, dims api.Dims, labels api.L
 // TestImportedFixedLists passes imported lists of fixed length, which lie in place, as fields,
 // arguments and a result.
 func TestImportedFixedLists(t *testing.T) {
-	v, err := lazejson.Unmarshal(lazetest.Arena(), TypeParcel, strings.NewReader(`{"dims":[1,2,3],"labels":["box"]}`))
+	v, err := lazejson.Unmarshal(lazetest.Arena(), laze.Value{Type: TypeParcel}, strings.NewReader(`{"dims":[1,2,3],"labels":["box"]}`))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -139,7 +139,7 @@ func TestLongTexts(t *testing.T) {
 		{`{`, ' ', math.MaxUint32 + 1, "too_large", math.MaxUint32},
 		{`{`, ' ', math.MaxUint32, "syntax", math.MaxUint32},
 	} {
-		_, err := lazejson.Unmarshal(a, c.t, io.LimitReader(io.MultiReader(strings.NewReader(x.start), endless(x.fill)), x.size))
+		_, err := lazejson.Unmarshal(a, laze.Value{Type: c.t}, io.LimitReader(io.MultiReader(strings.NewReader(x.start), endless(x.fill)), x.size))
 		if code, at := codeAt(err); code != x.code || at != x.at {
 			t.Errorf("%s and %d bytes in all: %v, want %s at %d", x.start, x.size, err, x.code, x.at)
 		}

@@ -36,7 +36,7 @@ func LoadSet(file []byte, packages ...*laze.Linked) (*Set, error) {
 	}
 	p := program.Program{VIEW: laze.View{Arena: laze.OpenArena(file), Offset: laze.Reserved}}
 	// Validation takes less than half of the bytes of the value.
-	if err := laze.Validate(laze.NewArena(make([]byte, 4<<10+len(file)/2), 0), p.VALUE()); err != nil {
+	if err := laze.Validate(laze.NewArena(make([]byte, 4<<10+len(file)/2), 0), p); err != nil {
 		return nil, fmt.Errorf("the set's program is not valid for version %d, %v: compile the set again, with a laze compile or library that writes version %d", Version, err, Version)
 	}
 	if v := p.Version(); v != Version {
@@ -230,8 +230,8 @@ func (e *Export) Interface() laze.Interface { return e.iface }
 //	_, err := laze.Call(ctx, a, export, member, []laze.Arg{
 //		order.VIEW.Arg(),
 //		{Stream: w},
-//		{Stream: laze.ValuesFunc(func(v laze.View) error {
-//			log.Print(lazehtml.Report{VIEW: v})
+//		{Stream: laze.ValuesFunc(func(r lazehtml.Report) error {
+//			log.Print(r)
 //			return nil
 //		})},
 //	})

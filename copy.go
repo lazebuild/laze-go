@@ -7,13 +7,16 @@ import (
 	"laze.build/laze/internal/offsets"
 )
 
-// CopyAt copies the valid value v into dst, a zero value of v's type in its arena, which may be v's. It
-// copies v's inline bytes to dst, and allocates each region that they point to, in depth-first order. Empty
+// CopyAt copies the valid value v into dst, a new value of the same type, such as shop.NewOrder or the Init of an
+// option returns, or an element of a new list. The arena of dst may be v's. It copies v's inline bytes to dst, whose
+// bytes are still zero, and allocates each region that they point to, in depth-first order. Empty
 // lists and strings get a non-null pointer at their alignment, and padding and unused payload bytes are 0.
 // So a copy into an empty arena is v's canonical bytes (laze spec/layout.md). The copy is valid, and its
 // maps sorted, when v is. If dst's arena has no room, it fails with ErrTooLarge and adds nothing there, and dst
 // is part of a value to discard.
-func CopyAt(dst View, v Value) error {
+func CopyAt[T Typed[T]](dst, v T) error { return copyAt(dst.VALUE().View, v.VALUE()) }
+
+func copyAt(dst View, v Value) error {
 	c := copier{dst: dst.Arena.in(), src: v.View.Arena.in().Buf()}
 	start := c.dst.Len()
 	c.value(v.Type.Deref(), v.View.Offset, dst.Offset)

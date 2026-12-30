@@ -146,10 +146,11 @@ past 2^28 bytes of elements. `Finish` fails the same way, and ends the builder.
 
 ## Values
 
-Every struct, option and fixed list has `VALUE() laze.Value`: its view and the type of its
-structure, which `laze.Validate`, `laze.CopyAt`, `lazejson` and `lazeprogram` take. `x.VIEW` is the
-view. Map entries have no `VALUE()`. The runtime's names, `VIEW`, `VALUE` and `CASE`, are capitals,
-which no schema name makes, so they never meet a field's read.
+Every struct, option and fixed list is a `laze.Typed`: its `VALUE()` is a `laze.Value`, its view and the
+type of its structure, and its `WRAP(v)` is the same Go type at another view. `lazejson`,
+`laze.Validate`, `laze.CopyAt` and `Rules.Check` take one as it is, and so does the func that you give
+`laze.ValuesFunc`. `x.VIEW` is the view. The runtime's names, `VIEW`, `VALUE`, `WRAP` and `CASE`, are
+capitals, which no schema name makes, so they never meet a field's read.
 
 ```go
 const SchemaHash = "sha256:…"
@@ -176,27 +177,35 @@ doesn't build when the import's `SchemaHash` is not the one the file was generat
 regenerate the file. `lazeschema.Build` takes `lazeschema.DocumentOf(&Compiled)`, so a package that a
 program builds at run time can use it.
 
-Each declared name `book` has `TypeBook`, a `laze.Type`. JSON reads and writes a value by the type's
-layout as it is, so nothing is built or kept:
+JSON reads and writes a value by its type's layout as it is, so nothing is built or kept:
 
 ```go
-v, err := lazejson.Unmarshal(a, bookstore.TypeBook, r) // v.Type is bookstore.TypeBook
-b := bookstore.Book{VIEW: v.View}
-err = lazejson.Marshal(w, a, b.VALUE())
-err = laze.Validate(a, b.VALUE())
+b, err := lazejson.Unmarshal(a, bookstore.Book{}, r)
+err = lazejson.Marshal(w, a, b)
+err = laze.Validate(a, b)
 ```
 
 `r` is any `io.Reader` and `w` any `io.Writer`, and neither text is ever whole in the arena. JSON
 follows links, so a value of a type that links to another writes as its target does.
-`lazeprogram.NewRules(bookstore.TypeBook)` loads the rules of a type, and its `Check` takes a value
-of that type and panics on any other. Containers of one structure share one Go type, so a
-struct's `VALUE()` may carry another declaration's type and rules. An imported type renders as
-the import's view, so an importer builds `api.Book{VIEW: v}`, and a declaration of an import's type
-is an alias of that view, `type Book = api.Book`, whose `VALUE()` has `api.TypeBook`. Without rules
-of its own that serves for `library.TypeBook`'s codec and rules. A declaration that refines an
-import's type with rules is also an alias, `type Tagged = api.Book`, but only `TypeTagged` carries
-its rules, so its value is `laze.Value{Type: library.TypeTagged, View: x.VIEW}`. A container of an
-imported type is named by the import's alias and name: `ApiBookList`. An option of an import's
+
+Each declared name `book` has `TypeBook`, a `laze.Type`. With it, a `laze.Value` holds a value of any other
+type, such as a declared list, map, box or enum:
+
+```go
+v, err := lazejson.Unmarshal(a, laze.Value{Type: shop.TypeTags}, r)
+tags := shop.Tags{L: v.View.List(0)}
+```
+
+`lazeprogram.NewRules(bookstore.TypeBook)` loads the rules of a type. Its `Check` takes a value of that
+type, or of one that it is based on, and panics on any other.
+
+A declaration that names another type, or refines it with rules, is an alias of it, `type Tagged =
+api.Book`. So the `VALUE()` of a `library.Tagged` has `api.TypeBook`. Only `library.TypeTagged` carries
+the rules of `tagged`, and `NewRules(library.TypeTagged)` checks a `library.Tagged` with them.
+
+An imported type renders as the import's view, `api.Book`. Containers that no declaration names share
+one Go type for each structure, so the `VALUE()` of one may carry another's type and rules. A container of
+an imported type is named by the import's alias and name: `ApiBookList`. An option of an import's
 box, `ApiBoxedOption`, has `Get() (api.Boxed, bool)`, `Set(v api.Boxed)` and `Clear`.
 
 An import's alias names its package. An alias that is a Go keyword or predeclared name, `init`, or a

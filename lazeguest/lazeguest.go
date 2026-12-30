@@ -22,7 +22,7 @@ var file []byte
 // Compiled is this package, compiled and linked to its imports.
 var Compiled = laze.Link(file, nil)
 
-// The declared types, as lazejson.Unmarshal(a, TypeX, r) takes them.
+// The declared types, as lazeprogram.NewRules and a laze.Value take them.
 var (
 	TypeFuncInfo = laze.Type{Linked: &Compiled, Index: 0}
 )
@@ -42,6 +42,9 @@ func NewFuncInfo(a *laze.Arena) (FuncInfo, error) {
 func (x FuncInfo) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, View: x.VIEW}
 }
+
+// WRAP returns the FuncInfo at v.
+func (FuncInfo) WRAP(v laze.View) FuncInfo { return FuncInfo{VIEW: v} }
 
 // Its export name, or for an import its module name, `#` and its field name, such as `example:shop/catalog@1.4.0#get-order` (`abi.md` Module).
 func (x FuncInfo) Name() laze.String { return x.VIEW.Str(0) }
@@ -71,6 +74,9 @@ func NewUint8List32(a *laze.Arena) (Uint8List32, error) {
 func (x Uint8List32) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, View: x.VIEW}
 }
+
+// WRAP returns the Uint8List32 at v.
+func (Uint8List32) WRAP(v laze.View) Uint8List32 { return Uint8List32{VIEW: v} }
 
 // Len returns the number of elements. At returns element i, and panics if i is out of range.
 func (x Uint8List32) Len() uint32           { return 32 }

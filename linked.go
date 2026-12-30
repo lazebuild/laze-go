@@ -32,11 +32,29 @@ type Type struct {
 	Index  uint32
 }
 
-// Value is a value of a type: its Type and the View of its bytes. CopyAt, Validate, lazejson and
-// lazeprogram panic on a Value whose Type.Linked or View.Arena is nil, as the zero Value's are.
+// Value is a value of a type: its Type and the View of its bytes. With no View it stands for its type, as
+// lazejson.Unmarshal takes it. Every other func panics on a Value whose View.Arena is nil, and Unmarshal too on one
+// whose Type.Linked is nil.
 type Value struct {
 	Type Type
 	View View
+}
+
+// VALUE returns v.
+func (v Value) VALUE() Value { return v }
+
+// WRAP returns the value of v's type at p.
+func (v Value) WRAP(p View) Value { return Value{v.Type, p} }
+
+// Typed is a value that knows its type: a generated struct, option or fixed list, such as shop.Order, or a Value. A
+// Value serves for all other types, such as a list, and for those that only the running program knows.
+//
+//	func save[T laze.Typed[T]](a *laze.Arena, v T) error
+type Typed[T any] interface {
+	// VALUE returns the value and its type. shop.Order{} has its type too, so it can stand for the type.
+	VALUE() Value
+	// WRAP returns the value of the same type at v. It does not use the view that it has.
+	WRAP(v View) T
 }
 
 // CompiledHeader and ProgramHeader are the first 8 bytes of a .laze file of a compiled schema, and

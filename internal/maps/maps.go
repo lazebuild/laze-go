@@ -21,7 +21,7 @@ var file []byte
 // Compiled is this package, compiled and linked to its imports.
 var Compiled = laze.Link(file, nil)
 
-// The declared types, as lazejson.Unmarshal(a, TypeX, r) takes them.
+// The declared types, as lazeprogram.NewRules and a laze.Value take them.
 var (
 	TypeKeys = laze.Type{Linked: &Compiled, Index: 0}
 )
@@ -39,6 +39,9 @@ func NewKeys(a *laze.Arena) (Keys, error) {
 func (x Keys) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, View: x.VIEW}
 }
+
+// WRAP returns the Keys at v.
+func (Keys) WRAP(v laze.View) Keys { return Keys{VIEW: v} }
 
 func (x Keys) B() BoolUint8Map     { return BoolUint8Map{L: x.VIEW.List(0)} }
 func (x Keys) SetB(v BoolUint8Map) { x.VIEW.PutList(0, v.L) }
@@ -996,6 +999,9 @@ func NewKeysRItem1(a *laze.Arena) (KeysRItem1, error) {
 func (x KeysRItem1) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 25}, View: x.VIEW}
 }
+
+// WRAP returns the KeysRItem1 at v.
+func (KeysRItem1) WRAP(v laze.View) KeysRItem1 { return KeysRItem1{VIEW: v} }
 
 func (x KeysRItem1) N() uint8     { return x.VIEW.U8(0) }
 func (x KeysRItem1) SetN(v uint8) { x.VIEW.PutU8(0, v) }

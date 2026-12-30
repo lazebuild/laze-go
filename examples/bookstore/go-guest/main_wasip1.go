@@ -45,7 +45,7 @@ func (store) GetBook(ctx context.Context, a *laze.Arena, request bookstore.GetBo
 	if err != nil {
 		return result, err
 	}
-	return result, laze.CopyAt(result.SetOk().VIEW, book.VALUE())
+	return result, laze.CopyAt(result.SetOk(), book)
 }
 
 // fail returns the error of code and message.

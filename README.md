@@ -89,14 +89,13 @@ func greet(rules *lazeprogram.Rules, response io.Writer, request io.Reader) erro
 	arena := laze.NewArena(make([]byte, 64<<10), 5<<20)
 
 	// Decode the JSON into the arena, as it is read.
-	value, err := lazejson.Unmarshal(arena, hello.TypeUser, request)
+	user, err := lazejson.Unmarshal(arena, hello.User{}, request)
 	if err != nil {
 		return err
 	}
-	user := hello.User{VIEW: value.View}
 
 	// Check the rules of the schema.
-	for violation, err := range rules.Check(arena, value) {
+	for violation, err := range rules.Check(arena, user) {
 		if err != nil {
 			return err
 		}
@@ -115,7 +114,7 @@ func greet(rules *lazeprogram.Rules, response io.Writer, request io.Reader) erro
 	reply.SetGreeting(greeting)
 
 	// Encode it as JSON, straight to the response.
-	return lazejson.Marshal(response, arena, reply.VALUE())
+	return lazejson.Marshal(response, arena, reply)
 }
 ```
 
@@ -258,8 +257,8 @@ func newSite(ctx context.Context) (pages.Pages, error) {
 A render works in the arena of its request, as a check does:
 
 ```go
-reports := laze.ValuesFunc(func(v laze.View) error {
-	log.Print(lazehtml.Report{VIEW: v})
+reports := laze.ValuesFunc(func(r lazehtml.Report) error {
+	log.Print(r)
 	return nil
 })
 err = site.Home(ctx, arena, reply, os.Stdout, reports) // <h1>Hello, Ada</h1>
@@ -295,14 +294,14 @@ of your choice. [`examples/bookstore`](examples/bookstore) runs guests in Go and
 
 ## Schemas at run time
 
-Nothing needs generated code. `lazeschema.Build` compiles a schema while the program runs, and every
-package takes its types as it takes generated ones:
+Nothing needs generated code. `lazeschema.Build` compiles a schema while the program runs. A value of one
+of its types is a `laze.Value`, which every package takes where it takes a generated type:
 
 ```go
 doc, err := lazeschema.Parse(schemaJSON)
 shop, err := lazeschema.Build(doc)
-item, _ := shop.Lookup("item")
-value, err := lazejson.Unmarshal(arena, item, request.Body)
+itemType, _ := shop.Lookup("item")
+item, err := lazejson.Unmarshal(arena, laze.Value{Type: itemType}, request.Body)
 ```
 
 `Uses` of a parsed document names the packages that it needs. Loading them is up to the program.

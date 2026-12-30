@@ -68,7 +68,7 @@ func TestBuildReadCopy(t *testing.T) {
 		t.Errorf("copied author %q", au.GivenName())
 	}
 
-	if err := laze.Validate(lazetest.Arena(), c.VALUE()); err != nil {
+	if err := laze.Validate(lazetest.Arena(), c); err != nil {
 		t.Fatal(err)
 	}
 	r, err := lazeprogram.NewRules(TypeBook)
@@ -77,7 +77,7 @@ func TestBuildReadCopy(t *testing.T) {
 	}
 	c.SetPrice(-1)
 	var vs []string
-	for v, err := range r.Check(lazetest.Arena(), c.VALUE()) {
+	for v, err := range r.Check(lazetest.Arena(), c) {
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -222,7 +222,7 @@ func TestContainers(t *testing.T) {
 	if _, ok := next.Next().Get(); ok {
 		t.Error("next has a next")
 	}
-	if err := laze.Validate(lazetest.Arena(), c.VALUE()); err != nil {
+	if err := laze.Validate(lazetest.Arena(), c); err != nil {
 		t.Fatal(err)
 	}
 	c.Featured().Clear()
@@ -248,7 +248,7 @@ func TestCopySameArena(t *testing.T) {
 	s.SetCounts(lazetest.Must(b.Finish()))
 	c := Rack{VIEW: lazetest.Must(lazetest.Copy(a, s.VALUE())).View}
 	for _, x := range []Rack{s, c} {
-		if err := laze.Validate(lazetest.Arena(), x.VALUE()); err != nil {
+		if err := laze.Validate(lazetest.Arena(), x); err != nil {
 			t.Fatal(err)
 		}
 		nb, _ := x.Next().Get()
@@ -300,7 +300,7 @@ func TestMapGet(t *testing.T) {
 	if v, ok := m.Get("pratchetts"); ok || v != 0 {
 		t.Errorf("get pratchetts %d %v", v, ok)
 	}
-	if err := laze.Validate(lazetest.Arena(), s.VALUE()); err != nil {
+	if err := laze.Validate(lazetest.Arena(), s); err != nil {
 		t.Fatal(err)
 	}
 }

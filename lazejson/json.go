@@ -73,10 +73,14 @@ func (e *Error) Unwrap() error {
 	return nil
 }
 
-// Unmarshal decodes the JSON text that r reads, up to its end, as a value of t, and adds the value to a's
+// Unmarshal decodes the JSON text that r reads, up to its end, as a value of t's type, and adds the value to a's
 // values. On failure a's values are as they were. An error of r is returned as it is.
 //
-//	order, err := lazejson.Unmarshal(a, shop.TypeOrder, request.Body)
+// Only the type of t is read, so pass the zero value of a generated type. For a type that is no laze.Typed, such as a
+// list, or that only the running program knows, pass a laze.Value:
+//
+//	order, err := lazejson.Unmarshal(a, shop.Order{}, request.Body)
+//	orders, err := lazejson.Unmarshal(a, laze.Value{Type: shop.TypeOrders}, request.Body)
 //
 // It never has all of the text, which has at most 2^32 - 1 bytes. Beside the value, a holds what the decoder can't
 // place yet, such as the items of a list that is still open, and a window on the text of 16 KiB, or a quarter of
@@ -91,7 +95,12 @@ func (e *Error) Unwrap() error {
 //
 // What a has no room for fails with too_large. So the length of a bounds the memory of a decode, whatever the
 // length of the text. A short text can decode to a much larger value, as {} does to a record of many options.
-func Unmarshal(a *laze.Arena, t laze.Type, r io.Reader) (laze.Value, error) {
+func Unmarshal[T laze.Typed[T]](a *laze.Arena, t T, r io.Reader) (T, error) {
+	v, err := unmarshal(a, t.VALUE().Type, r)
+	return t.WRAP(v), err
+}
+
+func unmarshal(a *laze.Arena, t laze.Type, r io.Reader) (laze.View, error) {
 	in := (*arena.Arena)(a)
 	mark := in.Mark()
 	defer in.Release(&mark)
@@ -100,18 +109,18 @@ func Unmarshal(a *laze.Arena, t laze.Type, r io.Reader) (laze.Value, error) {
 	off, f := d.decode(t)
 	switch {
 	case d.err != nil:
-		return laze.Value{}, d.err
+		return laze.View{}, d.err
 	case !f.Ok():
-		return laze.Value{}, &Error{f.Code.String(), int64(f.Offset)}
+		return laze.View{}, &Error{f.Code.String(), int64(f.Offset)}
 	}
 	mark.OK = true
-	return laze.Value{Type: t, View: laze.View{Arena: a, Offset: off}}, nil
+	return laze.View{Arena: a, Offset: off}, nil
 }
 
 // Marshal writes v, a valid value, to w as compact JSON, in pieces of at most 4 KiB. A type reached through
 // links has its target's JSON mapping. An error of w is returned as it is.
 //
-//	err := lazejson.Marshal(response, a, order.VALUE())
+//	err := lazejson.Marshal(response, a, order)
 //
 // It works in a, and adds nothing there. It never has all of the text. a holds a piece of 4 KiB, or a quarter of
 // a's free bytes if that is less, and 36 bytes for each level of the value. A list of entries whose keys are
@@ -122,13 +131,17 @@ func Unmarshal(a *laze.Arena, t laze.Type, r io.Reader) (laze.Value, error) {
 // On failure, w has the start of the text, up to the Offset of an *Error. To send nothing before the whole
 // text is known to be good, or to keep it as a value, write it to a's values first:
 //
-//	text, err := a.NewText(func(w io.Writer) error { return lazejson.Marshal(w, a, order.VALUE()) })
-func Marshal(w io.Writer, a *laze.Arena, v laze.Value) error { return marshal(w, a, v, false) }
+//	text, err := a.NewText(func(w io.Writer) error { return lazejson.Marshal(w, a, order) })
+func Marshal[T laze.Typed[T]](w io.Writer, a *laze.Arena, v T) error {
+	return marshal(w, a, v.VALUE(), false)
+}
 
 // MarshalHTML is Marshal for the script of an HTML page. It writes each <, > and & as \u003c, \u003e and
 // \u0026, and each U+2028 and U+2029 as \u2028 and \u2029. Those appear only in strings, where the escape
 // means the same, so the text can't end a script, open a comment, or end a line in older JavaScript.
-func MarshalHTML(w io.Writer, a *laze.Arena, v laze.Value) error { return marshal(w, a, v, true) }
+func MarshalHTML[T laze.Typed[T]](w io.Writer, a *laze.Arena, v T) error {
+	return marshal(w, a, v.VALUE(), true)
+}
 
 // segKind is what a pointer segment names.
 type segKind uint8

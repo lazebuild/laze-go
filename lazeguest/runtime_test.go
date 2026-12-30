@@ -313,7 +313,7 @@ func TestImportArguments(t *testing.T) {
 	names, _ := l.Lookup("names")
 	a := lazetest.Arena()
 	x := lazetest.Must(a.NewString("before the list"))
-	y := lazetest.Must(lazejson.Unmarshal(a, names, strings.NewReader(`["a"`+strings.Repeat(`,"b"`, 9_999)+`]`)))
+	y := lazetest.Must(lazejson.Unmarshal(a, laze.Value{Type: names}, strings.NewReader(`["a"`+strings.Repeat(`,"b"`, 9_999)+`]`)))
 	copied := lazetest.Must(lazetest.Copy(lazetest.Arena(), y)).View.Arena.Bytes()
 	start, called := a.Len(), false
 	f := NewImport(probe, func(raw []uint64) uint64 {

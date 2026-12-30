@@ -37,7 +37,7 @@ func _() {
 	_ = map[bool]int{false: 0, meta.SchemaHash == "sha256:636cf7b1d1e2dcd679745420caf3f18075408c4564101f2e9c7009f2d84e8200": 1}
 }
 
-// The declared types, as lazejson.Unmarshal(a, TypeX, r) takes them.
+// The declared types, as lazeprogram.NewRules and a laze.Value take them.
 var (
 	TypeEmbed         = laze.Type{Linked: &Compiled, Index: 0}
 	TypeImported      = laze.Type{Linked: &Compiled, Index: 2}
@@ -69,6 +69,9 @@ func (x Embed) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, View: x.VIEW}
 }
 
+// WRAP returns the Embed at v.
+func (Embed) WRAP(v laze.View) Embed { return Embed{VIEW: v} }
+
 // The package's hash.
 func (x Embed) Hash() laze.String { return x.VIEW.Str(0) }
 
@@ -90,6 +93,9 @@ func NewImported(a *laze.Arena) (Imported, error) {
 func (x Imported) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, View: x.VIEW}
 }
+
+// WRAP returns the Imported at v.
+func (Imported) WRAP(v laze.View) Imported { return Imported{VIEW: v} }
 
 // The place in `links` of a package the package uses whose generated code embeds this schema too.
 func (x Imported) Link() uint32 { return x.VIEW.U32(0) }
@@ -125,6 +131,9 @@ func (x Inline) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 3}, View: x.VIEW}
 }
 
+// WRAP returns the Inline at v.
+func (Inline) WRAP(v laze.View) Inline { return Inline{VIEW: v} }
+
 // The package's hash.
 func (x Inline) Hash() laze.String { return x.VIEW.Str(0) }
 
@@ -152,6 +161,9 @@ func NewLink(a *laze.Arena) (Link, error) {
 func (x Link) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 5}, View: x.VIEW}
 }
+
+// WRAP returns the Link at v.
+func (Link) WRAP(v laze.View) Link { return Link{VIEW: v} }
 
 func (x Link) Alias() laze.String     { return x.VIEW.Str(0) }
 func (x Link) SetAlias(v laze.String) { x.VIEW.PutStr(0, v) }
@@ -228,6 +240,9 @@ func NewNode(a *laze.Arena) (Node, error) {
 func (x Node) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 7}, View: x.VIEW}
 }
+
+// WRAP returns the Node at v.
+func (Node) WRAP(v laze.View) Node { return Node{VIEW: v} }
 
 // The node's index in the layout's `types`.
 func (x Node) Index() uint32 { return x.VIEW.U32(0) }
@@ -393,6 +408,9 @@ func (x WasmFunc) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 10}, View: x.VIEW}
 }
 
+// WRAP returns the WasmFunc at v.
+func (WasmFunc) WRAP(v laze.View) WasmFunc { return WasmFunc{VIEW: v} }
+
 // The member's name.
 func (x WasmFunc) Name() laze.String { return x.VIEW.Str(0) }
 
@@ -436,6 +454,9 @@ func (x WasmInterface) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 11}, View: x.VIEW}
 }
 
+// WRAP returns the WasmInterface at v.
+func (WasmInterface) WRAP(v laze.View) WasmInterface { return WasmInterface{VIEW: v} }
+
 // 0 if the package declares it. Otherwise 1 plus the index in `links` of the package that does.
 func (x WasmInterface) Schema() uint32 { return x.VIEW.U32(0) }
 
@@ -473,6 +494,9 @@ func NewWasmWorld(a *laze.Arena) (WasmWorld, error) {
 func (x WasmWorld) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 12}, View: x.VIEW}
 }
+
+// WRAP returns the WasmWorld at v.
+func (WasmWorld) WRAP(v laze.View) WasmWorld { return WasmWorld{VIEW: v} }
 
 // The world's declaration name.
 func (x WasmWorld) Name() laze.String { return x.VIEW.Str(0) }
@@ -638,6 +662,9 @@ func NewStringOption(a *laze.Arena) (StringOption, error) {
 func (x StringOption) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 20}, View: x.VIEW}
 }
+
+// WRAP returns the StringOption at v.
+func (StringOption) WRAP(v laze.View) StringOption { return StringOption{VIEW: v} }
 
 // Get returns the value, if there is one.
 func (x StringOption) Get() (laze.String, bool) {

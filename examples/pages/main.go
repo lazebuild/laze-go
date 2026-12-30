@@ -54,8 +54,8 @@ func run(ctx context.Context) error {
 		return err
 	}
 	reply.SetGreeting(greeting)
-	reports := laze.ValuesFunc(func(v laze.View) error {
-		log.Print(lazehtml.Report{VIEW: v})
+	reports := laze.ValuesFunc(func(r lazehtml.Report) error {
+		log.Print(r)
 		return nil
 	})
 	return site.Home(ctx, arena, reply, os.Stdout, reports)

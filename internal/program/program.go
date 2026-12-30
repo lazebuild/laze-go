@@ -22,7 +22,7 @@ var file []byte
 // Compiled is this package, compiled and linked to its imports.
 var Compiled = laze.Link(file, nil)
 
-// The declared types, as lazejson.Unmarshal(a, TypeX, r) takes them.
+// The declared types, as lazeprogram.NewRules and a laze.Value take them.
 var (
 	TypeBuiltin    = laze.Type{Linked: &Compiled, Index: 0}
 	TypeCheckRule  = laze.Type{Linked: &Compiled, Index: 1}
@@ -139,6 +139,9 @@ func (x CheckRule) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 1}, View: x.VIEW}
 }
 
+// WRAP returns the CheckRule at v.
+func (CheckRule) WRAP(v laze.View) CheckRule { return CheckRule{VIEW: v} }
+
 // The rule's `id`.
 func (x CheckRule) Id() laze.String { return x.VIEW.Str(0) }
 
@@ -178,6 +181,9 @@ func NewConstant(a *laze.Arena) (Constant, error) {
 func (x Constant) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, View: x.VIEW}
 }
+
+// WRAP returns the Constant at v.
+func (Constant) WRAP(v laze.View) Constant { return Constant{VIEW: v} }
 
 // ConstantCase is a case of Constant.
 type ConstantCase uint32
@@ -343,6 +349,9 @@ func (x Export) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 5}, View: x.VIEW}
 }
 
+// WRAP returns the Export at v.
+func (Export) WRAP(v laze.View) Export { return Export{VIEW: v} }
+
 // The set's package, as `link` of `typeRef` names one.
 func (x Export) Link() uint32 { return x.VIEW.U32(0) }
 
@@ -382,6 +391,9 @@ func NewFunction(a *laze.Arena) (Function, error) {
 func (x Function) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 6}, View: x.VIEW}
 }
+
+// WRAP returns the Function at v.
+func (Function) WRAP(v laze.View) Function { return Function{VIEW: v} }
 
 // The instructions (`program.md` Instructions).
 func (x Function) Code() Uint32List { return Uint32List{L: x.VIEW.List(0)} }
@@ -429,6 +441,9 @@ func (x Host) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 7}, View: x.VIEW}
 }
 
+// WRAP returns the Host at v.
+func (Host) WRAP(v laze.View) Host { return Host{VIEW: v} }
+
 // The index of its interface in `imports`.
 func (x Host) Import() uint32 { return x.VIEW.U32(0) }
 
@@ -456,6 +471,9 @@ func NewImport(a *laze.Arena) (Import, error) {
 func (x Import) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 8}, View: x.VIEW}
 }
+
+// WRAP returns the Import at v.
+func (Import) WRAP(v laze.View) Import { return Import{VIEW: v} }
 
 // The package that declares it, as `link` of `typeRef` names one: 1 plus an index into `links`.
 func (x Import) Link() uint32 { return x.VIEW.U32(0) }
@@ -538,6 +556,9 @@ func NewNode(a *laze.Arena) (Node, error) {
 func (x Node) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 10}, View: x.VIEW}
 }
+
+// WRAP returns the Node at v.
+func (Node) WRAP(v laze.View) Node { return Node{VIEW: v} }
 
 // The index in `consts` of the first of the names of the type's fields, cases or flags. They follow one another in order.
 func (x Node) Names() uint32 { return x.VIEW.U32(0) }
@@ -718,6 +739,9 @@ func (x Program) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 12}, View: x.VIEW}
 }
 
+// WRAP returns the Program at v.
+func (Program) WRAP(v laze.View) Program { return Program{VIEW: v} }
+
 // The version of the instructions, their operands and costs, and of how expressions compile to them, which `program.md` gives. A runtime refuses a program of any other version.
 func (x Program) Version() uint32 { return x.VIEW.U32(0) }
 
@@ -827,6 +851,9 @@ func (x Regex) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 13}, View: x.VIEW}
 }
 
+// WRAP returns the Regex at v.
+func (Regex) WRAP(v laze.View) Regex { return Regex{VIEW: v} }
+
 // The index of the first instruction.
 func (x Regex) Start() uint32 { return x.VIEW.U32(0) }
 
@@ -860,6 +887,9 @@ func NewSelect(a *laze.Arena) (Select, error) {
 func (x Select) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 14}, View: x.VIEW}
 }
+
+// WRAP returns the Select at v.
+func (Select) WRAP(v laze.View) Select { return Select{VIEW: v} }
 
 // The index of the field, case or flag in the object's type.
 func (x Select) Field() uint32 { return x.VIEW.U32(0) }
@@ -901,6 +931,9 @@ func (x Sizes) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 15}, View: x.VIEW}
 }
 
+// WRAP returns the Sizes at v.
+func (Sizes) WRAP(v laze.View) Sizes { return Sizes{VIEW: v} }
+
 // The most operands that a function holds at once.
 func (x Sizes) Stack() uint32 { return x.VIEW.U32(0) }
 
@@ -934,6 +967,9 @@ func NewSourceFile(a *laze.Arena) (SourceFile, error) {
 func (x SourceFile) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 16}, View: x.VIEW}
 }
+
+// WRAP returns the SourceFile at v.
+func (SourceFile) WRAP(v laze.View) SourceFile { return SourceFile{VIEW: v} }
 
 // The file's label, such as its path in the set.
 func (x SourceFile) Label() laze.String { return x.VIEW.Str(0) }
@@ -969,6 +1005,9 @@ func (x TypeRef) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 17}, View: x.VIEW}
 }
 
+// WRAP returns the TypeRef at v.
+func (TypeRef) WRAP(v laze.View) TypeRef { return TypeRef{VIEW: v} }
+
 // The schema: 0 for the one the program is of, or 1 plus an index into `links`.
 func (x TypeRef) Link() uint32 { return x.VIEW.U32(0) }
 
@@ -996,6 +1035,9 @@ func NewValue(a *laze.Arena) (Value, error) {
 func (x Value) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 18}, View: x.VIEW}
 }
+
+// WRAP returns the Value at v.
+func (Value) WRAP(v laze.View) Value { return Value{VIEW: v} }
 
 // The index of its interface in `imports`.
 func (x Value) Import() uint32 { return x.VIEW.U32(0) }
@@ -1074,6 +1116,9 @@ func NewUint32Option(a *laze.Arena) (Uint32Option, error) {
 func (x Uint32Option) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 22}, View: x.VIEW}
 }
+
+// WRAP returns the Uint32Option at v.
+func (Uint32Option) WRAP(v laze.View) Uint32Option { return Uint32Option{VIEW: v} }
 
 // Get returns the value, if there is one.
 func (x Uint32Option) Get() (uint32, bool) {

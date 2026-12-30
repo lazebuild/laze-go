@@ -45,7 +45,7 @@ func (c *rulesSuiteCase) run() string {
 		return "no type " + c.Type
 	}
 	size := 1<<20 + 64*len(c.Input)
-	v, err := lazejson.Unmarshal(laze.NewArena(make([]byte, size), 0), t, strings.NewReader(c.Input))
+	v, err := lazejson.Unmarshal(laze.NewArena(make([]byte, size), 0), laze.Value{Type: t}, strings.NewReader(c.Input))
 	if err != nil {
 		return fmt.Sprintf("decode: %v", err)
 	}

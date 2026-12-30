@@ -161,11 +161,14 @@
     "v") }} }
     {% end %}
 {% end %}
-{# VALUE of type n, node i. #}
+{# VALUE and WRAP of type n, node i. #}
 {% define common(n: string, i: s64) %}
 
 // VALUE returns x as a value of its type.
 func (x {{ n }}) VALUE() laze.Value { return laze.Value{Type: laze.Type{Linked: &Compiled, Index: {{ i }}}, View: x.VIEW} }
+
+// WRAP returns the {{ n }} at v.
+func ({{ n }}) WRAP(v laze.View) {{ n }} { return {{ n }}{VIEW: v} }
 {% end %}
 {# The Go type of declaration i that is an alias, a refinement or a primitive. #}
 {% define atype(i: s64) %}{% let r = int(real(i)) %}{% let t = gen.input.layout.types[r] %}{{ isstub(r) == "" && r < int(nd()) && t.kind in ["record", "tuple", "variant", "result", "enum", "flags", "list", "option", "box", "map"] ? gname(key(r)) : vtype(r, r < int(nd()) ? key(r) : "") }}{% end %}

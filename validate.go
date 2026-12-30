@@ -26,14 +26,16 @@ func (e *ValidateError) Error() string {
 	return e.Code + " at offset " + strconv.FormatUint(uint64(e.Offset), 10)
 }
 
-// Validate checks that v's arena holds a value of v.Type at v.View: its regions are in bounds,
-// share no bytes and nest at most 64 levels.
+// Validate checks that the bytes of v are a value of its type: its regions are in bounds, share no bytes and
+// nest at most 64 levels.
 //
 // It works in a, which may be v's arena. It takes at most 36 bytes for each level that the value nests, and 2
 // bits for each byte that it spans, without the free bytes of v's arena. A failure is a *ValidateError, or
-// ErrTooLarge if a has no room. It never panics on bad bytes. It trusts v.Type, as Linked says, and may panic if a
-// layout or a link there is wrong.
-func Validate(a *Arena, v Value) error {
+// ErrTooLarge if a has no room. It never panics on bad bytes. It trusts the type, as Linked says, and may panic if
+// a layout or a link there is wrong.
+func Validate[T Typed[T]](a *Arena, v T) error { return validate(a, v.VALUE()) }
+
+func validate(a *Arena, v Value) error {
 	x := validator{a: a.in()}
 	x.place(v.Type, v.View)
 	return x.err

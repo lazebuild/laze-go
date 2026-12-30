@@ -469,11 +469,26 @@ type Values interface {
 	Put(v View) error
 }
 
-// ValuesFunc is a func as Values.
-type ValuesFunc func(v View) error
+// ValuesFunc returns f as a sink of values, which calls f with each. T is the generated struct, option or fixed list
+// of the values, or View for any other type, such as a string, which is v.Str(0). Nothing checks that T is their type.
+//
+//	reports := laze.ValuesFunc(func(r lazehtml.Report) error {
+//		log.Print(r)
+//		return nil
+//	})
+func ValuesFunc[T interface {
+	View | ~struct{ VIEW View }
+	WRAP(View) T
+}](f func(v T) error) Values {
+	return valuesFunc[T](f)
+}
 
-// Put calls f.
-func (f ValuesFunc) Put(v View) error { return f(v) }
+type valuesFunc[T interface{ WRAP(View) T }] func(v T) error
+
+func (f valuesFunc[T]) Put(v View) error {
+	var t T
+	return f(t.WRAP(v))
+}
 
 // Bits returns the scalar of type t at v, as an Arg's Bits hold it.
 func (t Type) Bits(v View) uint64 {

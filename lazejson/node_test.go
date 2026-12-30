@@ -143,7 +143,7 @@ func newCodec(m *laze.Linked, ty uint32) codec { return codecOf(typ(m, ty)) }
 
 func (c codec) Unmarshal(in []byte, a *laze.Arena) (laze.Value, error) {
 	c.in.Reset(in)
-	return lazejson.Unmarshal(a, c.t, c.in)
+	return lazejson.Unmarshal(a, laze.Value{Type: c.t}, c.in)
 }
 
 // Marshal returns the text of v, which the next call overwrites.

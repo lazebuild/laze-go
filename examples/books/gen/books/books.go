@@ -21,7 +21,7 @@ var file []byte
 // Compiled is this package, compiled and linked to its imports.
 var Compiled = laze.Link(file, nil)
 
-// The declared types, as lazejson.Unmarshal(a, TypeX, r) takes them.
+// The declared types, as lazeprogram.NewRules and a laze.Value take them.
 var (
 	TypeAuthor = laze.Type{Linked: &Compiled, Index: 0}
 	TypeBook   = laze.Type{Linked: &Compiled, Index: 1}
@@ -40,6 +40,9 @@ func NewAuthor(a *laze.Arena) (Author, error) {
 func (x Author) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, View: x.VIEW}
 }
+
+// WRAP returns the Author at v.
+func (Author) WRAP(v laze.View) Author { return Author{VIEW: v} }
 
 func (x Author) GivenName() laze.String     { return x.VIEW.Str(0) }
 func (x Author) SetGivenName(v laze.String) { x.VIEW.PutStr(0, v) }
@@ -60,6 +63,9 @@ func NewBook(a *laze.Arena) (Book, error) {
 func (x Book) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 1}, View: x.VIEW}
 }
+
+// WRAP returns the Book at v.
+func (Book) WRAP(v laze.View) Book { return Book{VIEW: v} }
 
 func (x Book) Title() laze.String     { return x.VIEW.Str(0) }
 func (x Book) SetTitle(v laze.String) { x.VIEW.PutStr(0, v) }

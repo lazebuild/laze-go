@@ -29,7 +29,7 @@ func _() {
 	_ = map[bool]int{false: 0, api.SchemaHash == "sha256:d7b07f3694fa5f22c18514a5d3a63bb2a0672465e0b5bebdf1cf476fc19be69c": 1}
 }
 
-// The declared types, as lazejson.Unmarshal(a, TypeX, r) takes them.
+// The declared types, as lazeprogram.NewRules and a laze.Value take them.
 var (
 	TypeBook   = laze.Type{Linked: &Compiled, Index: 0}
 	TypeHolder = laze.Type{Linked: &Compiled, Index: 1}
@@ -53,6 +53,9 @@ func (x Holder) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 1}, View: x.VIEW}
 }
 
+// WRAP returns the Holder at v.
+func (Holder) WRAP(v laze.View) Holder { return Holder{VIEW: v} }
+
 func (x Holder) Head() ApiBoxedOption { return ApiBoxedOption{VIEW: x.VIEW} }
 
 // Item is a view of the variant "item".
@@ -68,6 +71,9 @@ func NewItem(a *laze.Arena) (Item, error) {
 func (x Item) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, View: x.VIEW}
 }
+
+// WRAP returns the Item at v.
+func (Item) WRAP(v laze.View) Item { return Item{VIEW: v} }
 
 // ItemCase is a case of Item.
 type ItemCase uint32
@@ -118,6 +124,9 @@ func (x Parcel) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 4}, View: x.VIEW}
 }
 
+// WRAP returns the Parcel at v.
+func (Parcel) WRAP(v laze.View) Parcel { return Parcel{VIEW: v} }
+
 func (x Parcel) Dims() api.Dims { return api.Dims{VIEW: x.VIEW} }
 
 func (x Parcel) Labels() api.Labels { return api.Labels{VIEW: x.VIEW.At(4)} }
@@ -135,6 +144,9 @@ func NewShelf(a *laze.Arena) (Shelf, error) {
 func (x Shelf) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 5}, View: x.VIEW}
 }
+
+// WRAP returns the Shelf at v.
+func (Shelf) WRAP(v laze.View) Shelf { return Shelf{VIEW: v} }
 
 func (x Shelf) Name() laze.String     { return x.VIEW.Str(0) }
 func (x Shelf) SetName(v laze.String) { x.VIEW.PutStr(0, v) }
@@ -164,6 +176,9 @@ func (x ApiBoxedOption) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 7}, View: x.VIEW}
 }
 
+// WRAP returns the ApiBoxedOption at v.
+func (ApiBoxedOption) WRAP(v laze.View) ApiBoxedOption { return ApiBoxedOption{VIEW: v} }
+
 // Get returns the value, if there is one.
 func (x ApiBoxedOption) Get() (api.Boxed, bool) {
 	return api.Boxed{VIEW: x.VIEW.At(4).Deref()}, x.VIEW.U8(0) != 0
@@ -191,6 +206,9 @@ func NewItemNote(a *laze.Arena) (ItemNote, error) {
 func (x ItemNote) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 8}, View: x.VIEW}
 }
+
+// WRAP returns the ItemNote at v.
+func (ItemNote) WRAP(v laze.View) ItemNote { return ItemNote{VIEW: v} }
 
 func (x ItemNote) Text() laze.String     { return x.VIEW.Str(0) }
 func (x ItemNote) SetText(v laze.String) { x.VIEW.PutStr(0, v) }
@@ -249,6 +267,9 @@ func NewApiBookOption(a *laze.Arena) (ApiBookOption, error) {
 func (x ApiBookOption) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 10}, View: x.VIEW}
 }
+
+// WRAP returns the ApiBookOption at v.
+func (ApiBookOption) WRAP(v laze.View) ApiBookOption { return ApiBookOption{VIEW: v} }
 
 // Get returns the value, if there is one.
 func (x ApiBookOption) Get() (api.Book, bool) {

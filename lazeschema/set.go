@@ -101,8 +101,7 @@ func CompileSet(mode Mode, pkg *laze.Linked, sources []Source) ([]byte, []Diagno
 		list.At(uint32(i)).SetText(text)
 	}
 	var found []Diagnostic
-	report := laze.ValuesFunc(func(v laze.View) error {
-		d := lib.Diagnostic{VIEW: v}
+	report := laze.ValuesFunc(func(d lib.Diagnostic) error {
 		found = append(found, Diagnostic{d.Severity() == lib.SeverityWarning, d.Label().String(), d.Line(), d.Col(), d.Message().String()})
 		return nil
 	})
@@ -117,7 +116,7 @@ func CompileSet(mode Mode, pkg *laze.Linked, sources []Source) ([]byte, []Diagno
 	file := laze.NewArena(make([]byte, a.Len()), 0)
 	to, err := program.VALUE().Type.New(file)
 	if err == nil {
-		err = laze.CopyAt(to, program.VALUE())
+		err = laze.CopyAt(program.WRAP(to), program)
 	}
 	if err != nil {
 		return nil, nil, err

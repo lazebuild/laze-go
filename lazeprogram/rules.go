@@ -75,7 +75,7 @@ func (e *CheckError) Error() string { return e.Unwrap().Error() + " at " + strco
 
 func (e *CheckError) Unwrap() error { return laze.ErrCostLimit }
 
-// Check returns an iterator over the violations of v, a value of the rules' type:
+// Check returns an iterator over the violations of v, a value of the rules' type or of a type that it is based on:
 //
 //	for v, err := range rules.Check(a, value) {
 //		if err != nil {
@@ -100,20 +100,27 @@ func (e *CheckError) Unwrap() error { return laze.ErrCostLimit }
 //
 // The loop may use a too. What it adds stays if the check ends without an error, or the loop breaks. Truncate and
 // Reset in it drop only that. A laze.Builder that was started before the loop can't be used in it: it panics, but
-// only once a value breaks a rule. Collect in a slice instead, and build after the loop. Check panics if v is not
-// of the rules' type.
-func (r *Rules) Check(a *laze.Arena, v laze.Value) iter.Seq2[Violation, error] {
-	return func(yield func(Violation, error) bool) {
-		if v.Type.Linked.Hash != r.b.linked[0].Hash || r.b.base[0]+v.Type.Index != r.id {
+// only once a value breaks a rule. Collect in a slice instead, and build after the loop. Check panics if v is
+// of any other type.
+func (r *Rules) Check[T laze.Typed[T]](a *laze.Arena, v T) iter.Seq2[Violation, error] {
+	return func(yield func(Violation, error) bool) { r.check(a, v.VALUE(), yield) }
+}
+
+func (r *Rules) check(a *laze.Arena, v laze.Value, yield func(Violation, error) bool) {
+	for g := r.id; ; g = r.b.nodes[g].base {
+		if g == noNode {
 			panic("lazeprogram: a value of another type than the rules'")
 		}
-		err := laze.Validate(a, v)
-		if err == nil {
-			err = r.run(a, v.View, yield)
+		if t := r.b.typeOf(g); t.Index == v.Type.Index && t.Linked.Hash == v.Type.Linked.Hash {
+			break
 		}
-		if err != nil {
-			yield(Violation{}, err)
-		}
+	}
+	err := laze.Validate(a, v)
+	if err == nil {
+		err = r.run(a, v.View, yield)
+	}
+	if err != nil {
+		yield(Violation{}, err)
 	}
 }
 

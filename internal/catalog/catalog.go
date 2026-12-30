@@ -30,7 +30,7 @@ func _() {
 	_ = map[bool]int{false: 0, html.SchemaHash == "sha256:ccbce519c7736f5585a91f9e9b142f484cedf06ac863fc4a34ab9c3bdd4d1a6c": 1}
 }
 
-// The declared types, as lazejson.Unmarshal(a, TypeX, r) takes them.
+// The declared types, as lazeprogram.NewRules and a laze.Value take them.
 var (
 	TypeBook   = laze.Type{Linked: &Compiled, Index: 0}
 	TypeFormat = laze.Type{Linked: &Compiled, Index: 2}
@@ -52,6 +52,9 @@ func NewBook(a *laze.Arena) (Book, error) {
 func (x Book) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, View: x.VIEW}
 }
+
+// WRAP returns the Book at v.
+func (Book) WRAP(v laze.View) Book { return Book{VIEW: v} }
 
 func (x Book) Title() laze.String     { return x.VIEW.Str(0) }
 func (x Book) SetTitle(v laze.String) { x.VIEW.PutStr(0, v) }

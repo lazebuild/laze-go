@@ -88,17 +88,17 @@ func ExampleCopyAt() {
 	}
 	author.SetGivenName(name)
 	author.SetFamilyName(name)
-	err = laze.Validate(a, author.VALUE())
+	err = laze.Validate(a, author)
 	fmt.Println(err)
 
 	whole, err := books.NewAuthor(a)
 	if err != nil {
 		panic(err)
 	}
-	if err := laze.CopyAt(whole.VIEW, author.VALUE()); err != nil {
+	if err := laze.CopyAt(whole, author); err != nil {
 		panic(err)
 	}
-	err = laze.Validate(a, whole.VALUE())
+	err = laze.Validate(a, whole)
 	fmt.Println(err)
 	// Output:
 	// overlap at offset 24

@@ -58,7 +58,7 @@ func TestCuts(t *testing.T) {
 			}
 			for i, r := range readers(c.in) {
 				b := laze.NewArena(other[:size], 0)
-				w, rerr := lazejson.Unmarshal(b, cc.t, r)
+				w, rerr := lazejson.Unmarshal(b, laze.Value{Type: cc.t}, r)
 				if rcode, roff := codeAt(rerr); rcode != code || roff != off || w.View.Offset != v.View.Offset || !bytes.Equal(b.Bytes(), a.Bytes()) {
 					t.Fatalf("%s in %d bytes: reader %d gives %v, not %v", c, size, i, rerr, err)
 				}
@@ -137,14 +137,14 @@ func TestBounds(t *testing.T) {
 		size := 0
 		decode := least(c.name, func(a *laze.Arena) error {
 			in.Reset(c.text)
-			_, err := lazejson.Unmarshal(a, ty, &in)
+			_, err := lazejson.Unmarshal(a, laze.Value{Type: ty}, &in)
 			if err == nil {
 				size = int(a.Len())
 			}
 			return err
 		})
 		in.Reset(c.text)
-		value := lazetest.Must(lazejson.Unmarshal(laze.NewArena(values, 0), ty, &in))
+		value := lazetest.Must(lazejson.Unmarshal(laze.NewArena(values, 0), laze.Value{Type: ty}, &in))
 		encode := least(c.name, func(a *laze.Arena) error { return lazejson.Marshal(io.Discard, a, value) })
 		t.Logf("%-32s text %8d, value %8d, decode %8d, encode %4d", c.name, len(c.text), size, decode, encode)
 		if decode-size > c.decode || encode > c.encode {
@@ -200,7 +200,7 @@ func TestGuests(t *testing.T) {
 		want := lazetest.Must(cc.Marshal(lazetest.Must(cc.Unmarshal([]byte(c.text), lazetest.Arena()))))
 		a := lazetest.Arena()
 		g := &guest{a: a, in: iotest.OneByteReader(strings.NewReader(c.text))}
-		v, err := lazejson.Unmarshal(a, cc.t, g)
+		v, err := lazejson.Unmarshal(a, laze.Value{Type: cc.t}, g)
 		if err != nil {
 			t.Fatalf("%s: %v", c.ty, err)
 		}
@@ -248,16 +248,16 @@ func TestFailing(t *testing.T) {
 		n         int
 		err, want error
 	}{{0, gone, gone}, {20, gone, gone}, {len(records(1)), gone, gone}, {0, nil, io.ErrNoProgress}, {20, nil, io.ErrNoProgress}} {
-		if _, err := lazejson.Unmarshal(a, ty, &failing{c.n, c.err}); err != c.want || a.Len() != laze.Reserved {
+		if _, err := lazejson.Unmarshal(a, laze.Value{Type: ty}, &failing{c.n, c.err}); err != c.want || a.Len() != laze.Reserved {
 			t.Errorf("after %d bytes: %v, want %v, and the arena has %d", c.n, err, c.want, a.Len())
 		}
 	}
 	// What comes before the error decides, if it is wrong.
-	_, err := lazejson.Unmarshal(a, ty, io.MultiReader(strings.NewReader(`[{"id":"x"`), iotest.ErrReader(gone)))
+	_, err := lazejson.Unmarshal(a, laze.Value{Type: ty}, io.MultiReader(strings.NewReader(`[{"id":"x"`), iotest.ErrReader(gone)))
 	if code, at := codeAt(err); code != "wrong_type" || at != 7 {
 		t.Errorf("%v, want wrong_type at 7", err)
 	}
-	v := lazetest.Must(lazejson.Unmarshal(a, ty, strings.NewReader(records(1000))))
+	v := lazetest.Must(lazejson.Unmarshal(a, laze.Value{Type: ty}, strings.NewReader(records(1000))))
 	for _, c := range []struct {
 		n         int
 		err, want error
@@ -289,9 +289,9 @@ func TestOverread(t *testing.T) {
 	m := resolveModel(t, []byte(recordsSchema), lazetest.NoDocuments)
 	ty, a := typ(m, lookup(t, m, "events")), lazetest.Arena()
 	text := `[{"id":1,"name":"","email":"` + strings.Repeat("x", 100<<10) + `","tags":[],"kind":"added"}]`
-	lazetest.Must(lazejson.Unmarshal(a, ty, strings.NewReader(text)))
+	lazetest.Must(lazejson.Unmarshal(a, laze.Value{Type: ty}, strings.NewReader(text)))
 	n := a.Len()
-	lazetest.MustPanic(t, "a reader that reads too much", func() { lazejson.Unmarshal(a, ty, &overread{r: strings.NewReader(text)}) })
+	lazetest.MustPanic(t, "a reader that reads too much", func() { lazejson.Unmarshal(a, laze.Value{Type: ty}, &overread{r: strings.NewReader(text)}) })
 	if a.Len() != n {
 		t.Errorf("the arena has %d bytes, not %d", a.Len(), n)
 	}
@@ -326,9 +326,9 @@ func TestPieces(t *testing.T) {
 	}
 	text := `{"s":"` + strings.Repeat(mixed, 30) + `","strings":[` + full.String() + `"` + strings.Repeat("<", 700) + `"],"bytes":"` +
 		strings.Repeat("AAEC", 400) + `Aw==","f64s":[` + strings.Repeat("-1.2345678901234567e-300,", 100) + `0],"counts":{"` + strings.Repeat("é<", 300) + `":18446744073709551615}}`
-	v := lazetest.Must(lazejson.Unmarshal(lazetest.Arena(), typ(m, lookup(t, m, "r")), strings.NewReader(text)))
+	v := lazetest.Must(lazejson.Unmarshal(lazetest.Arena(), laze.Value{Type: typ(m, lookup(t, m, "r"))}, strings.NewReader(text)))
 	block := make([]byte, 64<<10)
-	for name, marshal := range map[string]func(io.Writer, *laze.Arena, laze.Value) error{"Marshal": lazejson.Marshal, "MarshalHTML": lazejson.MarshalHTML} {
+	for name, marshal := range map[string]func(io.Writer, *laze.Arena, laze.Value) error{"Marshal": lazejson.Marshal[laze.Value], "MarshalHTML": lazejson.MarshalHTML[laze.Value]} {
 		var want string
 		for size := len(block); size >= laze.Reserved; size -= 1 + size/500 {
 			p := pieces{most: min(4<<10, size/4)}
@@ -351,7 +351,7 @@ func TestPieces(t *testing.T) {
 				t.Fatalf("%s in %d bytes: %v, %d bad pieces, %d bytes, want %d", name, size, err, p.bad, p.out.Len(), len(want))
 			}
 		}
-		if again := lazetest.Must(lazejson.Unmarshal(lazetest.Arena(), v.Type, strings.NewReader(want))); lazetest.Must(lazetest.JSON(again)) != lazetest.Must(lazetest.JSON(v)) {
+		if again := lazetest.Must(lazejson.Unmarshal(lazetest.Arena(), laze.Value{Type: v.Type}, strings.NewReader(want))); lazetest.Must(lazetest.JSON(again)) != lazetest.Must(lazetest.JSON(v)) {
 			t.Errorf("%s: the text decodes to another value", name)
 		}
 		if html := name == "MarshalHTML"; html == strings.ContainsAny(want, "<>&\u2028\u2029") {

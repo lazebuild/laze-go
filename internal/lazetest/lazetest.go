@@ -130,7 +130,7 @@ func Copy(a *laze.Arena, v laze.Value) (laze.Value, error) {
 	if err != nil {
 		return laze.Value{}, err
 	}
-	return laze.Value{Type: v.Type, View: to}, laze.CopyAt(to, v)
+	return v.WRAP(to), laze.CopyAt(v.WRAP(to), v)
 }
 
 // MustPanic fails unless f panics.

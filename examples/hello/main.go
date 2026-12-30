@@ -34,14 +34,13 @@ func greet(rules *lazeprogram.Rules, response io.Writer, request io.Reader) erro
 	arena := laze.NewArena(make([]byte, 64<<10), 5<<20)
 
 	// Decode the JSON into the arena, as it is read.
-	value, err := lazejson.Unmarshal(arena, hello.TypeUser, request)
+	user, err := lazejson.Unmarshal(arena, hello.User{}, request)
 	if err != nil {
 		return err
 	}
-	user := hello.User{VIEW: value.View}
 
 	// Check the rules of the schema.
-	for violation, err := range rules.Check(arena, value) {
+	for violation, err := range rules.Check(arena, user) {
 		if err != nil {
 			return err
 		}
@@ -60,5 +59,5 @@ func greet(rules *lazeprogram.Rules, response io.Writer, request io.Reader) erro
 	reply.SetGreeting(greeting)
 
 	// Encode it as JSON, straight to the response.
-	return lazejson.Marshal(response, arena, reply.VALUE())
+	return lazejson.Marshal(response, arena, reply)
 }

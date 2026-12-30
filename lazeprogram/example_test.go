@@ -24,7 +24,7 @@ func ExampleRules_Check() {
 	if err != nil {
 		panic(err)
 	}
-	for violation, err := range rules.Check(a, user.VALUE()) {
+	for violation, err := range rules.Check(a, user) {
 		if err != nil {
 			panic(err)
 		}
@@ -68,8 +68,8 @@ func ExampleInstantiate() {
 		panic(err)
 	}
 	reply.SetGreeting(greeting)
-	reports := laze.ValuesFunc(func(v laze.View) error {
-		fmt.Println(lazehtml.Report{VIEW: v})
+	reports := laze.ValuesFunc(func(r lazehtml.Report) error {
+		fmt.Println(r)
 		return nil
 	})
 	if err := site.Home(ctx, a, reply, os.Stdout, reports); err != nil {

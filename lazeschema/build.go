@@ -31,19 +31,19 @@ type Document struct {
 func Parse(text []byte) (Document, error) {
 	// A document takes less memory than 32 times its text.
 	a := laze.NewArena(make([]byte, 64<<10+32*len(text)), 0)
-	v, err := lazejson.Unmarshal(a, meta.TypeSchema, bytes.NewReader(text))
+	schema, err := lazejson.Unmarshal(a, meta.Schema{}, bytes.NewReader(text))
 	if err != nil {
 		return Document{}, err
 	}
-	doc := laze.View{Arena: laze.OpenArena(bytes.Clone(a.Bytes())), Offset: v.View.Offset}
+	doc := schema.WRAP(laze.View{Arena: laze.OpenArena(bytes.Clone(a.Bytes())), Offset: schema.VIEW.Offset})
 	// In a list, the document is a level deeper, as it is in the file.
-	list := lib.InterfaceSchemas.ParamType(0, 0)
-	in, err := list.New(a)
+	list := laze.Value{Type: lib.InterfaceSchemas.ParamType(0, 0)}
+	in, err := list.Type.New(a)
 	if err != nil {
 		return Document{}, err
 	}
-	in.PutList(0, v.View.Elements(1))
-	if err := laze.Validate(a, laze.Value{Type: list, View: in}); err != nil {
+	in.PutList(0, schema.VIEW.Elements(1))
+	if err := laze.Validate(a, list.WRAP(in)); err != nil {
 		a.Reset()
 		_, err := lazejson.Unmarshal(a, list, io.MultiReader(strings.NewReader("["), bytes.NewReader(text), strings.NewReader("]")))
 		var e *lazejson.Error
@@ -52,7 +52,7 @@ func Parse(text []byte) (Document, error) {
 		}
 		return Document{}, err
 	}
-	return Document{schema: meta.Schema{VIEW: doc}}, nil
+	return Document{schema: doc}, nil
 }
 
 // DocumentOf returns the document of l, a compiled package, such as the Compiled of generated code.
@@ -116,8 +116,7 @@ func Build(root Document, uses ...Document) (*laze.Linked, error) {
 		return nil, err
 	}
 	var fault *Error
-	report := laze.ValuesFunc(func(v laze.View) error {
-		e := lib.ResolveError{VIEW: v}
+	report := laze.ValuesFunc(func(e lib.ResolveError) error {
 		fault = &Error{e.Package().String(), e.Code().String(), e.Pointer().String(), e.Message().String()}
 		return nil
 	})
@@ -163,7 +162,7 @@ func documents(a *laze.Arena, docs ...Document) (lib.MetaSchemaList, error) {
 		return list, err
 	}
 	for i, d := range docs {
-		if err := laze.CopyAt(list.At(uint32(i)).VIEW, d.schema.VALUE()); err != nil {
+		if err := laze.CopyAt(list.At(uint32(i)), d.schema); err != nil {
 			return list, err
 		}
 	}

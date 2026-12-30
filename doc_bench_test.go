@@ -24,7 +24,7 @@ func BenchmarkDocument(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	doc, err := lazejson.Unmarshal(lazetest.Arena(), meta.TypeSchema, bytes.NewReader(data))
+	doc, err := lazejson.Unmarshal(lazetest.Arena(), laze.Value{Type: meta.TypeSchema}, bytes.NewReader(data))
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func BenchmarkDocument(b *testing.B) {
 		sb.WriteString(`{"n":1,"s":"x"}`)
 	}
 	sb.WriteString("]")
-	refined, err := lazejson.Unmarshal(lazetest.Arena(), top, strings.NewReader(sb.String()))
+	refined, err := lazejson.Unmarshal(lazetest.Arena(), laze.Value{Type: top}, strings.NewReader(sb.String()))
 	if err != nil {
 		b.Fatal(err)
 	}

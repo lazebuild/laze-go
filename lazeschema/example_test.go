@@ -31,7 +31,7 @@ func ExampleBuild() {
 	item, _ := shop.Lookup("item")
 
 	a := laze.NewArena(make([]byte, 64<<10), 5<<20)
-	v, err := lazejson.Unmarshal(a, item, strings.NewReader(`{"name": "wheelbarrow", "count": 2}`))
+	v, err := lazejson.Unmarshal(a, laze.Value{Type: item}, strings.NewReader(`{"name": "wheelbarrow", "count": 2}`))
 	if err != nil {
 		panic(err)
 	}

@@ -61,12 +61,12 @@ func main() {
 	in := bufio.NewScanner(os.Stdin)
 	for in.Scan() {
 		a.Reset()
-		v, err := lazejson.Unmarshal(a, bookstore.TypeGetBookRequest, bytes.NewReader(in.Bytes()))
+		request, err := lazejson.Unmarshal(a, bookstore.GetBookRequest{}, bytes.NewReader(in.Bytes()))
 		if err != nil {
 			log.Fatalf("%s: %v", in.Bytes(), err)
 		}
 		violated := false
-		for x, err := range rules.Check(a, v) {
+		for x, err := range rules.Check(a, request) {
 			switch {
 			case errors.Is(err, laze.ErrCostLimit):
 				fmt.Printf("%s -> %v\n", in.Bytes(), err)
@@ -83,12 +83,12 @@ func main() {
 		}
 		for _, g := range guests {
 			start := a.Len()
-			res, err := g.store.GetBook(ctx, a, bookstore.GetBookRequest{VIEW: v.View})
+			res, err := g.store.GetBook(ctx, a, request)
 			if err != nil {
 				log.Fatalf("%s: %v", g.name, err)
 			}
 			fmt.Printf("%s -> %s: ", in.Bytes(), g.name)
-			if err := lazejson.Marshal(os.Stdout, a, res.VALUE()); err != nil {
+			if err := lazejson.Marshal(os.Stdout, a, res); err != nil {
 				log.Fatal(err)
 			}
 			fmt.Println()
@@ -122,7 +122,7 @@ func (b books) Find(_ context.Context, a *laze.Arena, path laze.String) (booksto
 	}
 	for _, book := range b.all {
 		if book.Path().Compare(path) == 0 {
-			return found, laze.CopyAt(found.Init().VIEW, book.VALUE())
+			return found, laze.CopyAt(found.Init(), book)
 		}
 	}
 	return found, nil

@@ -313,8 +313,8 @@ func run(t *testing.T, compile func(name string) *compiled, c *templateCase) ren
 	var out bytes.Buffer
 	args = append(args, laze.Arg{Stream: &out})
 	if i.ParamType(member, i.Params(member)-1).Pass() == laze.PassValues {
-		args = append(args, laze.Arg{Stream: laze.ValuesFunc(func(v laze.View) error {
-			got.Filtered = append(got.Filtered, lazehtml.Report{VIEW: v}.String())
+		args = append(args, laze.Arg{Stream: laze.ValuesFunc(func(r lazehtml.Report) error {
+			got.Filtered = append(got.Filtered, r.String())
 			return nil
 		})})
 	}
@@ -353,7 +353,7 @@ func decodeArg(a *laze.Arena, t laze.Type, v json.RawMessage) (laze.Arg, error) 
 		x, err := a.NewString(construct(t, v))
 		return x.Arg(), err
 	}
-	x, err := lazejson.Unmarshal(a, t, bytes.NewReader(v))
+	x, err := lazejson.Unmarshal(a, laze.Value{Type: t}, bytes.NewReader(v))
 	var je *lazejson.Error
 	if errors.As(err, &je) {
 		return laze.Arg{}, fmt.Errorf("%s at %s", je.Code, strconv.Quote(lazejson.Pointer(v, int(je.Offset))))

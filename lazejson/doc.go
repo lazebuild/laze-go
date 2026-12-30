@@ -9,7 +9,7 @@
 // The arena doesn't bound the length of a text, as spaces take no memory. For a sender that you don't trust, bound
 // it with http.MaxBytesReader, whose error Unmarshal returns, or with io.LimitReader, which ends the text there:
 //
-//	order, err := lazejson.Unmarshal(a, shop.TypeOrder, http.MaxBytesReader(w, r.Body, 1<<20))
+//	order, err := lazejson.Unmarshal(a, shop.Order{}, http.MaxBytesReader(w, r.Body, 1<<20))
 //
 // An *Error gives the offset of the value at fault. Pointer turns it into an RFC 6901 pointer, such as
 // /items/3/name, and LineCol into a line and column. Both need the text up to there, which an io.TeeReader keeps

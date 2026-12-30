@@ -34,7 +34,7 @@ func TestBuilders(t *testing.T) {
 	e.SetFormat(api.FormatEbook)
 	s.SetByIsbn(lazetest.Must(m.Finish()))
 	s.SetShort(str("sf"))
-	if err := laze.Validate(lazetest.Arena(), s.VALUE()); err != nil {
+	if err := laze.Validate(lazetest.Arena(), s); err != nil {
 		t.Fatal(err)
 	}
 	out, err := lazetest.JSON(s.VALUE())

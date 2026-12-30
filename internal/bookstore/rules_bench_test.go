@@ -30,7 +30,7 @@ func BenchmarkRulesCheck(b *testing.B) {
 	work := lazetest.Arena()
 	for b.Loop() {
 		work.Reset()
-		for _, err := range r.Check(work, bk.VALUE()) {
+		for _, err := range r.Check(work, bk) {
 			if err != nil {
 				b.Fatal(err)
 			}
