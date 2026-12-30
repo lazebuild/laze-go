@@ -21,17 +21,20 @@
 {# A Go string literal. #}
 {% define gquote(s: string) %}{{ strings.quote(s).replace("\u0000",
     "\\x00").replace("\ufeff", "\\ufeff") }}{% end %}
-{# The method that reads a field or case s: its Go name, with "Item" before a tuple's index, and
-   "_" after a name whose first word is set, which a setter would take, or one whose signature go vet
-   checks. A schema name has no "_", so the reader of one name is never the reader of another. #}
-{% define mname(s: string) %}{% let g = gname(s) %}{{ digit(s.charAt(0)) != ""
-    ? "Item" + g
-    : s == "set"
-    || s.startsWith("set") && s.substring(3, 4) >= "A" && s.substring(3, 4) <= "Z"
-    || g in ["ReadByte", "ReadRune", "UnreadByte", "UnreadRune", "WriteByte", "GobDecode",
-        "GobEncode"]
+{# The method of a member s: its Go name, with "_" after one whose signature go vet checks. A schema name
+   has no "_", so the method of one name is never that of another. #}
+{% define method(s: string) %}{% let g = gname(s) %}{{ g in ["ReadByte", "ReadRune", "UnreadByte",
+    "UnreadRune", "WriteByte", "GobDecode", "GobEncode"]
     ? g + "_"
     : g }}{% end %}
+{# The method that reads a field or case s: as of a member, with "Item" before a tuple's index, and "_"
+   also after a name whose first word is set, which a setter would take. #}
+{% define mname(s: string) %}{{ digit(s.charAt(0)) != ""
+    ? "Item" + gname(s)
+    : s == "set"
+    || s.startsWith("set") && s.substring(3, 4) >= "A" && s.substring(3, 4) <= "Z"
+    ? gname(s) + "_"
+    : method(s) }}{% end %}
 {# The method that sets a field or case s: "Set" and its Go name, with "Item" before a tuple's index. #}
 {% define setname(s: string) %}{{ "Set" + (digit(s.charAt(0)) != ""
     ? "Item"

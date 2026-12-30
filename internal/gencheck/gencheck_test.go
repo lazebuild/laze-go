@@ -135,7 +135,7 @@ func TestGeneratedViewsBuild(t *testing.T) {
 	names := filepath.Join(dir, "names.json")
 	if err := os.WriteFile(names, []byte(`{"$schema":"laze:schema","$package":"example:names","$use":{`+uses.String()[1:]+`},
 		"code":{"$type":"enum","$doc":"Usage:\n+build none","cases":["a"]},
-		"i":{"$type":"interface","read":{"$type":"func","params":{"to":{"$type":"sink","of":"u8"}},"result":"string"}`+funcs.String()+`}}`), 0o644); err != nil {
+		"i":{"$type":"interface","readByte":{"$type":"func","params":{"to":{"$type":"sink","of":"u8"}},"result":"string"}`+funcs.String()+`}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	run(t, gen, "-D", "importPath=gencheck/names", "-use", "linked/api.json", "-o", filepath.Join(dir, "names"), names)

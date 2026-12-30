@@ -21,8 +21,8 @@ type {{ n }} interface {
             {% if j > 0 %}
 
             {% end %}
-	// {{ gname(m.name) }} is the {{ m.kind }} {{ strings.quote(m.name) }}.{{ more(docs[j]) }}
-	{{ gname(m.name) }}({{ sig(m) }}
+	// {{ method(m.name) }} is the {{ m.kind }} {{ strings.quote(m.name) }}.{{ more(docs[j]) }}
+	{{ method(m.name) }}({{ sig(m) }}
         {% end %}
 }
 
@@ -39,7 +39,7 @@ func (x {{ keys[i] }}Host) Run(ctx context.Context, a *laze.Arena, member uint32
 	switch member {
         {% for j, m in x.members %}
             {% let t = m.type.hasValue() ? int(m.type.value()) : 0 %}
-            {% let call = "x.host." + gname(m.name) + "(ctx, a" + hostargs(m) + ")" %}
+            {% let call = "x.host." + method(m.name) + "(ctx, a" + hostargs(m) + ")" %}
 	case {{ j }}:
             {% if !m.type.hasValue() %}
 		return 0, {{ call }}
@@ -77,7 +77,7 @@ type {{ keys[i] }}Caller struct {
 }
         {% for j, m in x.members %}
 
-func (c *{{ keys[i] }}Caller) {{ gname(m.name) }}({{ sig(m) }} {
+func (c *{{ keys[i] }}Caller) {{ method(m.name) }}({{ sig(m) }} {
 	{{ m.type.hasValue() ? "r" : "_" }}, err := laze.Call(ctx, a, c.impl, c.members[{{ j }}], []laze.Arg{ {{ m.params.map(p,
     argof(int(p.type), pname(p.name))).join(", ") }} })
 	return {{ m.type.hasValue()
