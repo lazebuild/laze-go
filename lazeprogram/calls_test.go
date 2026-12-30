@@ -160,6 +160,28 @@ func renderMain(t *testing.T, decls, body string, answer answer, work *laze.Aren
 	return e.Render(context.Background(), work, 0, []laze.Arg{{Kind: laze.ArgSink, Sink: out}})
 }
 
+// A page of text renders in a work arena of a small max, whatever values the arena has.
+func TestTextInSmallArena(t *testing.T) {
+	_, set := loadSet(t, nil, `{"$schema":"laze:schema","$package":"example:set","page":{"$type":"interface","main":{"$type":"func","params":{"out":{"$type":"sink","of":"u8"}}}},"web":{"$type":"world","exports":["page"]}}`, "{% define main %}hello{% end %}")
+	in, err := lazeprogram.Instantiate(context.Background(), set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, _ := in.Export("page")
+	for size := uint32(64); size < 1<<16; size += 8 {
+		for _, values := range []uint32{0, 1, size - 40} {
+			var out strings.Builder
+			work := laze.MakeArena(nil, size)
+			if values > 0 {
+				lazetest.Must(work.New(values, 1))
+			}
+			if err := e.Render(context.Background(), &work, 0, []laze.Arg{{Kind: laze.ArgSink, Sink: &out}}); err != nil || out.String() != "hello" {
+				t.Fatalf("a max of %d with values of %d: %q, %v", size, values, &out, err)
+			}
+		}
+	}
+}
+
 // An argument with no room in the work arena stops the render too_large before host code runs.
 func TestArgumentWithoutRoomStops(t *testing.T) {
 	decls := `"strs":{"$type":"list","of":"string"},"h":{"$type":"interface","f":{"$type":"func","params":{"x":"strs"},"result":"u32"}}`
