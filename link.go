@@ -405,8 +405,9 @@ type Bound struct {
 }
 
 // BindError is why Bind failed. Code is "missing_interface", "duplicate_interface",
-// "unused_interface", "missing_func", "incompatible_func" or "instance_height"
-// (laze spec/interface.md Instantiate). Member is set for missing_func and incompatible_func.
+// "unused_interface", "missing_func" or "incompatible_func", or "instance_height" for an instance that
+// would be more than MaxHeight high (laze spec/interface.md Instantiate). Member is set for missing_func
+// and incompatible_func.
 type BindError struct {
 	Code, Package, Interface, Member string
 }
@@ -449,9 +450,6 @@ func Bind(imports []Need, given []Implementation) ([]Bound, error) {
 		}
 		used[found] = true
 		impl := given[found]
-		if impl.Height() >= MaxHeight {
-			return nil, fail("instance_height", "")
-		}
 		theirs := impl.Interface()
 		members := make([]uint32, len(need.Members))
 		for k, m := range need.Members {

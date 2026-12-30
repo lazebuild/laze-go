@@ -171,8 +171,11 @@ func Instantiate(ctx context.Context, s *Set, impls ...laze.Implementation) (*In
 		return nil, err
 	}
 	in := &Instance{set: s, height: 1}
-	for _, x := range bound {
-		in.height = max(in.height, 1+x.Implementation.Height())
+	for k, x := range bound {
+		if in.height = max(in.height, 1+x.Implementation.Height()); in.height > laze.MaxHeight {
+			i := needs[k].Interface
+			return nil, &laze.BindError{Code: "instance_height", Package: i.Package(), Interface: i.Name()}
+		}
 	}
 	for j, h := range p.Hosts().All() {
 		k := h.Import()
