@@ -245,9 +245,6 @@ func (in *Instance) Export(name string) (*Export, bool) {
 			continue
 		}
 		x := &Export{in: in, iface: i, funcs: make([]uint32, i.Members())}
-		for j := range x.funcs {
-			x.funcs[j] = noNode
-		}
 		for j := k; j < es.Len(); j++ {
 			if f := es.At(j); f.Link() == e.Link() && f.Interface() == e.Interface() {
 				x.funcs[f.Member()] = j
@@ -263,7 +260,7 @@ func (in *Instance) Export(name string) (*Export, bool) {
 type Export struct {
 	in    *Instance
 	iface laze.Interface
-	funcs []uint32 // the index in the program's exports of each member, or noNode
+	funcs []uint32 // the index in the program's exports of each member
 }
 
 // Interface returns the interface it exports.
@@ -305,9 +302,6 @@ func (e *Export) run(ctx context.Context, a *laze.Arena, member uint32, args []l
 	i := e.iface
 	m := begin(a)
 	defer m.end(a)
-	if member >= uint32(len(e.funcs)) || e.funcs[member] == noNode {
-		return &RenderError{Message: i.Name() + " has no func " + strconv.FormatUint(uint64(member), 10) + " that the set exports"}
-	}
 	f := s.p.Exports().At(e.funcs[member]).Func()
 	values := s.bound.funcs[f].params
 	m.render = render{out: args[values].Stream.(io.Writer), holes: s.holes, text: &(*arena.Arena)(a).Call().Text}
@@ -411,9 +405,9 @@ func (m *machine) stopped(in *Instance, ran bool) error {
 }
 
 // RenderError is why a render failed, with its place: the label of a source, and the Line and Col
-// there, from 1, Col in bytes. Line is 0 for an error at no place, such as a member that the set does not export,
-// or steps that ran out at the arguments. Err, if not nil, is the cause, which errors.Is and errors.As find:
-// laze.ErrCostLimit, or the error of the host code that the render called.
+// there, from 1, Col in bytes. Line is 0 if the steps ran out at the arguments, before the program ran. Err, if
+// not nil, is the cause, which errors.Is and errors.As find: laze.ErrCostLimit, or the error of the host code that
+// the render called.
 type RenderError struct {
 	Label     string
 	Line, Col uint32
