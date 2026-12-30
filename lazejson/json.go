@@ -75,6 +75,14 @@ func (e *Error) Error() string {
 	return e.Code + " at " + strconv.Quote(e.Pointer) + " (offset " + strconv.FormatInt(e.Offset, 10) + ")"
 }
 
+// Unwrap returns laze.ErrTooLarge for the code "too_large", and nil for any other.
+func (e *Error) Unwrap() error {
+	if e.Code == "too_large" {
+		return laze.ErrTooLarge
+	}
+	return nil
+}
+
 // Codec is the JSON codec's working memory: its decoder's and encoder's frames, and the schemas a
 // call reaches. Its zero value is ready to use. It is for one goroutine and one call at a time, so
 // a server keeps one per goroutine, with a work arena.

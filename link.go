@@ -372,7 +372,7 @@ func (c *Call) Args(n int) []Arg {
 // "cost_limit" or "memory_limit". Message says more of a call_failed. Err, if not nil, is the cause,
 // which errors.Is and errors.As find: the error of the caller's sink or source for a call that is
 // refused, and a *lazeprogram.RenderError for one that a template instance failed, which holds a
-// Limit if it went past one.
+// Limit if it went past one. In a too_large without an Err they find ErrTooLarge.
 type CallError struct {
 	Code    string
 	Message string
@@ -389,7 +389,12 @@ func (e *CallError) Error() string {
 	return e.Code
 }
 
-func (e *CallError) Unwrap() error { return e.Err }
+func (e *CallError) Unwrap() error {
+	if e.Err == nil && e.Code == "too_large" {
+		return ErrTooLarge
+	}
+	return e.Err
+}
 
 // Need is an interface that a unit imports, and the members of it that the unit uses.
 type Need struct {
