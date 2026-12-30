@@ -307,33 +307,15 @@ func (m *machine) look(s slot, i uint32) (slot, bool) {
 // is not one.
 func (m *machine) scalarBits(s slot, d uint32) (bits uint64, code, msg string) {
 	n := &m.r.b.nodes[d]
-	inRange := func(v int64, lo, hi int64) (uint64, string, string) {
-		if v < lo || v > hi {
+	switch n.kind {
+	case layout.NodeKindS8, layout.NodeKindS16, layout.NodeKindS32:
+		if v, spare := int64(s.b), 64-8*n.size; v<<spare>>spare != v {
 			return 0, "argument_range", strconv.FormatInt(v, 10) + " is not a " + n.kind.String()
 		}
-		return uint64(v), "", ""
-	}
-	uRange := func(v, hi uint64) (uint64, string, string) {
-		if v > hi {
-			return 0, "argument_range", strconv.FormatUint(v, 10) + " is not a " + n.kind.String()
+	case layout.NodeKindU8, layout.NodeKindU16, layout.NodeKindU32:
+		if s.b>>(8*n.size) != 0 {
+			return 0, "argument_range", strconv.FormatUint(s.b, 10) + " is not a " + n.kind.String()
 		}
-		return v, "", ""
-	}
-	switch n.kind {
-	case layout.NodeKindBool:
-		return s.b, "", ""
-	case layout.NodeKindS8:
-		return inRange(int64(s.b), math.MinInt8, math.MaxInt8)
-	case layout.NodeKindS16:
-		return inRange(int64(s.b), math.MinInt16, math.MaxInt16)
-	case layout.NodeKindS32:
-		return inRange(int64(s.b), math.MinInt32, math.MaxInt32)
-	case layout.NodeKindU8:
-		return uRange(s.b, math.MaxUint8)
-	case layout.NodeKindU16:
-		return uRange(s.b, math.MaxUint16)
-	case layout.NodeKindU32:
-		return uRange(s.b, math.MaxUint32)
 	case layout.NodeKindF32:
 		return uint64(math.Float32bits(float32(s.double()))), "", ""
 	case layout.NodeKindChar:
@@ -356,7 +338,6 @@ func (m *machine) scalarBits(s slot, d uint32) (bits uint64, code, msg string) {
 	case layout.NodeKindFlags:
 		return le(m.mems[s.mem()], uint32(s.b), n.size), "", ""
 	}
-	// An s64, u64 or f64, whose bits are the slot's.
 	return s.b, "", ""
 }
 
