@@ -90,7 +90,7 @@ func TestProgramSuite(t *testing.T) {
 	}
 	n, fails := 0, 0
 	for _, f := range files {
-		// template.json is a template suite, which TestTemplateSuite runs from sources.
+		// template.json is a template suite, which TestCompiledTemplateSuite runs.
 		if filepath.Base(f) == "template.json" {
 			continue
 		}
@@ -99,25 +99,13 @@ func TestProgramSuite(t *testing.T) {
 			t.Fatal(err)
 		}
 		var suite struct {
-			Bundles []struct {
-				Hash    string
-				Imports []int
-				File    string
-			}
-			Cases []programCase
+			Bundles []lazetest.Bundle
+			Cases   []programCase
 		}
 		if err := json.Unmarshal(data, &suite); err != nil {
 			t.Fatal(err)
 		}
-		ls := make([]*laze.Linked, len(suite.Bundles))
-		for i, s := range suite.Bundles {
-			var imports []*laze.Linked
-			for _, j := range s.Imports {
-				imports = append(imports, ls[j])
-			}
-			l := laze.Link(lazetest.Unhex(t, s.File), imports)
-			ls[i] = &l
-		}
+		ls := lazetest.LinkBundles(t, suite.Bundles)
 		for i, c := range suite.Cases {
 			n++
 			var msg string

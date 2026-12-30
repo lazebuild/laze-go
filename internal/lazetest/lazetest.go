@@ -61,6 +61,26 @@ func Unhex(t testing.TB, s string) []byte {
 	return b
 }
 
+// Bundle is a compiled schema of laze/conformance/program, which its README.md describes.
+type Bundle struct {
+	Imports []int
+	File    string
+}
+
+// LinkBundles links bundles, each of which comes after those it imports.
+func LinkBundles(t testing.TB, bundles []Bundle) []*laze.Linked {
+	ls := make([]*laze.Linked, len(bundles))
+	for i, b := range bundles {
+		var imports []*laze.Linked
+		for _, j := range b.Imports {
+			imports = append(imports, ls[j])
+		}
+		l := laze.Link(Unhex(t, b.File), imports)
+		ls[i] = &l
+	}
+	return ls
+}
+
 // Arena returns an empty arena of 1 MiB with 2^24 steps.
 func Arena() *laze.Arena { return laze.NewArena(make([]byte, 1<<20), 1<<24) }
 

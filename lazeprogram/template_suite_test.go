@@ -130,6 +130,72 @@ func TestTemplateSuite(t *testing.T) {
 	}
 }
 
+// TestCompiledTemplateSuite runs laze/conformance/program/template.json, the cases of TestTemplateSuite with
+// sets that the reference compiled.
+func TestCompiledTemplateSuite(t *testing.T) {
+	var suite struct {
+		Bundles []lazetest.Bundle
+		Sets    []struct {
+			Name, Program string
+			Bundles       []int
+		}
+		Cases []templateCase
+	}
+	lazetest.ReadSuite(t, "program/template.json", &suite)
+	ls := lazetest.LinkBundles(t, suite.Bundles)
+	sets := map[string]*compiled{}
+	for _, s := range suite.Sets {
+		var packages []*laze.Linked
+		for _, i := range s.Bundles {
+			packages = append(packages, ls[i])
+		}
+		sets[s.Name] = &compiled{set: lazetest.Must(lazeprogram.LoadSet(lazetest.Unhex(t, s.Program), packages...))}
+	}
+	for i, c := range suite.Cases {
+		got, want := run(t, func(name string) *compiled { return sets[name] }, &c), c.want()
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("case %d, %s: got %s, want %s", i, c.Set, show(got), show(want))
+		}
+	}
+}
+
+// TestEscapeCorpus runs laze/conformance/template/escape-corpus.json, which the README.md there describes.
+func TestEscapeCorpus(t *testing.T) {
+	var suite struct {
+		Sets   map[string]templateSet
+		Groups []struct {
+			Set, Constructor string
+			Inputs           [][]json.RawMessage
+		}
+	}
+	lazetest.ReadSuite(t, "template/escape-corpus.json", &suite)
+	docs := schemaDocs(t, filepath.Join(conformance, "template/schemas"))
+	a := lazetest.Arena()
+	for _, g := range suite.Groups {
+		s := suite.Sets[g.Set]
+		in := lazetest.Must(lazeprogram.Instantiate(t.Context(), lazetest.Arena(), compileSet(t, docs, &s).set))
+		page, _ := in.Export("page")
+		for _, input := range g.Inputs {
+			a.Reset()
+			v, filtered := input[0], false
+			if g.Constructor != "" {
+				v = fmt.Appendf(nil, `{%q: %s}`, g.Constructor, v)
+			}
+			var out strings.Builder
+			_, err := laze.Call(t.Context(), a, page, 0, []laze.Arg{
+				lazetest.Must(decodeArg(a, page.Interface().ParamType(0, 0), v)),
+				{Stream: &out},
+				{Stream: laze.ValuesFunc(func(laze.View) error { filtered = true; return nil })},
+			}[:page.Interface().Params(0)])
+			var want string
+			lazetest.Check(json.Unmarshal(input[1], &want))
+			if err != nil || out.String() != want || filtered != (len(input) > 2) {
+				t.Errorf("%s of %s: %q, %t, %v, want %q", g.Set, input[0], &out, filtered, err, want)
+			}
+		}
+	}
+}
+
 // want returns what the render of c gives.
 func (c *templateCase) want() rendered {
 	r := rendered{Filtered: c.Filtered, Steps: c.Steps}
@@ -313,17 +379,21 @@ func construct(t laze.Type, v json.RawMessage) string {
 		panic(fmt.Sprintf("a constructor: %s", v))
 	}
 	a := lazetest.Arena()
+	// The laze:html of a compiled set is linked apart from that of lazehtml.
+	is := func(x laze.Type) bool {
+		return t.Deref().Linked.Hash == x.Linked.Hash && t.Deref().Index == x.Index
+	}
 	for c, s := range m {
 		switch {
 		case c == "known":
 			return s
-		case c == "escape" && t.Deref() == lazehtml.TypeHtml:
+		case c == "escape" && is(lazehtml.TypeHtml):
 			h, err := lazehtml.EscapeHtml(a, s)
 			if err != nil {
 				panic(err)
 			}
 			return h.Str().String()
-		case c == "sanitize" && t.Deref() == lazehtml.TypeUrl:
+		case c == "sanitize" && is(lazehtml.TypeUrl):
 			u, err := lazehtml.SanitizeUrl(a, s)
 			if err != nil {
 				panic(err)
