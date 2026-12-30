@@ -546,6 +546,23 @@ func TestHostCodeAppends(t *testing.T) {
 	}
 }
 
+// An error shows only the start of a long argument or key.
+func TestLongTextInErrors(t *testing.T) {
+	decls := `"h":{"$type":"interface","s":{"$type":"func","result":"string"},"c":{"$type":"func","params":{"c":"char"},"result":"u32"}}`
+	start := "a" + strings.Repeat("é", 31) + "..."
+	for body, want := range map[string]string{
+		"{{ h.c(h.s()) }}":      `"` + start + `" is not a char`,
+		"{{ {'a': 1}[h.s()] }}": "no such key: " + start,
+	} {
+		err := renderMain(t, decls, body, func(a *laze.Arena, _ uint32, _ []laze.Arg) (uint64, error) {
+			return text(a, "a"+strings.Repeat("é", 10_000))
+		}, lazetest.Arena(), io.Discard)
+		if err == nil || !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("%s: %v, want %s", body, err, want)
+		}
+	}
+}
+
 // A render reads its arguments in place, also after it wrote those of a call.
 func TestArgumentAfterACall(t *testing.T) {
 	doc := `{"$schema":"laze:schema","$package":"example:set","strs":{"$type":"list","of":"string"},"h":{"$type":"interface","f":{"$type":"func","params":{"x":"strs"},"result":"string"}},

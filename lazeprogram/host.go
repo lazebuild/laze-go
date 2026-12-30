@@ -341,7 +341,7 @@ func (m *machine) scalarBits(s slot, d uint32) (bits uint64, code, msg string) {
 		t := m.text(s, &buf)
 		r, size := utf8.DecodeRune(t)
 		if len(t) == 0 || size != len(t) {
-			return 0, "argument_range", htmlescape.Quote(t) + " is not a " + n.kind.String()
+			return 0, "argument_range", htmlescape.Quote(excerpt(t)) + " is not a " + n.kind.String()
 		}
 		return uint64(r), "", ""
 	case layout.NodeKindEnum:
@@ -352,12 +352,25 @@ func (m *machine) scalarBits(s slot, d uint32) (bits uint64, code, msg string) {
 				return uint64(i), "", ""
 			}
 		}
-		return 0, "argument_range", htmlescape.Quote(t) + " is not a " + n.kind.String()
+		return 0, "argument_range", htmlescape.Quote(excerpt(t)) + " is not a " + n.kind.String()
 	case layout.NodeKindFlags:
 		return le(m.mems[s.mem()], uint32(s.b), n.size), "", ""
 	}
 	// An s64, u64 or f64, whose bits are the slot's.
 	return s.b, "", ""
+}
+
+// excerpt returns t for an error, or its start if it is long, since its sender chose its length.
+func excerpt(t []byte) []byte {
+	end := 64
+	if len(t) <= end {
+		return t
+	}
+	// A rune is at most 4 bytes.
+	for end > 61 && !utf8.RuneStart(t[end]) {
+		end--
+	}
+	return append(t[:end:end], "..."...)
 }
 
 // result returns the slot of the result of a call of c that bits hold. A value in memory is then one of the

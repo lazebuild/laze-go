@@ -396,7 +396,7 @@ func (m *machine) errorText(e slot) string {
 		case kindDouble:
 			return strconv.FormatFloat(s.double(), 'g', -1, 64)
 		case kindStr:
-			return string(m.text(s, &buf))
+			return string(excerpt(m.text(s, &buf)))
 		}
 		return "value"
 	}
