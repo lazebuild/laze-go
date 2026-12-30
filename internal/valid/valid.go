@@ -44,6 +44,6 @@ var IsContained func(l any, index uint32, mem []byte, off uint32, work *arena.Ar
 // Contained returns an arena that is a contained value of an argument of node index of l, a
 // *laze.Linked. Its laze.ArgKind is kind: ArgValue or ArgBox with its value at ptr of from, or
 // ArgList with its n elements or entries there. The arena is from if the argument is contained in
-// it. Otherwise, or if the argument shares memory, it is dst, which it empties and copies the
-// argument into. A failure is a *laze.CallError as laze.Interface.CheckArgs gives it.
+// it. Otherwise it is dst, which it empties and copies the argument into. A failure is a
+// *laze.CallError as laze.Interface.CheckArgs gives it.
 var Contained func(l any, index uint32, kind uint8, from *arena.Arena, ptr, n uint32, work, dst *arena.Arena) (*arena.Arena, error)
