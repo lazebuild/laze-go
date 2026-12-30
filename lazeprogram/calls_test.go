@@ -1017,3 +1017,24 @@ func TestLongestWrittenArgument(t *testing.T) {
 		}
 	}
 }
+
+// A sink that a render passes on to a func ends with the call of the func. Host code that keeps it can't write to
+// the page later, from a call that was given no sink.
+func TestSinkPassedOnEnds(t *testing.T) {
+	decls := `"h":{"$type":"interface","part":{"$type":"func","params":{"out":{"$type":"sink","of":"u8"}}},"text":{"$type":"func","result":"string"}}`
+	var kept io.Writer
+	var late error
+	e := lazetest.Must(exportMain(t, decls, "{{ h.part() }}, {{ h.text() }}", func(a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
+		if member == 1 {
+			_, late = io.WriteString(kept, "late")
+			return text(a, "text")
+		}
+		kept = args[0].Stream.(io.Writer)
+		_, err := io.WriteString(kept, "part")
+		return 0, err
+	}))
+	var out strings.Builder
+	if err := render(e, lazetest.Arena(), laze.Arg{Stream: &out}); err != nil || late == nil || out.String() != "part, text" {
+		t.Errorf("%q, %v, and the late write: %v", &out, err, late)
+	}
+}

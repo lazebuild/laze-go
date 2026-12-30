@@ -269,14 +269,15 @@ func (s *call) take(a *Arena, x Interface, m View, args []Arg) error {
 }
 
 // give returns the stream of the call in a for x, the argument of a param of type t that passes as pass. A stream of
-// a call further out is passed on as it is.
+// a call further out is passed on as a copy, which ends with this call as any other.
 func (s *call) give(a *arena.Arena, t Type, pass Pass, x any) (any, error) {
 	to := &s.streams[s.k]
 	s.k++
 	switch pass {
 	case PassSink:
 		if old, ok := x.(*arena.Writer); ok && old.In(a) {
-			return x, nil
+			to.w = *old
+			return &to.w, nil
 		}
 		if w, ok := x.(io.Writer); ok {
 			to.w = arena.Writer{Stream: a.NewStream(), To: w}
@@ -284,7 +285,8 @@ func (s *call) give(a *arena.Arena, t Type, pass Pass, x any) (any, error) {
 		}
 	case PassSource:
 		if old, ok := x.(*arena.Reader); ok && old.In(a) {
-			return x, nil
+			to.r = *old
+			return &to.r, nil
 		}
 		if r, ok := x.(io.Reader); ok {
 			to.r = arena.Reader{Stream: a.NewStream(), From: r}
@@ -292,7 +294,8 @@ func (s *call) give(a *arena.Arena, t Type, pass Pass, x any) (any, error) {
 		}
 	case PassValues:
 		if old, ok := x.(*values); ok && old.In(a) {
-			return x, nil
+			to.v = *old
+			return &to.v, nil
 		}
 		if v, ok := x.(Values); ok || x == nil {
 			to.v = values{a.NewStream(), v, t.Elem()}
