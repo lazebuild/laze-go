@@ -38,55 +38,66 @@ func TestParseFloat(t *testing.T) {
 	}
 }
 
-// Numbers near halfway between two floats and at the bounds of floats read as strconv reads them,
-// without an allocation.
+// Numbers near halfway between two floats and at the bounds of floats read as strconv reads them, without an
+// allocation.
 func TestParseLongFloat(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2))
 	var texts [][]byte
-	for i := range 1000 {
-		// A float64 is halfway between two float32s if it is odd at the bit past them.
+	for i := range 4000 {
+		// A float64 is halfway between two float32s if it is odd at the bit past them, and the float32s end
+		// where it does.
 		x := math.Float64frombits(r.Uint64() &^ (1 << 63))
 		if i%2 == 0 {
 			x = float64(math.Float32frombits(r.Uint32()&^(1<<31))) * (1 + 0x1p-24)
 		}
-		y := math.Nextafter(x, math.Inf(1))
-		if math.IsNaN(y) || math.IsInf(y, 0) {
+		if math.IsNaN(x) || math.IsInf(x, 0) {
 			continue
 		}
+		// The digits of x end past 800 with 0s. The next is a little past x, and the last a little before it.
+		digits := strconv.AppendFloat(nil, x, 'e', 900, 64)
+		k := bytes.IndexByte(digits, 'e')
+		past := slices.Concat(digits[:k], []byte("1"), digits[k:])
+		texts = append(texts, digits, past, slices.Concat([]byte("-"), digits[:30], digits[k:]))
 		// Halfway between two float64s has the digits of both added and halved.
-		sum := new(big.Float).SetPrec(2000).SetFloat64(x)
-		half := sum.Mul(sum.Add(sum, new(big.Float).SetFloat64(y)), big.NewFloat(0.5))
-		// Each number, a little past it, and a little before it.
-		for _, digits := range [][]byte{strconv.AppendFloat(nil, x, 'e', 900, 64), half.Append(nil, 'e', 900)} {
-			k := bytes.IndexByte(digits, 'e')
-			texts = append(texts, digits, slices.Concat(digits[:k], []byte("1"), digits[k:]), slices.Concat([]byte("-"), digits[:30], digits[k:]))
+		if y := math.Nextafter(x, math.Inf(1)); !math.IsInf(y, 0) {
+			sum := new(big.Float).SetPrec(2000).SetFloat64(x)
+			half := sum.Mul(sum.Add(sum, new(big.Float).SetFloat64(y)), big.NewFloat(0.5)).Append(nil, 'e', 800)
+			k := bytes.IndexByte(half, 'e')
+			texts = append(texts, half, slices.Concat(half[:k], []byte("0001"), half[k:]), slices.Concat(half[:790], half[k:]))
 		}
 	}
 	// Around the bounds of an infinity, of 0 and of the subnormal floats, and at each number of digits.
 	for _, x := range []string{"1.7976931348623158079372897140530341507993", "3.4028235677973366163753939545814", "2.4703282292062327208299", "2.2250738585072014", "7.0064923216240853546", "1.17549435", "9007199254740993", "6.391797812843790512304"} {
 		for n := 1; n <= len(x); n++ {
-			for _, e := range []string{"", "e308", "E+308", "e38", "e-324", "e-308", "e-46", "e-45", "e-38", "e999", "e-999"} {
+			for _, e := range []string{"", "e308", "E+308", "e38", "e-324", "e-308", "e-46", "e-45", "e-38", "e999", "e-999", "e99999999999999999999"} {
 				texts = append(texts, []byte(strings.TrimSuffix(x[:n], ".")+e), []byte("-0.000"+strings.ReplaceAll(x[:n], ".", "")+e))
 			}
 		}
 	}
-	for bits, largest := range map[int]float64{32: math.MaxFloat32, 64: math.MaxFloat64} {
-		below := texts[:0:0]
+	for _, bits := range []int{32, 64} {
 		for _, text := range texts {
 			want, _ := strconv.ParseFloat(string(text), bits)
 			if got := ParseFloat(text, bits); got != want || math.Signbit(got) != math.Signbit(want) {
 				t.Fatalf("%d bits of %s: %v, want %v", bits, text, got, want)
 			}
-			if math.Abs(want) < largest {
-				below = append(below, text)
-			}
 		}
-		if n := testing.AllocsPerRun(1, func() {
-			for _, text := range below {
-				ParseFloat(text, bits)
-			}
-		}); n != 0 {
-			t.Errorf("%d bits: %v allocations", bits, n)
+	}
+	if n := testing.AllocsPerRun(1, func() {
+		for _, text := range texts {
+			ParseFloat(text, 64)
+			ParseFloat(text, 32)
 		}
+	}); n != 0 {
+		t.Errorf("%v allocations", n)
+	}
+}
+
+func BenchmarkParseFloat(b *testing.B) {
+	for _, text := range []string{"3.141592653589793", "3.14159265358979323846264338327950288419716939937510582097494459", "2.47032822920623272088284396434110686182e-324", "6.391797812843790512304e+306", "12.5"} {
+		b.Run(strconv.Itoa(len(text)), func(b *testing.B) {
+			for b.Loop() {
+				ParseFloat([]byte(text), 64)
+			}
+		})
 	}
 }
