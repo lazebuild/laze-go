@@ -63,6 +63,10 @@ type Arena arena.Arena
 //
 // For requests from senders that you don't trust, give 1<<20 steps, and 1<<6 more for each byte of memory: 5<<20 for
 // 64 KiB, and 65<<20 for 1 MiB. That keeps the work in proportion to the largest request that fits.
+//
+// The size of memory is a limit, and what it costs is the bytes that requests use, as operations write no others. If
+// it is large, make it once and keep it, since make clears all of a block that it uses again. Laze docs/api.md Large
+// arenas shows how to map one instead.
 func NewArena(memory []byte, steps uint64) *Arena {
 	a := Arena(arena.Make(memory, steps))
 	return &a
