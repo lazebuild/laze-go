@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/bits"
 	"strconv"
+	"unicode"
 	"unicode/utf8"
 
 	"laze.build/laze/internal/jsonnum"
@@ -116,21 +117,8 @@ func (m *machine) call(b program.Builtin, args []slot) (slot, bool) {
 		return m.built(to), true
 	case program.BuiltinTrim:
 		s := m.text(x, &b0)
-		start, end := 0, len(s)
-		for start < end {
-			r, n := utf8.DecodeRune(s[start:end])
-			if !isSpace(r) {
-				break
-			}
-			start += n
-		}
-		for start < end {
-			r, n := utf8.DecodeLastRune(s[start:end])
-			if !isSpace(r) {
-				break
-			}
-			end -= n
-		}
+		start := len(s) - len(bytes.TrimLeftFunc(s, unicode.IsSpace))
+		end := start + len(bytes.TrimSpace(s))
 		if !m.payBytes(uint64(end - start)) {
 			return slot{}, false
 		}
@@ -187,37 +175,29 @@ func (m *machine) call(b program.Builtin, args []slot) (slot, bool) {
 			return slot{}, false
 		}
 		return slice(x, from, to), true
-	case program.BuiltinJoin, program.BuiltinJoinSep:
-		sep, hasSep := slot{}, b == program.BuiltinJoinSep
-		if hasSep {
-			sep = args[1]
-		}
-		return m.join(x, sep, hasSep)
+	case program.BuiltinJoin:
+		return m.join(x, strSlot(spaceInline, 0, 0))
+	case program.BuiltinJoinSep:
+		return m.join(x, args[1])
 	case program.BuiltinQuote:
 		s := m.text(x, &b0)
-		n := 2
-		for i := 0; i < len(s); {
-			r, k := utf8.DecodeRune(s[i:])
-			if escape(r) != 0 {
-				n += 2
-			} else {
-				n += k
+		n := len(s) + 2
+		for _, c := range s {
+			if escape(c) != 0 {
+				n++
 			}
-			i += k
 		}
 		to, ok := m.newString(uint64(n))
 		if !ok {
 			return slot{}, false
 		}
 		to = append(to, '"')
-		for i := 0; i < len(s); {
-			r, k := utf8.DecodeRune(s[i:])
-			if e := escape(r); e != 0 {
+		for _, c := range s {
+			if e := escape(c); e != 0 {
 				to = append(to, '\\', e)
 			} else {
-				to = append(to, s[i:i+k]...)
+				to = append(to, c)
 			}
-			i += k
 		}
 		return m.built(append(to, '"')), true
 	}
@@ -521,8 +501,8 @@ func (p *splitter) next() (start, end int, ok bool) {
 	return start, len(p.s), true
 }
 
-// join returns list.join(), or with hasSep list.join(sep).
-func (m *machine) join(list, sep slot, hasSep bool) (slot, bool) {
+// join returns list.join(sep).
+func (m *machine) join(list, sep slot) (slot, bool) {
 	n := list.a()
 	if !m.pay(uint64(n)) {
 		return slot{}, false
@@ -535,7 +515,7 @@ func (m *machine) join(list, sep slot, hasSep bool) (slot, bool) {
 		}
 		size += uint64(e.a())
 	}
-	if hasSep && n > 0 {
+	if n > 0 {
 		size += uint64(sep.a()) * uint64(n-1)
 	}
 	if !m.payBytes(size) {
@@ -547,7 +527,7 @@ func (m *machine) join(list, sep slot, hasSep bool) (slot, bool) {
 	}
 	var buf [4]byte
 	for i := range n {
-		if i > 0 && hasSep {
+		if i > 0 {
 			to = append(to, m.text(sep, &buf)...)
 		}
 		// Paid for as the lengths were added.
@@ -575,7 +555,7 @@ func slice(s slot, start, end int) slot {
 	return slot{s.lo, s.b + uint64(start)}.withA(n)
 }
 
-// runeCount returns the number of code points of s, valid UTF-8.
+// runeCount returns the number of code points of s, valid UTF-8. That of utf8 allocates.
 func runeCount(s []byte) int {
 	n := 0
 	for _, c := range s {
@@ -602,9 +582,9 @@ func byteOf(s []byte, i int64) int {
 
 func outOfRange(i int64) slot { return errAt(program.ErrorIndexOutOfRange, 0, 0, uint64(i)) }
 
-// escape returns the escape CEL's strings.quote writes for r after a backslash, or 0.
-func escape(r rune) byte {
-	switch r {
+// escape returns the escape CEL's strings.quote writes for c after a backslash, or 0.
+func escape(c byte) byte {
+	switch c {
 	case '\a':
 		return 'a'
 	case '\b':
@@ -625,25 +605,6 @@ func escape(r rune) byte {
 		return '"'
 	}
 	return 0
-}
-
-// isSpace reports whether r has the Unicode White_Space property.
-func isSpace(r rune) bool {
-	switch {
-	case r <= 0x20:
-		return r == ' ' || '\t' <= r && r <= '\r'
-	case r < 0x85:
-		return false
-	case r <= 0xa0:
-		return r == 0x85 || r == 0xa0
-	case r < 0x1680:
-		return false
-	case r < 0x2000:
-		return r == 0x1680
-	case r <= 0x200a:
-		return true
-	}
-	return r == 0x2028 || r == 0x2029 || r == 0x202f || r == 0x205f || r == 0x3000
 }
 
 func indexOf(s, sub []byte, off int64) slot {
