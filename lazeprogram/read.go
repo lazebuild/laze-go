@@ -286,15 +286,12 @@ func (m *machine) part(mp slot, i, part uint32) (uint32, uint32) {
 // find returns the entry of key k in the map mp. The keys of a map are of one kind, and a number k is
 // converted to it. A k that does not convert without loss is in no entry.
 func (m *machine) find(mp, k slot) (uint32, bool) {
-	n := int(mp.a())
-	if n == 0 {
+	if mp.a() == 0 {
 		return 0, false
 	}
-	if mp.kind() == kindMapMem {
-		return m.findMem(mp, k)
-	}
-	at := int(mp.b) + 1
-	switch t := m.slot(at).tag(); t {
+	keys := m.items(mp)
+	first, _ := m.next(keys, 0)
+	switch t := first.tag(); t {
 	case kindInt, kindUint:
 		var ok bool
 		if k, ok = numberAs(k, t); !ok {
@@ -305,97 +302,11 @@ func (m *machine) find(mp, k slot) (uint32, bool) {
 			return 0, false
 		}
 	}
-	lo, hi := 0, n
-	for lo < hi {
-		mid := lo + (hi-lo)/2
-		switch m.keyOrder(m.slot(at+2*mid), k) {
-		case -1:
-			lo = mid + 1
-		case 1:
-			hi = mid
-		default:
-			return uint32(mid), true
-		}
-	}
-	return 0, false
-}
-
-// These are the kinds of key a map in memory takes, as its probe.
-const (
-	probeBool = iota
-	probeInt
-	probeUint
-	probeChar
-	probeStr
-)
-
-// findMem is find in a map in memory.
-func (m *machine) findMem(mp, k slot) (uint32, bool) {
-	b, mem := m.r.b, m.mems[mp.mem()]
-	e := uint32(mp.b >> 32)
-	kt, ko := b.field(e, 0)
-	var (
-		probe int
-		x     uint64
-		str   []byte
-		buf   [4]byte
-	)
-	switch kn := b.nodes[kt].kind; kn {
-	case layout.NodeKindBool:
-		if k.tag() != kindBool {
-			return 0, false
-		}
-		probe, x = probeBool, k.b
-	case layout.NodeKindS8, layout.NodeKindS16, layout.NodeKindS32, layout.NodeKindS64:
-		i, ok := numberAs(k, kindInt)
-		if !ok {
-			return 0, false
-		}
-		probe, x = probeInt, i.b
-	case layout.NodeKindU8, layout.NodeKindU16, layout.NodeKindU32, layout.NodeKindU64:
-		u, ok := numberAs(k, kindUint)
-		if !ok {
-			return 0, false
-		}
-		probe, x = probeUint, u.b
-	case layout.NodeKindChar:
-		if k.tag() != kindStr {
-			return 0, false
-		}
-		p := m.text(k, &buf)
-		r, n := utf8.DecodeRune(p)
-		if n == 0 || n != len(p) {
-			return 0, false
-		}
-		probe, x = probeChar, uint64(r)
-	case layout.NodeKindString:
-		if k.tag() != kindStr {
-			return 0, false
-		}
-		probe, str = probeStr, m.text(k, &buf)
-	default:
-		return 0, false
-	}
-	stride, size := b.nodes[e].size, b.nodes[kt].size
-	first := m.start(mp)
 	lo, hi := uint32(0), mp.a()
 	for lo < hi {
 		mid := lo + (hi-lo)/2
-		off := first + mid*stride + ko
-		var c int
-		switch probe {
-		case probeBool, probeUint:
-			c = cmp.Compare(le(mem, off, size), x)
-		case probeInt:
-			shift := 64 - 8*size
-			c = cmp.Compare(int64(le(mem, off, size)<<shift)>>shift, int64(x))
-		case probeChar:
-			c = cmp.Compare(u32At(mem, off), uint32(x))
-		default:
-			ptr, n := u32At(mem, off), u32At(mem, off+4)
-			c = bytes.Compare(mem[ptr:ptr+n], str)
-		}
-		switch c {
+		at, _ := m.next(keys, mid)
+		switch m.keyOrder(at, k) {
 		case -1:
 			lo = mid + 1
 		case 1:
