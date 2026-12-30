@@ -20,7 +20,8 @@ laze-go's built-in views in `internal` and the packages `lazehtml` and `lazegues
 `internal/builtin.sh`.
 
 `-use file` gives the document of a package that the input uses, and `-L name=location` the Go
-import path of a package whose code is generated already, which the run does not write:
+import path of a package whose code is generated already, which the run does not write. That of
+`laze:html` is `laze.build/laze/lazehtml`:
 
 ```sh
 laze gen -t "$templates/go" -D importPath=example.com/app/gen \
@@ -43,6 +44,7 @@ laze gen -t "$templates/go" -D importPath=example.com/app/gen \
 | enum | `type Code uint8`, constants `CodeX`, `String()` |
 | flags | `type Perms uint8`, constants `PermsX` as bits |
 | string | `laze.String`, a handle |
+| trusted type | its own handle of text, `lazehtml.Html`, which only `lazehtml` makes |
 | list | `AuthorList`, `StringList`, handles: `Len`, `At(i)`, `Set(i, v)`, `All() iter.Seq2[uint32, T]`; indexes are `uint32` |
 | fixed list | `Uint16List3`, a view: `Len`, `At(i)`, `Set(i, v)`, `All` |
 | map | `StringUint32Map`, a handle of `StringUint32Entry`s with `Key()`, `Value()` and `SetValue`, sorted by key: `Len`, `At(i)`, `All`, `Get(k) (V, bool)` |
@@ -63,19 +65,19 @@ writes its bytes. A string, list, map or box is a pointer to bytes elsewhere in 
 has a handle for it: `laze.String`, or a generated `AuthorList`, `StringUint32Map` or `AuthorBox`.
 Reading a pointer field returns its handle, and its write takes one, so two fields set to one
 handle share what it points to, as two Go slices share an array. A write panics if the handle is
-of another arena.
+of another arena, or of an allocation that failed.
 
-Sharing is for values in memory. `laze.Validate` fails a value that shares with `overlap`, so a
-value to validate or to return from a host method shares nothing. `laze.Copy` of a value that
-shares gives each field bytes of its own.
+Sharing is for values in memory. `laze.Validate` fails a value that shares with `overlap`, and so
+does a call whose argument or result shares. `laze.CopyAt` gives each field bytes of its own.
 
 Only allocation fails. `NewT(a)` allocates a zero `T`, `NewTList(a, n)` a list of n zero elements,
 `NewTBox(a)` a zero value to box, and `a.NewString(s)` and `a.NewBytes(b)` copies. Each returns
-`laze.ErrTooLarge` if the arena has no room. Then the handle is set:
+`laze.ErrTooLarge` if the arena has no room, and `NewString` returns `laze.ErrInvalidUTF8` for text that
+is not UTF-8. Then the handle is set:
 
 ```go
-var a laze.Arena
-b, err := bookstore.NewBook(&a)
+a := laze.NewArena(make([]byte, 64<<10), 5<<20)
+b, err := bookstore.NewBook(a)
 if err != nil {
 	return err
 }
@@ -84,7 +86,7 @@ if err != nil {
 	return err
 }
 b.SetPath(path)
-authors, err := bookstore.NewAuthorList(&a, 1)
+authors, err := bookstore.NewAuthorList(a, 1)
 if err != nil {
 	return err
 }
@@ -93,12 +95,12 @@ b.SetPrice(1099)
 ```
 
 A struct, option or fixed list inside a value has no write: it is written through the view its
-read returns, as `b.Featured().Init().SetPrice(5)`. A list's `Set(i, v)` writes an element of
+read returns, as `rack.Featured().Init().SetPrice(5)`. A list's `Set(i, v)` writes an element of
 scalars or handles, and `At(i)` returns a view of an element that is a struct.
 
 A map's entries are sorted by key, as validation requires. `Get` is a binary search, generated per
 map with the key's compare. A map comes sorted from its builder, from `lazejson` or from
-`laze.Copy` of a valid map. An entry's key has no write, so only a write through `x.VIEW` can
+`laze.CopyAt` of a valid map. An entry's key has no write, so only a write through `x.VIEW` can
 unsort it.
 
 ## Builders
@@ -108,7 +110,7 @@ over `laze.Builder`. It stages elements on the arena's top and `Finish` copies t
 allocation, sorting a map's entries by key and keeping the last of a repeated key, whole:
 
 ```go
-isbn := bookstore.BuildStringList(&a)
+isbn := bookstore.BuildStringList(a)
 s, err := a.NewString("978-0060853983")
 if err != nil {
 	return err
@@ -121,7 +123,7 @@ if err != nil {
 	return err
 }
 b.SetIsbn(list)
-counts := bookstore.BuildStringUint32Map(&a)
+counts := bookstore.BuildStringUint32Map(a)
 if err := counts.Set("b", 2); err != nil {
 	return err
 }
@@ -139,21 +141,13 @@ first out: a builder started while another is open finishes before the other's n
 panics otherwise. A staged element's view is valid until its builder finishes, so a list built for
 it is set before then. Like a view, a builder is stale after `Arena.Reset`.
 
-`Discard()` ends a builder without its list. After `Finish` it does nothing, so code that may
-return early defers it:
-
-```go
-isbn := bookstore.BuildStringList(&a)
-defer isbn.Discard()
-```
-
-`Append`, `Set` and `Insert` fail with `laze.ErrTooLarge`, staging nothing, past the arena's
-`maxSize` or 2^28 bytes of elements. `Finish` fails the same way, and ends the builder.
+`Append`, `Set` and `Insert` fail with `laze.ErrTooLarge`, staging nothing, if the arena has no room or
+past 2^28 bytes of elements. `Finish` fails the same way, and ends the builder.
 
 ## Values
 
 Every struct, option and fixed list has `VALUE() laze.Value`: its view and the type of its
-structure, which `laze.Validate`, `laze.Copy`, `lazejson` and `lazeprogram` take. `x.VIEW` is the
+structure, which `laze.Validate`, `laze.CopyAt`, `lazejson` and `lazeprogram` take. `x.VIEW` is the
 view. Map entries have no `VALUE()`. The runtime's names, `VIEW`, `VALUE` and `CASE`, are capitals,
 which no schema name makes, so they never meet a field's read.
 
@@ -182,19 +176,18 @@ doesn't build when the import's `SchemaHash` is not the one the file was generat
 regenerate the file. `lazeschema.Build` takes `lazeschema.DocumentOf(&Compiled)`, so a package that a
 program builds at run time can use it.
 
-Each declared name `book` has `TypeBook`, a `laze.Type`. The JSON codec reads the type's layout
-as it is, so it needs nothing built; a `lazejson.Codec` holds only its working memory, kept per
-goroutine like a work arena for `lazeprogram`:
+Each declared name `book` has `TypeBook`, a `laze.Type`. JSON reads and writes a value by the type's
+layout as it is, so nothing is built or kept:
 
 ```go
-var c lazejson.Codec
-v, err := c.Unmarshal(bookstore.TypeBook, in, a) // v.Type is bookstore.TypeBook
+v, err := lazejson.Unmarshal(a, bookstore.TypeBook, r) // v.Type is bookstore.TypeBook
 b := bookstore.Book{VIEW: v.View}
-out, err = c.MarshalAppend(out, &work, b.VALUE())
-_, err = laze.Validate(&work, b.VALUE())
+err = lazejson.Marshal(w, a, b.VALUE())
+err = laze.Validate(a, b.VALUE())
 ```
 
-JSON follows links, so a value of a type that links to another writes as its target does.
+`r` is any `io.Reader` and `w` any `io.Writer`, and neither text is ever whole in the arena. JSON
+follows links, so a value of a type that links to another writes as its target does.
 `lazeprogram.NewRules(bookstore.TypeBook)` loads the rules of a type, and its `Check` takes a value
 of that type and panics on any other. Containers of one structure share one Go type, so a
 struct's `VALUE()` may carry another declaration's type and rules. An imported type renders as
@@ -208,13 +201,13 @@ box, `ApiBoxedOption`, has `Get() (api.Boxed, bool)`, `Set(v api.Boxed)` and `Cl
 
 An import's alias names its package. An alias that is a Go keyword or predeclared name, `init`, or a
 name the file uses (`laze`, `context`, `iter`, `math`, `strconv`, `file`, and the generated methods'
-parameters and locals), gets `_` after it: `map_`, `string_`.
+parameters and locals, as `ctx` and `a`), gets `_` after it: `map_`, `string_`.
 
 A schema name is camelCase, so its Go name capitalizes the first letter: `givenName` is
 `GivenName`, read by `GivenName()` and written by `SetGivenName(v)`. A read whose name starts with
 the word `set` gets `_` after it, `SetBits_()` for `setBits`, so it is never a write's name. So
-does one that `go vet` checks the signature of, as `ReadByte_()`. A schema name has no `_`, so
-these meet no other read. A tuple's fields are `Item0()` and `SetItem0(v)`. An anonymous struct,
+does a read or a func that `go vet` checks the signature of, as `ReadByte_()`. A schema name has no
+`_`, so these meet no other name. A tuple's fields are `Item0()` and `SetItem0(v)`. An anonymous struct,
 enum or flags type is named by its path, `[]` being `Item` (`status.suspended` is
 `StatusSuspended`, `t1.0` is `T1_0`), or by the path plus `Value` when the path is a declared name.
 
@@ -233,51 +226,81 @@ For each interface `catalog` of the package:
 
 | Go | Is |
 | --- | --- |
+| `Catalog` | a Go interface with a method for each member |
+| `ImplementCatalog(host Catalog) laze.Implementation` | host code, as an implementation that anything can call |
+| `NewCatalog(impl laze.Implementation) (Catalog, error)` | an implementation, as Go code that you can call |
 | `InterfaceCatalog` | the `laze.Interface` |
-| `Catalog` | a Go interface for host code, with a method for each member |
-| `ImplementCatalog(host Catalog) laze.Implementation` | an implementation that calls `host` |
-| `CatalogClient`, `NewCatalogClient(impl)` | a typed client over any `laze.Implementation` of the interface |
 
-Each method takes a `context.Context` first. A param is its scalar's Go type, `[]byte` for a
-`string` or a `list` of `u8`, its own type for a trusted type, as `lazehtml.Html`, and its view or handle
-for any other type. A call fails if a string is not UTF-8. A `sink` of `u8` is an `io.Writer`, any
-other `sink` a `laze.Values`, which takes each value as a view, and a `source` an `io.Reader`. A host
-method returns a scalar result with its error. A struct result is written through its last param,
-`out`, a view at `laze.Reserved` of the call's `Out`, whose arena holds what it points to, and the
-method returns only an error. A string, list, map or box result is allocated in its last param, `a`,
-the call's `Out`, and returned. A value member is a method without params. A param named as a param
-or local of the code, an import's alias or a Go keyword, gets `_` after it.
+Every method has one shape. It takes the arena that it works in, then the func's params, and returns the
+func's result:
 
 ```go
 type Catalog interface {
-	Find(ctx context.Context, title []byte, out Book) error
-	Count(ctx context.Context, format Format, shelf Shelf, inStock bool) (uint32, error)
-	Name(ctx context.Context, a *laze.Arena) (laze.String, error)
+	Find(ctx context.Context, a *laze.Arena, title laze.String) (Book, error)
+	Count(ctx context.Context, a *laze.Arena, format Format, shelf Shelf, inStock bool) (uint32, error)
+	Restock(ctx context.Context, a *laze.Arena) error
 	...
 }
 ```
 
-A result's handles must be of the call's `Out`: a host that returns a string of an argument copies
-it, as `a.NewBytes(book.Title().Bytes())`, converted to `laze.String`.
-
-`ImplementCatalog`'s `Call` checks the arguments with `laze.Interface.CheckArgs` before it calls
-host code: their number and kinds, the range of a `bool`, `char` or enum, and each value in memory,
-which it validates in the free space of the call's `Out`. A host method's error is the call's
-error, unchanged, and a result with no room in `Out` fails `too_large`.
-
-`NewCatalogClient` binds the client with `laze.Bind`, so it finds each member by name and fails if a
-func hash differs. A client method takes the call's `*laze.Call` last, and returns the result: a
-scalar, checked as `CheckScalar` does, `[]byte` for a `list` of `u8`, and a view at `laze.Reserved`
-of `Out` for anything else in memory, valid until the next call with that `Call`. Goroutines share
-a client, each with a `laze.Call` of its own, and a warm call allocates nothing. Each call has all of
-the call's `Limits`, which are `laze.UntrustedLimits` of the size of its arguments if nil.
+A param and a result are as in the tables above. A `source` is an `io.Reader`, a `sink` of `u8` or of a
+trusted type is an `io.Writer`, and any other sink is a `laze.Values`. A param named as a param or local of
+the code, an import's alias or a Go keyword, gets `_` after it. An argument is valid during the call, so host
+code copies what it keeps, and doesn't keep a sink or a source.
 
 ```go
-client, err := catalog.NewCatalogClient(catalog.ImplementCatalog(shop{}))
-call := &laze.Call{Out: new(laze.Arena)}
-book, err := client.Find(ctx, []byte("Dune"), call)
-n, err := client.Count(ctx, catalog.FormatPaper, catalog.ShelfNew, true, call)
+a := laze.NewArena(make([]byte, 64<<10), 5<<20)
+c, err := catalog.NewCatalog(catalog.ImplementCatalog(shop{}))
+
+title, err := a.NewString("Dune")
+book, err := c.Find(ctx, a, title)
+count, err := c.Count(ctx, a, catalog.FormatPaper, catalog.ShelfNew, true)
+fmt.Println(book.Title(), count)
 ```
+
+Host code allocates its result in `a`, and passes `a` on to what it calls:
+
+```go
+func (s shop) Find(ctx context.Context, a *laze.Arena, title laze.String) (catalog.Book, error) {
+	found, err := s.library.Find(ctx, a, title)
+	if err != nil {
+		return catalog.Book{}, err
+	}
+	...
+	return found, nil
+}
+```
+
+A sink and a source are the caller's code. Once a write or a read fails, every later one fails with the same
+error, and the call fails whatever the host code returns. The error is a `*laze.CallError` of the code `refused`,
+which holds that of the caller, or `laze.ErrTooLarge` or `laze.ErrCostLimit` as it is. So host code returns at the
+first error, and has nothing to undo. For a func `print` with a `sink` of `u8`:
+
+```go
+func (s shop) Print(ctx context.Context, a *laze.Arena, book catalog.Book, out io.Writer) error {
+	_, err := io.WriteString(out, book.Title().String())
+	return err
+}
+```
+
+The arena never grows, and all that a call leads to takes its memory and its steps from the same one. A call
+that needs more fails with `laze.ErrTooLarge` or `laze.ErrCostLimit`. What host code allocates and doesn't return
+stays in `a` until its owner gives it back, with `Truncate` or `Reset`.
+
+Host code may return a value of another arena too, and the call copies it to `a`. An argument is one, unless the
+caller's value is in `a`:
+
+```go
+func (s shop) Label(ctx context.Context, a *laze.Arena, key laze.String) (laze.String, error) {
+	if word, ok := s.words[key.String()]; ok {
+		return a.NewString(word)
+	}
+	return key, nil
+}
+```
+
+A call checks the arguments before the code runs, and the result after it. `NewCatalog` finds each member by
+name, and fails if a func hash differs. Goroutines may share a `Catalog`, each with an arena of its own.
 
 `templates/go-wasm` writes a wasm guest's side of a world over this code.
 
