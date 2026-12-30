@@ -78,7 +78,7 @@ func (m *machine) call(b program.Builtin, args []slot) (slot, bool) {
 		}
 		start := byteOf(s, i)
 		end := start + byteOf(s[start:], 1)
-		if !m.out(uint64(end - start)) {
+		if !m.payBytes(uint64(end - start)) {
 			return slot{}, false
 		}
 		return slice(x, start, end), true
@@ -100,12 +100,11 @@ func (m *machine) call(b program.Builtin, args []slot) (slot, bool) {
 		}
 		return lastIndexOf(s, sub, int64(args[2].b)), true
 	case program.BuiltinLowerAscii, program.BuiltinUpperAscii:
-		n := int(x.a())
-		if !m.out(uint64(n)) || !m.fail(m.free(n)) {
+		to, ok := m.newString(uint64(x.a()))
+		if !ok {
 			return slot{}, false
 		}
-		to := m.buf[m.top : m.top+n]
-		copy(to, m.text(x, &b0))
+		to = append(to, m.text(x, &b0)...)
 		for i, c := range to {
 			switch {
 			case b == program.BuiltinUpperAscii && 'a' <= c && c <= 'z':
@@ -114,7 +113,7 @@ func (m *machine) call(b program.Builtin, args []slot) (slot, bool) {
 				to[i] = c - 'A' + 'a'
 			}
 		}
-		return m.commitString(n), true
+		return m.built(to), true
 	case program.BuiltinTrim:
 		s := m.text(x, &b0)
 		start, end := 0, len(s)
@@ -132,7 +131,7 @@ func (m *machine) call(b program.Builtin, args []slot) (slot, bool) {
 			}
 			end -= n
 		}
-		if !m.out(uint64(end - start)) {
+		if !m.payBytes(uint64(end - start)) {
 			return slot{}, false
 		}
 		return slice(x, start, end), true
@@ -148,12 +147,10 @@ func (m *machine) call(b program.Builtin, args []slot) (slot, bool) {
 			k++
 		}
 		size := uint64(len(s)-k*len(old)) + uint64(k)*uint64(len(nw))
-		n := int(size)
-		if !m.out(size) || !m.fail(m.free(n)) {
+		to, ok := m.newString(size)
+		if !ok {
 			return slot{}, false
 		}
-		s, old, nw = m.text(x, &b0), m.text(args[1], &b1), m.text(args[2], &b2)
-		to := m.buf[m.top:m.top]
 		last := 0
 		f := newSearch(s, old)
 		for range k {
@@ -162,8 +159,7 @@ func (m *machine) call(b program.Builtin, args []slot) (slot, bool) {
 			to = append(to, nw...)
 			last = at + len(old)
 		}
-		to = append(to, s[last:]...)
-		return m.commitString(n), true
+		return m.built(append(to, s[last:]...)), true
 	case program.BuiltinSplit, program.BuiltinSplitN:
 		n := int64(-1)
 		if b == program.BuiltinSplitN {
@@ -187,7 +183,7 @@ func (m *machine) call(b program.Builtin, args []slot) (slot, bool) {
 			}
 		}
 		from, to := byteOf(s, start), byteOf(s, end)
-		if !m.out(uint64(to - from)) {
+		if !m.payBytes(uint64(to - from)) {
 			return slot{}, false
 		}
 		return slice(x, from, to), true
@@ -209,11 +205,11 @@ func (m *machine) call(b program.Builtin, args []slot) (slot, bool) {
 			}
 			i += k
 		}
-		if !m.out(uint64(n)) || !m.fail(m.free(n)) {
+		to, ok := m.newString(uint64(n))
+		if !ok {
 			return slot{}, false
 		}
-		s = m.text(x, &b0)
-		to := append(m.buf[m.top:m.top], '"')
+		to = append(to, '"')
 		for i := 0; i < len(s); {
 			r, k := utf8.DecodeRune(s[i:])
 			if e := escape(r); e != 0 {
@@ -223,8 +219,7 @@ func (m *machine) call(b program.Builtin, args []slot) (slot, bool) {
 			}
 			i += k
 		}
-		to = append(to, '"')
-		return m.commitString(n), true
+		return m.built(append(to, '"')), true
 	}
 	panic("lazeprogram: no builtin " + b.String())
 }
@@ -238,12 +233,20 @@ var strArgs = [program.BuiltinQuote + 1]uint8{
 	program.BuiltinTrim: 1, program.BuiltinQuote: 1,
 }
 
-// commitString adds the string of n bytes written above the built values, after m.free(n), to
-// them.
-func (m *machine) commitString(n int) slot {
-	start := m.top
-	m.commit(n)
-	return strSlot(spaceText, uint32(start), uint32(n))
+// newString pays a step per 64 bytes of a string of n bytes, and returns the free space to append it to,
+// which built then makes a built value.
+func (m *machine) newString(n uint64) ([]byte, bool) {
+	if !m.payBytes(n) || !m.fail(m.free(int(n))) {
+		return nil, false
+	}
+	return m.a.Free()[:0], true
+}
+
+// built returns the string s, which is at the end of the built values.
+func (m *machine) built(s []byte) slot {
+	start := m.a.Len()
+	m.a.SetLen(start + uint32(len(s)))
+	return strSlot(self, start, uint32(len(s)))
 }
 
 // convert runs the conversions int, uint, double, bool and string, as cel-go's ConvertToType, and
@@ -346,11 +349,11 @@ func (m *machine) convert(b program.Builtin, x slot) (slot, bool) {
 		default:
 			panic("lazeprogram: a string of a value that has none")
 		}
-		if !m.out(uint64(len(d))) || !m.fail(m.free(len(d))) {
+		to, ok := m.newString(uint64(len(d)))
+		if !ok {
 			return slot{}, false
 		}
-		copy(m.buf[m.top:], d)
-		return m.commitString(len(d)), true
+		return m.built(append(to, d...)), true
 	}
 	panic("lazeprogram: " + b.String() + " of a value of another type")
 }
@@ -461,7 +464,7 @@ func (m *machine) split(x, sep slot, n int64) (slot, bool) {
 		}
 		k, sum = k+1, sum+end-start
 	}
-	if !m.pay(uint64(k)) || !m.payBytes(uint64(sum)) || !m.alloc(8+16*uint64(k)+uint64(sum)) {
+	if !m.pay(uint64(k)) || !m.payBytes(uint64(sum)) {
 		return slot{}, false
 	}
 	l, ok := m.block(kindListBuilt, uint32(k), uint32(k), 1)
@@ -535,10 +538,13 @@ func (m *machine) join(list, sep slot, hasSep bool) (slot, bool) {
 	if hasSep && n > 0 {
 		size += uint64(sep.a()) * uint64(n-1)
 	}
-	if !m.payBytes(size) || !m.out(size) || !m.fail(m.free(int(size))) {
+	if !m.payBytes(size) {
 		return slot{}, false
 	}
-	to := m.buf[m.top:m.top]
+	to, ok := m.newString(size)
+	if !ok {
+		return slot{}, false
+	}
 	var buf [4]byte
 	for i := range n {
 		if i > 0 && hasSep {
@@ -554,7 +560,7 @@ func (m *machine) join(list, sep slot, hasSep bool) (slot, bool) {
 		}
 		to = append(to, m.text(e, &buf)...)
 	}
-	return m.commitString(int(size)), true
+	return m.built(to), true
 }
 
 // slice returns bytes start to end of the string s, sharing its storage.

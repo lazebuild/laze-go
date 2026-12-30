@@ -18,28 +18,28 @@ import (
 // EscapeHtml allocates s in a, written as text: &, <, >, " and ' as character references, and NUL
 // and ESC as U+FFFD. The result is safe for any string. If a has no room, it fails with
 // laze.ErrTooLarge.
-func EscapeHtml(a *laze.Arena, s string) (HtmlRef, error) {
+func EscapeHtml(a *laze.Arena, s string) (Html, error) {
 	n := escape.TextLen(s)
 	if n > math.MaxUint32 {
-		return HtmlRef{}, laze.ErrTooLarge
+		return Html{}, laze.ErrTooLarge
 	}
 	l, err := a.NewList(uint32(n), 1, 1)
 	if err != nil {
-		return HtmlRef{}, err
+		return Html{}, err
 	}
 	escape.AppendText(l.Bytes()[:0], s)
-	return HtmlRef{laze.String(l)}, nil
+	return Html{laze.String(l)}, nil
 }
 
 // SanitizeUrl allocates s in a if it has no scheme or its scheme is http, https, mailto or tel, in
 // any case, and about:invalid#laze if not. The result is safe for any string. A template in HTML
 // mode applies the same check to a string at the start of a URL attribute.
-func SanitizeUrl(a *laze.Arena, s string) (UrlRef, error) {
+func SanitizeUrl(a *laze.Arena, s string) (Url, error) {
 	if !escape.SafeScheme(s) {
 		s = escape.InvalidURL
 	}
 	t, err := a.NewString(s)
-	return UrlRef{t}, err
+	return Url{t}, err
 }
 
 // Message returns what the filter replaced and what it wrote in its place.

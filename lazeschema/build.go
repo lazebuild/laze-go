@@ -4,16 +4,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"slices"
 	"strings"
 
 	"laze.build/laze"
-	"laze.build/laze/internal/arena"
 	"laze.build/laze/internal/layout"
 	"laze.build/laze/internal/lib"
 	"laze.build/laze/internal/program"
 	meta "laze.build/laze/internal/schema"
-	"laze.build/laze/internal/valid"
 	"laze.build/laze/internal/wasmlib"
 	"laze.build/laze/lazehtml"
 	"laze.build/laze/lazejson"
@@ -30,24 +29,30 @@ type Document struct {
 // most 63 levels deep, one fewer than other values, as it is part of its package's .laze file. Parse
 // finds only what decoding does, and Build checks the rest.
 func Parse(text []byte) (Document, error) {
-	var a, work laze.Arena
-	var c lazejson.Codec
-	v, err := c.Unmarshal(meta.TypeSchema, text, &a)
+	// A document takes less memory than 32 times its text.
+	a := laze.NewArena(make([]byte, 64<<10+32*len(text)), 0)
+	v, err := lazejson.Unmarshal(a, meta.TypeSchema, bytes.NewReader(text))
 	if err != nil {
 		return Document{}, err
 	}
+	doc := laze.View{Arena: laze.OpenArena(bytes.Clone(a.Bytes())), Offset: v.View.Offset}
 	// In a list, the document is a level deeper, as it is in the file.
 	list := lib.InterfaceSchemas.ParamType(0, 0)
-	if _, _, err := valid.List(list.Linked, list.Index, a.Bytes(), v.View.Offset, 1, (*arena.Arena)(&work), nil); err != nil {
-		inList := append(append([]byte("["), text...), ']')
-		_, err := c.Unmarshal(list, inList, &work)
-		var e *lazejson.Error
-		if !errors.As(err, &e) {
-			return Document{}, err
-		}
-		return Document{}, &lazejson.Error{Code: e.Code, Offset: e.Offset - 1, Pointer: strings.TrimPrefix(e.Pointer, "/0")}
+	in, err := list.New(a)
+	if err != nil {
+		return Document{}, err
 	}
-	return Document{schema: meta.Schema{VIEW: v.View}}, nil
+	in.PutList(0, v.View.Elements(1))
+	if err := laze.Validate(a, laze.Value{Type: list, View: in}); err != nil {
+		a.Reset()
+		_, err := lazejson.Unmarshal(a, list, io.MultiReader(strings.NewReader("["), bytes.NewReader(text), strings.NewReader("]")))
+		var e *lazejson.Error
+		if errors.As(err, &e) {
+			e.Offset--
+		}
+		return Document{}, err
+	}
+	return Document{schema: meta.Schema{VIEW: doc}}, nil
 }
 
 // DocumentOf returns the document of l, a compiled package, such as the Compiled of generated code.
@@ -97,12 +102,16 @@ var builtIn = []*laze.Linked{&meta.Compiled, &layout.Compiled, &program.Compiled
 // compatibility line (laze spec/schema.md Build). A document at fault is an *Error, whose code is
 // "load" for a package that uses lacks.
 func Build(root Document, uses ...Document) (*laze.Linked, error) {
-	var in, out laze.Arena
-	roots, err := documents(&in, root)
+	n := int(root.schema.VIEW.Arena.Len())
+	for _, d := range uses {
+		n += int(d.schema.VIEW.Arena.Len())
+	}
+	a := wasmlib.NewArena(n)
+	roots, err := documents(a, root)
 	if err != nil {
 		return nil, err
 	}
-	used, err := documents(&in, uses...)
+	used, err := documents(a, uses...)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +121,7 @@ func Build(root Document, uses ...Document) (*laze.Linked, error) {
 		fault = &Error{e.Package().String(), e.Code().String(), e.Pointer().String(), e.Message().String()}
 		return nil
 	})
-	res, err := wasmlib.New().Schemas.Build(context.Background(), roots, used, report, &laze.Call{Out: &out})
+	res, err := wasmlib.New().Schemas.Build(context.Background(), a, roots, used, report)
 	if err != nil {
 		return nil, err
 	}

@@ -3,18 +3,24 @@
 //
 // The code that templates/go-wasm generates for a world calls this package. Each export of the
 // guest calls Export with a laze.Implementation of its interface. Each interface that the guest
-// imports is an Import, a laze.Implementation over the wasm imports, so a typed client calls
-// it. World gives the host the guest's link info.
+// imports is an Import, a laze.Implementation over the wasm imports. World gives the host the guest's
+// link info.
 //
 // The package also holds the views of laze:guest, whose interface info every guest exports: its
 // value funcs names each func of the guest with its func hash, so a host checks them once, at
-// instantiate. A host reads it with InfoClient.
+// instantiate. A host reads it with NewInfo.
 //
-// A panic traps, and the host drops a guest that traps. So a call traps on what breaks the ABI,
-// on an implementation's error, and on a result that does not fit in its arena. A domain error
-// does not need one: it is part of the result type. A sink or a source that the host refuses is not
-// an error of the guest: the export returns, and the host discards its result.
+// A call runs in the memory that the guest gives Start, and allocates no other.
 //
-// The state of the ABI is global, as the guest's memory is: at most MaxBuffers
-// regions held for the host at a time. A guest runs one call at a time.
+// A panic traps, and an instance that traps is broken: its host has to make a new one. A call traps on what
+// breaks the ABI, on an implementation's error, and on want of memory or steps. A domain error does not need a
+// trap: it is part of the result type. An argument with no room in the guest's memory fails with too_large and
+// doesn't trap, but one that just fits leaves no room for the work. So give Start several times the largest
+// argument that the host lets through.
+//
+// A sink or a source that the host refuses is not an error of the guest: the export returns, and the host discards
+// its result.
+//
+// The state of the ABI is global, as the guest's memory is. The guest holds at most MaxBuffers regions for
+// the host at a time, and runs one call at a time.
 package lazeguest

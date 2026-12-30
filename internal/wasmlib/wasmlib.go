@@ -15,11 +15,11 @@ import (
 	"laze.build/laze/lazewasm"
 )
 
-// Lib is an instance of the module. It keeps nothing between calls but its memory. A call of one of
-// its clients fails busy during another.
+// Lib is an instance of the module. It keeps nothing between calls but its memory. A call
+// fails busy during another.
 type Lib struct {
-	Schemas   *lib.SchemasClient
-	Templates *lib.TemplatesClient
+	Schemas   lib.Schemas
+	Templates lib.Templates
 }
 
 // New returns an instance.
@@ -29,16 +29,20 @@ func New() *Lib {
 	g.m = liblazec.New(g)
 	g.m.X_initialize()
 	// The module is built from the schema of internal/lib, so the hashes are equal.
-	schemas, err := lib.NewSchemasClient(g.host.Export(lib.InterfaceSchemas))
+	schemas, err := lib.NewSchemas(g.host.Export(lib.InterfaceSchemas))
 	if err != nil {
 		panic(err)
 	}
-	templates, err := lib.NewTemplatesClient(g.host.Export(lib.InterfaceTemplates))
+	templates, err := lib.NewTemplates(g.host.Export(lib.InterfaceTemplates))
 	if err != nil {
 		panic(err)
 	}
 	return &Lib{schemas, templates}
 }
+
+// NewArena returns an arena for a call whose arguments take n bytes. It holds them and a copy of them, and a
+// result of 4 MiB more than eight times as much. The module takes no steps from it.
+func NewArena(n int) *laze.Arena { return laze.NewArena(make([]byte, 4<<20+12*n), 0) }
 
 // guest is the module as its host calls it, and the WASI that it imports.
 type guest struct {
@@ -88,22 +92,13 @@ func (g *guest) trap(err *error) {
 
 func (g *guest) Xfd_write(fd, iovs, n, written int32) int32 {
 	if fd != 2 {
-		return port(g.host.Ports.Write(g.Memory(), uint32(fd), uint32(iovs), uint32(n), uint32(written)))
+		return port(g.host.FdWrite(g.Memory(), uint32(fd), uint32(iovs), uint32(n), uint32(written)))
 	}
-	total, mem := uint32(0), g.Memory()
-	for k := range uint32(n) {
-		b, err := lazewasm.Pair(mem, uint32(iovs)+8*k)
-		if err != nil {
-			panic(err)
-		}
-		g.stderr.Write(b)
-		total += uint32(len(b))
-	}
-	return port(0, lazewasm.PutTotal(mem, uint32(written), total))
+	return port(lazewasm.ServeWrite(&g.stderr, g.Memory(), uint32(iovs), uint32(n), uint32(written)))
 }
 
 func (g *guest) Xfd_read(fd, iovs, n, read int32) int32 {
-	return port(g.host.Ports.Read(g.Memory(), uint32(fd), uint32(iovs), uint32(n), uint32(read)))
+	return port(g.host.FdRead(g.Memory(), uint32(fd), uint32(iovs), uint32(n), uint32(read)))
 }
 
 // port returns errno, or traps with err.

@@ -3,9 +3,9 @@
 //
 // Instantiate runs a guest with an implementation of each interface that it imports, and reads the
 // guest's link info. Instance.Export checks the func hashes of an interface that the guest
-// exports, and gives it as a laze.Implementation, which a typed client calls. Calls on one
-// instance run one at a time, and one that arrives during another fails busy. An instance that
-// traps or breaks the ABI is broken, and every later call fails.
+// exports, and gives it as a laze.Implementation. Calls on one instance run one at a time, and one
+// that arrives during another fails busy. An instance that traps or breaks the ABI is broken, and
+// every later call fails.
 package wasmhost
 
 import (
@@ -13,7 +13,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/tetratelabs/wazero"
@@ -31,10 +33,14 @@ type Instance struct {
 	mod     api.Module
 	realloc api.Function
 	host    *lazewasm.Host
-	// info is the guest's link info: funcs of laze:guest/info, a list at laze.Reserved.
-	info laze.Arena
+	// info is the guest's link info: funcs of laze:guest/info.
+	info lazeguest.FuncInfoList
 	// funcs holds, for each laze.Interface that Export gave, the []api.Function of its members.
 	funcs sync.Map
+	// stack holds the params and the result of the call of an export, and reallocStack those of
+	// cabi_realloc, which the host also calls during an export.
+	stack        [17]uint64
+	reallocStack [4]uint64
 }
 
 // Instantiate instantiates the guest wasmBytes with WASI and imports, the host code of the interfaces
@@ -108,11 +114,11 @@ func (in *Instance) instantiate(ctx context.Context, wasmBytes []byte, imports [
 	if err != nil {
 		return err
 	}
-	client, err := lazeguest.NewInfoClient(info)
+	funcs, err := lazeguest.NewInfo(info)
 	if err != nil {
 		return err
 	}
-	if _, err := client.Funcs(ctx, &laze.Call{Out: &in.info}); err != nil {
+	if in.info, err = funcs.Funcs(ctx, laze.NewArena(make([]byte, 1<<20), 0)); err != nil {
 		return err
 	}
 	for _, impl := range imports {
@@ -163,7 +169,7 @@ const errnoBadFd = 8
 func (in *Instance) wasi(ctx context.Context) error {
 	b := in.runtime.NewHostModuleBuilder(wasi_snapshot_preview1.ModuleName)
 	wasi_snapshot_preview1.NewFunctionExporter().ExportFunctions(b)
-	// port is Write or Read of the call's ports, and file serves an fd below them.
+	// port is FdWrite or FdRead of the host, and file serves an fd below FirstPort.
 	export := func(name string, port, file func(mem []byte, fd, iovs, n, total uint32) (uint32, error)) {
 		serve := func(_ context.Context, mod api.Module, stack []uint64) {
 			f := file
@@ -179,35 +185,27 @@ func (in *Instance) wasi(ctx context.Context) error {
 		i32 := api.ValueTypeI32
 		b.NewFunctionBuilder().WithGoModuleFunction(api.GoModuleFunc(serve), []api.ValueType{i32, i32, i32, i32}, []api.ValueType{i32}).Export(name)
 	}
-	export("fd_write", in.host.Ports.Write, writeFile)
-	export("fd_read", in.host.Ports.Read, readFile)
+	export("fd_write", in.host.FdWrite, writeFile)
+	export("fd_read", in.host.FdRead, readFile)
 	_, err := b.Instantiate(ctx)
 	return err
 }
 
 func writeFile(mem []byte, fd, iovs, n, written uint32) (uint32, error) {
-	if fd != 1 && fd != 2 {
-		return errnoBadFd, nil
+	switch fd {
+	case 1:
+		return lazewasm.ServeWrite(io.Discard, mem, iovs, n, written)
+	case 2:
+		return lazewasm.ServeWrite(os.Stderr, mem, iovs, n, written)
 	}
-	total := uint32(0)
-	for k := range n {
-		b, err := lazewasm.Pair(mem, iovs+8*k)
-		if err != nil {
-			return 0, err
-		}
-		if fd == 2 {
-			os.Stderr.Write(b)
-		}
-		total += uint32(len(b))
-	}
-	return 0, lazewasm.PutTotal(mem, written, total)
+	return errnoBadFd, nil
 }
 
-func readFile(mem []byte, fd, _, _, read uint32) (uint32, error) {
+func readFile(mem []byte, fd, iovs, n, read uint32) (uint32, error) {
 	if fd != 0 {
 		return errnoBadFd, nil
 	}
-	return 0, lazewasm.PutTotal(mem, read, 0)
+	return lazewasm.ServeRead(strings.NewReader(""), mem, iovs, n, read)
 }
 
 // Close closes the instance and its runtime.
@@ -215,8 +213,7 @@ func (in *Instance) Close(ctx context.Context) error { return in.runtime.Close(c
 
 // find returns the entry of the guest's link info named name that the guest imports, or exports.
 func (in *Instance) find(name string, imported bool) (lazeguest.FuncInfo, bool) {
-	funcs := lazeguest.FuncInfoList{L: laze.View{Arena: &in.info, Offset: laze.Reserved}.List(0)}
-	for _, f := range funcs.All() {
+	for _, f := range in.info.All() {
 		if f.Import() == imported && f.Name().CompareString(name) == 0 {
 			return f, true
 		}
@@ -272,20 +269,18 @@ type module struct{ in *Instance }
 func (m module) Memory() []byte { return memoryOf(m.in.mod) }
 
 func (m module) Realloc(ctx context.Context, old, oldSize, align, newSize uint32) (uint32, error) {
-	r, err := m.in.realloc.Call(ctx, uint64(old), uint64(oldSize), uint64(align), uint64(newSize))
-	if err != nil {
-		return 0, err
-	}
-	return uint32(r[0]), nil
+	stack := &m.in.reallocStack
+	*stack = [4]uint64{uint64(old), uint64(oldSize), uint64(align), uint64(newSize)}
+	err := m.in.realloc.CallWithStack(ctx, stack[:])
+	return uint32(stack[0]), err
 }
 
 func (m module) Func(ctx context.Context, x laze.Interface, member uint32, params []uint64) (uint64, error) {
 	funcs, _ := m.in.funcs.Load(x)
-	r, err := funcs.([]api.Function)[member].Call(ctx, params...)
-	if err != nil || len(r) == 0 {
-		return 0, err
-	}
-	return r[0], nil
+	stack := &m.in.stack
+	copy(stack[:], params)
+	err := funcs.([]api.Function)[member].CallWithStack(ctx, stack[:])
+	return stack[0], err
 }
 
 // memoryOf returns the memory of mod.
@@ -307,7 +302,7 @@ func signature(x laze.Interface, j uint32) (params, results []api.ValueType, inM
 	if !ok {
 		return params, nil, false
 	}
-	return params, []api.ValueType{valueType(lazewasm.Result(t))}, t.ArgKind() != laze.ArgScalar
+	return params, []api.ValueType{valueType(lazewasm.Result(t))}, t.Pass() != laze.PassBits
 }
 
 func valueType(v lazewasm.ValType) api.ValueType {

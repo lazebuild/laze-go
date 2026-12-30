@@ -3,13 +3,15 @@ package laze
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
+	"laze.build/laze/internal/arena"
 	"laze.build/laze/internal/offsets"
 )
 
@@ -81,8 +83,11 @@ func (x Interface) member(i uint32) View {
 
 // MemberType returns the type of member i: a value member's type, or a func's result, or false
 // for a func without one.
-func (x Interface) MemberType(i uint32) (Type, bool) {
-	o := x.member(i).At(offsets.MemberType - offsets.MemberName)
+func (x Interface) MemberType(i uint32) (Type, bool) { return x.typeOf(x.member(i)) }
+
+// typeOf is MemberType of the member m, and paramsOf its params.
+func (x Interface) typeOf(m View) (Type, bool) {
+	o := m.At(offsets.MemberType - offsets.MemberName)
 	if o.U8(0) == 0 {
 		return Type{}, false
 	}
@@ -90,9 +95,9 @@ func (x Interface) MemberType(i uint32) (Type, bool) {
 }
 
 // Params returns the number of params of member i, which a value member has none of.
-func (x Interface) Params(i uint32) uint32 {
-	return x.member(i).At(offsets.MemberParams - offsets.MemberName).U32(4)
-}
+func (x Interface) Params(i uint32) uint32 { return paramsOf(x.member(i)).n }
+
+func paramsOf(m View) List { return m.At(offsets.MemberParams - offsets.MemberName).List(0) }
 
 // ParamName returns the name of param j of member i.
 func (x Interface) ParamName(i, j uint32) string {
@@ -105,97 +110,22 @@ func (x Interface) ParamType(i, j uint32) Type {
 }
 
 func (x Interface) param(i, j uint32) View {
-	return x.member(i).At(offsets.MemberParams-offsets.MemberName).List(0).Index(j, offsets.SizeofParam)
+	return paramsOf(x.member(i)).Index(j, offsets.SizeofParam)
 }
 
-// CheckArgs checks that args are those of member i, as an implementation does before it runs it:
-// one for each param, each of the ArgKind of its type, a scalar that CheckScalar takes, text that is
-// UTF-8, and a value that is valid, which it validates with work as its work arena. A failure is a
-// *CallError: too_large if work has no room, and call_failed otherwise.
-func (x Interface) CheckArgs(i uint32, args []Arg, work *Arena) error {
-	if uint32(len(args)) != x.Params(i) {
-		return errArgs
+// Measure returns the bytes of the regions of x, a valid argument of type t, and those that they span, which
+// for a scalar are its size. It works in a, and fails with ErrTooLarge if a has no room.
+func (t Type) Measure(a *Arena, x Arg) (size, span uint64, err error) {
+	t = t.Deref()
+	pass := t.Pass()
+	if pass == PassBits {
+		n := uint64(t.node().size())
+		return n, n, nil
 	}
-	for j, a := range args {
-		t := x.ParamType(i, uint32(j))
-		if a.Kind != t.ArgKind() {
-			return errArgs
-		}
-		var err error
-		switch a.Kind {
-		case ArgScalar:
-			if err := t.CheckScalar(a.Bits); err != nil {
-				return err
-			}
-		case ArgText:
-			if !utf8.Valid(a.Bytes) {
-				return errText
-			}
-		case ArgValue, ArgList, ArgBox:
-			err = t.validateArg(a, work)
-		}
-		if err != nil {
-			return argError(err)
-		}
-	}
-	return nil
+	v := validator{a: a.in(), low: math.MaxUint32, measure: true}
+	v.arg(t, pass, x)
+	return v.size, uint64(max(v.high, v.low) - v.low), v.err
 }
-
-// validateArg validates a, an argument of type t in memory, as Validate does.
-func (t Type) validateArg(a Arg, work *Arena) error {
-	x := validatorOf(work.in(), nil)
-	switch t = t.Deref(); a.Kind {
-	case ArgList:
-		x.list(t, a.List.arena.Bytes(), a.List.ptr, a.List.n)
-	case ArgBox:
-		x.validate(t.child(t.node().elem()), a.Value.Arena.Bytes(), a.Value.Offset)
-	default:
-		x.validate(t, a.Value.Arena.Bytes(), a.Value.Offset)
-	}
-	return x.err
-}
-
-// argError returns the *CallError of err, why the validation of an argument failed.
-func argError(err error) error {
-	if e, ok := err.(*ValidateError); ok {
-		return &CallError{Code: "call_failed", Message: "an argument is not valid: " + e.Error()}
-	}
-	return &CallError{Code: "too_large"}
-}
-
-// contained is valid.Contained of a, an argument of type t of kind ArgValue, ArgList or ArgBox.
-func (t Type) contained(a Arg, work, dst *Arena) (*Arena, error) {
-	from := a.Value.Arena
-	if a.Kind == ArgList {
-		from = a.List.arena
-	}
-	at := View{from, Reserved}
-	whole := a.Kind == ArgValue && a.Value == at ||
-		a.Kind == ArgList && from.Len() >= Reserved+8 && at.List(0) == a.List ||
-		a.Kind == ArgBox && from.Len() >= Reserved+4 && at.Deref() == a.Value
-	var err error
-	if whole {
-		var contained bool
-		if contained, err = isContained(t.Linked, t.Index, from.Bytes(), Reserved, work.in()); contained {
-			return from, nil
-		}
-	} else {
-		err = t.validateArg(a, work)
-	}
-	if err != nil {
-		return nil, argError(err)
-	}
-	dst.Reset()
-	if !t.copyArg(dst, a) {
-		return nil, &CallError{Code: "too_large"}
-	}
-	return dst, nil
-}
-
-// errArgs is the error of arguments that are not those of the member.
-var errArgs = &CallError{Code: "call_failed", Message: "the arguments are not those of the member"}
-
-var errText = &CallError{Code: "call_failed", Message: "an argument is not valid: text that is not UTF-8"}
 
 // Hash returns the func hash of member i (laze spec/layout.md Func hash), 32 bytes of the layout.
 func (x Interface) Hash(i uint32) []byte {
@@ -210,118 +140,338 @@ type Implementation interface {
 	// Height returns how many instances its calls pass through: 0 for host code, and an
 	// instance's height for one of its exports.
 	Height() uint32
-	// Call runs member of Interface with args, one for each of its params. A value member takes
-	// none. It validates each argument of kind ArgValue, ArgList or ArgBox that it reads.
+	// Run runs member of Interface with args, one for each of its params, and returns its result: a
+	// scalar's bits, or where in a the value is, each as an Arg's Bits hold it, or 0 for a func without a
+	// result. Type.Result gives those of a value in memory.
 	//
-	// The result is a scalar, as Arg.Bits holds one, or 0 for a func without a result. A result in
-	// memory is a value at Reserved of call.Out. An error that is not a *CallError fails the call
-	// with its text, as call_failed. A func stops at the first error of a sink or a source, and
-	// returns it. The caller then discards what the func wrote.
-	Call(ctx context.Context, member uint32, args []Arg, call *Call) (uint64, error)
+	// Only the func Call calls it, which guards what is in a, and checks args and the result. It adds the
+	// result to a's values, and works in a. An error that is not a *CallError, ErrTooLarge or ErrCostLimit is
+	// a call_failed with its text. The func may change args, but may not use them, or what is in them, after it
+	// returns. Arg.Stream says what it may count on for a sink or a source.
+	Run(ctx context.Context, a *Arena, member uint32, args []Arg) (uint64, error)
 }
 
-// ArgKind is how a value of a type passes in a call.
-type ArgKind uint8
+// Call calls member of impl with args in a, as Implementation says, and returns its result. It is how a call
+// is made: by generated code, by a render, for a guest, and by code without generated code. It panics if member is
+// not the index of a member of the interface.
+//
+// It checks args before impl runs, and the result after: a scalar with Type.ValidBits, and a value in memory as
+// Validate does. The wrong number of arguments, or a value that is not one of its type, fails the call with a
+// *CallError.
+//
+// While impl runs, it can't drop the values that a has. What it adds stays after the call, beside the
+// result, until the caller calls Truncate or Reset. If it fails or panics, what it added is dropped, and so is what
+// the caller's sinks added. The caller has at most the steps left that it had.
+//
+// A call allocates nothing, but the first at each depth in an arena.
+func Call(ctx context.Context, a *Arena, impl Implementation, member uint32, args []Arg) (bits uint64, err error) {
+	in := a.in()
+	c := in.Enter()
+	if c == nil {
+		return 0, ErrTooLarge
+	}
+	defer in.Leave(c)
+	x := impl.Interface()
+	m := x.member(member)
+	s := stateOf(c)
+	defer s.end()
+	if err := s.take(a, x, m, args); err != nil {
+		return 0, err
+	}
+	bits, err = impl.Run(ctx, a, member, s.args[:s.n])
+	if c.Err != nil {
+		if err = c.Err; c.Refused && !errors.Is(err, ErrTooLarge) && !errors.Is(err, ErrCostLimit) {
+			err = &CallError{Code: "refused", Err: err}
+		}
+	}
+	if t, ok := x.typeOf(m); !ok {
+		bits = 0
+	} else if err == nil && !c.Checked {
+		// It is one of the values, and not what a builder staged.
+		in.Pop()
+		values := Arena(*arena.Open(a.Bytes()))
+		err = t.checkResult(a, Arg{Arena: &values, Bits: bits})
+	}
+	c.OK = err == nil
+	return bits, err
+}
 
-const (
-	// ArgScalar is a number, bool, char, enum or flags type, as 64 bits: an integer's value,
-	// sign-extended, a float's bits, 1 or 0 for a bool, a char's scalar value, the index of an
-	// enum's case or the bits of flags.
-	ArgScalar ArgKind = iota
-	// ArgText is a string or a trusted type.
-	ArgText
-	// ArgBytes is a list of u8 without len.
-	ArgBytes
-	// ArgValue is a record, a tuple, a variant, a result, an option or a list with len, in memory.
-	ArgValue
-	// ArgList is any other list, or a map, by its handle.
-	ArgList
-	// ArgBox is a box, by the value it holds.
-	ArgBox
-	// ArgSink is a sink of u8 or of a trusted type, where the func writes bytes or text.
-	ArgSink
-	// ArgValues is a sink of a data type, where the func writes values.
-	ArgValues
-	// ArgSource is a source of u8 or of a trusted type, from which the func reads bytes or text.
-	ArgSource
+// call is what a call keeps in its arena: the arguments as the func has them, of which there are n, and the sinks
+// and the sources that it was given, of which there are k.
+type call struct {
+	args    [MaxParams]Arg
+	streams [MaxParams]stream
+	n, k    int
+}
+
+// stream is a sink or a source of a call, which is one of its fields.
+type stream struct {
+	w arena.Writer
+	r arena.Reader
+	v values
+}
+
+// values is the Values that a call was given, as its code has it. The values are of the type of. It drops them if to
+// is nil.
+type values struct {
+	arena.Stream
+	to Values
+	of Type
+}
+
+func (s *values) Given() any { return s.to }
+
+// Put checks v before the caller has it, as a call checks an argument. One that is not valid fails only the call that
+// puts it.
+func (s *values) Put(v View) error {
+	return s.Use(func(a *arena.Arena) error {
+		if err := Validate((*Arena)(a), Value{s.of, v}); err != nil {
+			a.Call().Err = callFailed("a value that is not valid", ": ", err)
+			return nil
+		}
+		return a.Run(func() error {
+			if s.to == nil {
+				return nil
+			}
+			return s.to.Put(v)
+		})
+	})
+}
+
+func stateOf(c *arena.Call) *call {
+	s, ok := c.State.(*call)
+	if !ok {
+		s = new(call)
+		c.State = s
+	}
+	return s
+}
+
+// take checks args, and keeps them for the member m of x, which runs in a.
+func (s *call) take(a *Arena, x Interface, m View, args []Arg) error {
+	params := paramsOf(m)
+	name := func() string { return x.Name() + "." + m.Str(0).String() }
+	if uint32(len(args)) != params.n {
+		return &CallError{Code: "call_failed", Message: name() + " takes " + strconv.Itoa(int(params.n)) +
+			" arguments, not " + strconv.Itoa(len(args))}
+	}
+	s.n = len(args)
+	for j, arg := range args {
+		p := params.Index(uint32(j), offsets.SizeofParam)
+		t := Type{x.Linked, p.U32(offsets.ParamType)}
+		var err error
+		switch pass := t.Pass(); pass {
+		case PassSink, PassValues, PassSource:
+			arg.Stream, err = s.give(a.in(), t, pass, arg.Stream)
+		default:
+			err = t.check(a, pass, arg)
+		}
+		if err != nil {
+			return callFailed(name()+"'s argument "+p.Str(offsets.ParamName).String(), ": ", err)
+		}
+		s.args[j] = arg
+	}
+	return nil
+}
+
+// give returns the stream of the call in a for x, the argument of a param of type t that passes as pass. A stream of
+// a call further out is passed on as it is.
+func (s *call) give(a *arena.Arena, t Type, pass Pass, x any) (any, error) {
+	to := &s.streams[s.k]
+	s.k++
+	switch pass {
+	case PassSink:
+		if old, ok := x.(*arena.Writer); ok && old.In(a) {
+			return x, nil
+		}
+		if w, ok := x.(io.Writer); ok {
+			to.w = arena.Writer{Stream: a.NewStream(), To: w}
+			return &to.w, nil
+		}
+	case PassSource:
+		if old, ok := x.(*arena.Reader); ok && old.In(a) {
+			return x, nil
+		}
+		if r, ok := x.(io.Reader); ok {
+			to.r = arena.Reader{Stream: a.NewStream(), From: r}
+			return &to.r, nil
+		}
+	case PassValues:
+		if old, ok := x.(*values); ok && old.In(a) {
+			return x, nil
+		}
+		if v, ok := x.(Values); ok || x == nil {
+			to.v = values{a.NewStream(), v, t.Elem()}
+			return &to.v, nil
+		}
+	}
+	return nil, errNotType
+}
+
+// end drops what s keeps, so that the sinks and the sources of the call take and give nothing more.
+func (s *call) end() {
+	for j := range s.n {
+		s.args[j] = Arg{}
+	}
+	for j := range s.k {
+		s.streams[j] = stream{}
+	}
+	s.n, s.k = 0, 0
+}
+
+// These are why an argument or a result that is not a value in memory fails a call.
+var (
+	errNotType  = errors.New(" is not of its type")
+	errNotValue = errors.New(" is not a value of its type")
 )
 
-// String returns the kind's name, such as "scalar".
-func (k ArgKind) String() string {
-	return [...]string{"scalar", "text", "bytes", "value", "list", "box", "sink", "values", "source"}[k]
+// checkResult returns nil if x is a result of a call of type t, or the error of the call. It works in a.
+func (t Type) checkResult(a *Arena, x Arg) error {
+	if err := t.check(a, t.Pass(), x); err != nil {
+		return callFailed("the result", " is not valid: ", err)
+	}
+	return nil
 }
 
-// ArgKind returns how a value of t passes in a call.
-func (t Type) ArgKind() ArgKind {
+// Result returns the bits of x, a value of type t in memory, as the result of the call that runs in a. If x is not one
+// of a's values, as an argument may not be, it is checked where it is and copied to them. An error is that of the
+// call. It panics if x is of no arena, as a handle of an allocation that failed is.
+func (t Type) Result(a *Arena, x Arg) (uint64, error) {
+	switch {
+	case x.Arena == nil:
+		panic(noArena)
+	case x.Arena == a && uint32(x.Bits) < a.Len():
+		return x.Bits, nil
+	}
+	if err := t.checkResult(a, x); err != nil {
+		return 0, err
+	}
+	x, err := t.Copy(a, x)
+	return x.Bits, err
+}
+
+// check returns nil if x is a value of the data type t, which passes as pass, or why it isn't: errNotType,
+// errNotValue, or the error of Validate. It works in a.
+func (t Type) check(a *Arena, pass Pass, x Arg) error {
+	switch {
+	case pass == PassBits:
+		if !t.ValidBits(x.Bits) {
+			return errNotValue
+		}
+	case x.Arena != nil:
+		v := validator{a: a.in()}
+		v.arg(t.Deref(), pass, x)
+		return v.err
+	case pass == PassPlace || x.List().n != 0:
+		return errNotType
+	}
+	return nil
+}
+
+// callFailed returns the error of a call that has the value what, which check fails with err. sep is what comes
+// before why it is not valid.
+func callFailed(what, sep string, err error) error {
+	switch err {
+	case ErrTooLarge:
+		return err
+	case errNotType, errNotValue:
+		sep = ""
+	}
+	return &CallError{Code: "call_failed", Message: what + sep + err.Error()}
+}
+
+// Pass is how a value of a type passes in a call, as an Arg holds it.
+type Pass uint8
+
+const (
+	// PassBits is a number, bool, char, enum or flags type, by its bits.
+	PassBits Pass = iota
+	// PassPlace is a record, a tuple, a variant, a result, an option or a list with len, by its place, or a
+	// box, by the place of the value it holds.
+	PassPlace
+	// PassRange is a string, a trusted type, any other list or a map, by its handle.
+	PassRange
+	// PassSink is a sink of u8 or of a trusted type, where the func writes bytes or text.
+	PassSink
+	// PassValues is a sink of a data type, where the func writes values.
+	PassValues
+	// PassSource is a source of u8 or of a trusted type, from which the func reads bytes or text.
+	PassSource
+)
+
+// Pass returns how a value of t passes in a call.
+func (t Type) Pass() Pass {
 	t = t.Deref()
 	n := t.node()
-	elem := func() uint8 { return Type{t.Linked, n.elem()}.Deref().node().kind() }
 	switch k := n.kind(); {
 	case k <= kindChar || k == kindEnum || k == kindFlags:
-		return ArgScalar
-	case isText(k):
-		return ArgText
-	case k == kindList && n.length() == 0 && elem() == kindU8:
-		return ArgBytes
-	case k == kindList && n.length() == 0 || k == kindMap:
-		return ArgList
-	case k == kindBox:
-		return ArgBox
+		return PassBits
+	case isText(k), k == kindList && n.length() == 0, k == kindMap:
+		return PassRange
 	case k == kindSink:
-		if e := elem(); e == kindU8 || e == kindTrusted {
-			return ArgSink
+		if e := t.child(n.elem()).node().kind(); e == kindU8 || e == kindTrusted {
+			return PassSink
 		}
-		return ArgValues
+		return PassValues
 	case k == kindSource:
-		return ArgSource
+		return PassSource
 	}
-	return ArgValue
+	return PassPlace
 }
 
-// CheckScalar returns nil if bits, an argument or a result of type t as Arg.Bits holds one, are a
-// value of t: 0 or 1 for a bool, a Unicode scalar value for a char, and the index of a case for an
-// enum. An integer takes the low bits, and any bits are a float or flags. Otherwise it fails
-// call_failed with a *CallError.
-func (t Type) CheckScalar(bits uint64) error {
-	n := t.Deref().node()
-	ok := true
-	switch n.kind() {
-	case kindBool:
-		ok = bits <= 1
-	case kindChar:
-		ok = bits <= unicode.MaxRune && (bits < 0xd800 || bits > 0xdfff)
-	case kindEnum:
-		ok = bits < uint64(n.labels())
-	}
-	if ok {
-		return nil
-	}
-	return &CallError{Code: "call_failed", Message: "0x" + strconv.FormatUint(bits, 16) + " is not a value of its type"}
-}
+// MaxParams is the most params of a func.
+const MaxParams = 16
 
-// Arg is an argument of a call. Kind says which of its fields holds it.
+// Arg is an argument of a call. The type of its param says how it passes.
 type Arg struct {
-	Kind ArgKind
-	// Bits holds an ArgScalar.
+	// Arena is what a value in memory is in.
+	Arena *Arena
+	// Bits are a scalar: an integer in the low bits, the others ignored, a float's bits, 1 or 0 for a bool,
+	// a char's scalar value, the index of an enum's case or the bits of flags. For a value in memory they
+	// are its offset, and for a PassRange its length in the high 32 bits, as View.Arg and List.Arg give them.
 	Bits uint64
-	// Bytes holds an ArgText's UTF-8 or an ArgBytes. It is valid only during the call.
-	Bytes []byte
-	// Value holds an ArgValue, or the value that an ArgBox holds.
-	Value View
-	// List holds an ArgList: a list's elements, or a map's entries.
-	List List
-	// Sink holds an ArgSink. A piece of text that is written may end inside a character.
-	Sink io.Writer
-	// Values holds an ArgValues.
-	Values Values
-	// Source holds an ArgSource. A piece of text that is read may end inside a character.
-	Source io.Reader
+	// Stream is the io.Writer of a PassSink, the Values of a PassValues, where nil drops them, or the
+	// io.Reader of a PassSource. A piece of text that is written or read may end inside a character.
+	//
+	// The caller gives its own, and the func gets one that leads there. The func may count on this:
+	//
+	//   - The caller gets a write in pieces of at most 16 KiB, and a value only if it is valid.
+	//   - The caller's code runs as a call. What it adds to the arena is the caller's, and the func can't drop it.
+	//   - The first error is final. Each later use of a sink or a source fails with it, and so does the call, whatever
+	//     the func returns: as a *CallError of the code refused, but for ErrTooLarge and ErrCostLimit. So the func
+	//     returns at the first error, and has nothing to undo.
+	//   - The func may pass it on to a func that it calls, but may not keep it. Once Run has returned, a use fails, or
+	//     goes to a stream of a later call in the arena.
+	Stream any
+}
+
+// Arg returns the value at v as an argument.
+func (v View) Arg() Arg { return Arg{Arena: v.Arena, Bits: uint64(v.Offset)} }
+
+// Arg returns the list or map l as an argument.
+func (l List) Arg() Arg { return Arg{Arena: l.arena, Bits: uint64(l.ptr) | uint64(l.n)<<32} }
+
+// Arg returns the string s as an argument.
+func (s String) Arg() Arg { return List(s).Arg() }
+
+// View returns the place of x, a PassPlace.
+func (x Arg) View() View { return View{x.Arena, uint32(x.Bits)} }
+
+// List returns the handle of x, a PassRange. The handle of text converts to a String.
+func (x Arg) List() List { return List{x.Arena, uint32(x.Bits), uint32(x.Bits >> 32)} }
+
+// Bool returns the bits of v, as an Arg holds them.
+func Bool(v bool) uint64 {
+	if v {
+		return 1
+	}
+	return 0
 }
 
 // Values is a sink of values, where a func writes values of a data type.
 type Values interface {
-	// Put takes one whole value. The view is valid until Put returns. An error refuses the value,
-	// and the func then fails.
+	// Put takes one whole value. The view is valid until Put returns. An error refuses the value, and the call
+	// then fails, as Arg.Stream says. So does a call that puts a value that is not valid.
 	Put(v View) error
 }
 
@@ -331,48 +481,48 @@ type ValuesFunc func(v View) error
 // Put calls f.
 func (f ValuesFunc) Put(v View) error { return f(v) }
 
-// Call is what one call may use, and what it spent. Keep one for each goroutine and call with it
-// again, which a generated client does after a Reset:
-//
-//	call := &laze.Call{Out: &out}
-type Call struct {
-	// Out is the arena of the result. It is empty when a call starts, and the implementation may
-	// use its free space while it runs.
-	Out *Arena
-	// Limits, if not nil, are the limits of each call. Else they are UntrustedLimits of the size of
-	// its arguments. A template instance stops at them. Host code and wasm are not counted.
-	Limits *Limits
-	// Spent is what the call spent, also if it failed, which a template instance writes. It is zero
-	// when a call starts, and host code and wasm leave it.
-	Spent Spent
-	// args holds the arguments of a call that a client makes with this Call.
-	args [maxParams]Arg
+// Bits returns the scalar of type t at v, as an Arg's Bits hold it.
+func (t Type) Bits(v View) uint64 {
+	n := t.Deref().node()
+	var bits uint64
+	switch n.size() {
+	case 1:
+		bits = uint64(v.U8(0))
+	case 2:
+		bits = uint64(v.U16(0))
+	case 4:
+		bits = uint64(v.U32(0))
+	default:
+		bits = v.U64(0)
+	}
+	if isSigned(n.kind()) {
+		shift := 64 - 8*n.size()
+		bits = uint64(int64(bits<<shift) >> shift)
+	}
+	return bits
 }
 
-// maxParams is the most params of a func, as each takes at least one of its 16 core params
-// (laze spec/abi.md Signature).
-const maxParams = 16
-
-// Reset empties Out and zeroes Spent, for the next call.
-func (c *Call) Reset() {
-	c.Out.Reset()
-	c.Spent = Spent{}
+// ValidBits reports whether bits, an argument or a result of the scalar type t as an Arg's Bits hold one, are a
+// value of t: 0 or 1 for a bool, a Unicode scalar value for a char, the index of a case for an enum, and no bit
+// past the last flag for flags. An integer takes the low bits, and any bits are a float.
+func (t Type) ValidBits(bits uint64) bool {
+	n := t.Deref().node()
+	switch n.kind() {
+	case kindBool:
+		return bits <= 1
+	case kindChar:
+		return bits <= unicode.MaxRune && (bits < 0xd800 || bits > 0xdfff)
+	case kindEnum:
+		return bits < uint64(n.labels())
+	case kindFlags:
+		return bits>>n.labels() == 0
+	}
+	return true
 }
 
-// Args returns n zero arguments that c holds, for a client to fill and pass to
-// Implementation.Call with c, so that the call allocates nothing. They stay until the next call
-// of Args. It panics if n is more than 16, the most params of a func.
-func (c *Call) Args(n int) []Arg {
-	a := c.args[:n]
-	clear(a)
-	return a
-}
-
-// CallError is why a call failed. Code is "call_failed", "too_large", "busy", "refused",
-// "cost_limit" or "memory_limit". Message says more of a call_failed. Err, if not nil, is the cause,
-// which errors.Is and errors.As find: the error of the caller's sink or source for a call that is
-// refused, and a *lazeprogram.RenderError for one that a template instance failed, which holds a
-// Limit if it went past one. In a too_large without an Err they find ErrTooLarge.
+// CallError is why a call failed, if not for want of memory or steps, which are ErrTooLarge and ErrCostLimit.
+// Code is "call_failed", "busy" or "refused". Message says more of a call_failed. Err is the error of the
+// caller's sink or source for a refused, which errors.Is and errors.As find.
 type CallError struct {
 	Code    string
 	Message string
@@ -389,12 +539,7 @@ func (e *CallError) Error() string {
 	return e.Code
 }
 
-func (e *CallError) Unwrap() error {
-	if e.Err == nil && e.Code == "too_large" {
-		return ErrTooLarge
-	}
-	return e.Err
-}
+func (e *CallError) Unwrap() error { return e.Err }
 
 // Need is an interface that a unit imports, and the members of it that the unit uses.
 type Need struct {

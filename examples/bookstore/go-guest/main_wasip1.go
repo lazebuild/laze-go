@@ -10,46 +10,56 @@ import (
 	"laze.build/laze/examples/bookstore/gen/go/bookstore"
 )
 
-func init() { exportGuest(store{}) }
+var memory [1 << 20]byte
+
+// All the memory and all the steps that a call may take.
+func init() { exportGuest(memory[:], 65<<20, store{}) }
 
 func main() {}
 
-// shelf is the client of the host's shelf, bound once.
-var shelf = func() *bookstore.ShelfClient {
-	c, err := bookstore.NewShelfClient(importShelf)
+// shelf is the host's shelf, bound once.
+var shelf = func() bookstore.Shelf {
+	s, err := bookstore.NewShelf(importShelf)
 	if err != nil {
 		panic(err)
 	}
-	return c
+	return s
 }()
 
 type store struct{}
 
-func (store) GetBook(ctx context.Context, request bookstore.GetBookRequest, out bookstore.GetBookResult) error {
+func (store) GetBook(ctx context.Context, a *laze.Arena, request bookstore.GetBookRequest) (bookstore.GetBookResult, error) {
 	path := request.Path()
 	if strings.HasPrefix(path.String(), "publishers/restricted/") {
-		return fail(out, bookstore.CodePermissionDenied, "no access to "+path.String())
+		return fail(a, bookstore.CodePermissionDenied, "no access to "+path.String())
 	}
-	var a laze.Arena
-	book, err := shelf.Find(ctx, path.Bytes(), &laze.Call{Out: &a})
+	found, err := shelf.Find(ctx, a, path)
 	if err != nil {
-		return err
+		return bookstore.GetBookResult{}, err
 	}
-	b, ok := book.Get()
+	book, ok := found.Get()
 	if !ok {
-		return fail(out, bookstore.CodeNotFound, path.String()+" not found")
+		return fail(a, bookstore.CodeNotFound, path.String()+" not found")
 	}
-	return laze.CopyAt(out.SetOk().VIEW, b.VALUE())
+	result, err := bookstore.NewGetBookResult(a)
+	if err != nil {
+		return result, err
+	}
+	return result, laze.CopyAt(result.SetOk().VIEW, book.VALUE())
 }
 
-// fail makes out the error of code and message.
-func fail(out bookstore.GetBookResult, code bookstore.Code, message string) error {
-	m, err := out.VIEW.Arena.NewString(message)
+// fail returns the error of code and message.
+func fail(a *laze.Arena, code bookstore.Code, message string) (bookstore.GetBookResult, error) {
+	result, err := bookstore.NewGetBookResult(a)
 	if err != nil {
-		return err
+		return result, err
 	}
-	e := out.SetError()
+	m, err := a.NewString(message)
+	if err != nil {
+		return result, err
+	}
+	e := result.SetError()
 	e.SetCode(code)
 	e.SetMessage(m)
-	return nil
+	return result, nil
 }

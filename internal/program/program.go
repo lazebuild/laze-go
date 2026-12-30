@@ -22,7 +22,7 @@ var file []byte
 // Compiled is this package, compiled and linked to its imports.
 var Compiled = laze.Link(file, nil)
 
-// The declared types, as lazejson.Codec's Unmarshal(TypeX, in, a) takes them.
+// The declared types, as lazejson.Unmarshal(a, TypeX, r) takes them.
 var (
 	TypeBuiltin    = laze.Type{Linked: &Compiled, Index: 0}
 	TypeCheckRule  = laze.Type{Linked: &Compiled, Index: 1}
@@ -1043,8 +1043,7 @@ func (x Uint32List) All() iter.Seq2[uint32, uint32] {
 // BuildUint32List starts a builder of a list of uint32.
 func BuildUint32List(a *laze.Arena) Uint32ListBuilder { return Uint32ListBuilder{a.Build(4, 4)} }
 
-// Uint32ListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// Uint32ListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type Uint32ListBuilder struct{ b laze.Builder }
 
 // Append stages the element v.
@@ -1061,10 +1060,15 @@ func (b *Uint32ListBuilder) Finish() (Uint32List, error) {
 	l, err := b.b.Finish()
 	return Uint32List{L: l}, err
 }
-func (b *Uint32ListBuilder) Discard() { b.b.Discard() }
 
 // Uint32Option is a view of an option of uint32.
 type Uint32Option struct{ VIEW laze.View }
+
+// NewUint32Option allocates a zero Uint32Option.
+func NewUint32Option(a *laze.Arena) (Uint32Option, error) {
+	v, err := a.New(8, 4)
+	return Uint32Option{VIEW: v}, err
+}
 
 // VALUE returns x as a value of its type.
 func (x Uint32Option) VALUE() laze.Value {
@@ -1113,8 +1117,7 @@ func (x StringList) All() iter.Seq2[uint32, laze.String] {
 // BuildStringList starts a builder of a list of laze.String.
 func BuildStringList(a *laze.Arena) StringListBuilder { return StringListBuilder{a.Build(8, 4)} }
 
-// StringListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// StringListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type StringListBuilder struct{ b laze.Builder }
 
 // Append stages the element v.
@@ -1131,7 +1134,6 @@ func (b *StringListBuilder) Finish() (StringList, error) {
 	l, err := b.b.Finish()
 	return StringList{L: l}, err
 }
-func (b *StringListBuilder) Discard() { b.b.Discard() }
 
 // TypeRefList is a list of TypeRef: the handle of its elements, which a field of its type is set to.
 type TypeRefList struct{ L laze.List }
@@ -1160,8 +1162,7 @@ func (x TypeRefList) All() iter.Seq2[uint32, TypeRef] {
 // BuildTypeRefList starts a builder of a list of TypeRef.
 func BuildTypeRefList(a *laze.Arena) TypeRefListBuilder { return TypeRefListBuilder{a.Build(8, 4)} }
 
-// TypeRefListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// TypeRefListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type TypeRefListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -1174,7 +1175,6 @@ func (b *TypeRefListBuilder) Finish() (TypeRefList, error) {
 	l, err := b.b.Finish()
 	return TypeRefList{L: l}, err
 }
-func (b *TypeRefListBuilder) Discard() { b.b.Discard() }
 
 // NodeList is a list of Node: the handle of its elements, which a field of its type is set to.
 type NodeList struct{ L laze.List }
@@ -1203,8 +1203,7 @@ func (x NodeList) All() iter.Seq2[uint32, Node] {
 // BuildNodeList starts a builder of a list of Node.
 func BuildNodeList(a *laze.Arena) NodeListBuilder { return NodeListBuilder{a.Build(12, 4)} }
 
-// NodeListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// NodeListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type NodeListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -1217,7 +1216,6 @@ func (b *NodeListBuilder) Finish() (NodeList, error) {
 	l, err := b.b.Finish()
 	return NodeList{L: l}, err
 }
-func (b *NodeListBuilder) Discard() { b.b.Discard() }
 
 // CheckRuleList is a list of CheckRule: the handle of its elements, which a field of its type is set to.
 type CheckRuleList struct{ L laze.List }
@@ -1248,8 +1246,7 @@ func BuildCheckRuleList(a *laze.Arena) CheckRuleListBuilder {
 	return CheckRuleListBuilder{a.Build(28, 4)}
 }
 
-// CheckRuleListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// CheckRuleListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type CheckRuleListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -1262,7 +1259,6 @@ func (b *CheckRuleListBuilder) Finish() (CheckRuleList, error) {
 	l, err := b.b.Finish()
 	return CheckRuleList{L: l}, err
 }
-func (b *CheckRuleListBuilder) Discard() { b.b.Discard() }
 
 // FunctionList is a list of Function: the handle of its elements, which a field of its type is set to.
 type FunctionList struct{ L laze.List }
@@ -1291,8 +1287,7 @@ func (x FunctionList) All() iter.Seq2[uint32, Function] {
 // BuildFunctionList starts a builder of a list of Function.
 func BuildFunctionList(a *laze.Arena) FunctionListBuilder { return FunctionListBuilder{a.Build(28, 4)} }
 
-// FunctionListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// FunctionListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type FunctionListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -1305,7 +1300,6 @@ func (b *FunctionListBuilder) Finish() (FunctionList, error) {
 	l, err := b.b.Finish()
 	return FunctionList{L: l}, err
 }
-func (b *FunctionListBuilder) Discard() { b.b.Discard() }
 
 // ConstantList is a list of Constant: the handle of its elements, which a field of its type is set to.
 type ConstantList struct{ L laze.List }
@@ -1334,8 +1328,7 @@ func (x ConstantList) All() iter.Seq2[uint32, Constant] {
 // BuildConstantList starts a builder of a list of Constant.
 func BuildConstantList(a *laze.Arena) ConstantListBuilder { return ConstantListBuilder{a.Build(16, 8)} }
 
-// ConstantListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// ConstantListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type ConstantListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -1348,7 +1341,6 @@ func (b *ConstantListBuilder) Finish() (ConstantList, error) {
 	l, err := b.b.Finish()
 	return ConstantList{L: l}, err
 }
-func (b *ConstantListBuilder) Discard() { b.b.Discard() }
 
 // SelectList is a list of Select: the handle of its elements, which a field of its type is set to.
 type SelectList struct{ L laze.List }
@@ -1377,8 +1369,7 @@ func (x SelectList) All() iter.Seq2[uint32, Select] {
 // BuildSelectList starts a builder of a list of Select.
 func BuildSelectList(a *laze.Arena) SelectListBuilder { return SelectListBuilder{a.Build(16, 4)} }
 
-// SelectListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// SelectListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type SelectListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -1391,7 +1382,6 @@ func (b *SelectListBuilder) Finish() (SelectList, error) {
 	l, err := b.b.Finish()
 	return SelectList{L: l}, err
 }
-func (b *SelectListBuilder) Discard() { b.b.Discard() }
 
 // RegexList is a list of Regex: the handle of its elements, which a field of its type is set to.
 type RegexList struct{ L laze.List }
@@ -1420,8 +1410,7 @@ func (x RegexList) All() iter.Seq2[uint32, Regex] {
 // BuildRegexList starts a builder of a list of Regex.
 func BuildRegexList(a *laze.Arena) RegexListBuilder { return RegexListBuilder{a.Build(20, 4)} }
 
-// RegexListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// RegexListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type RegexListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -1434,7 +1423,6 @@ func (b *RegexListBuilder) Finish() (RegexList, error) {
 	l, err := b.b.Finish()
 	return RegexList{L: l}, err
 }
-func (b *RegexListBuilder) Discard() { b.b.Discard() }
 
 // ImportList is a list of Import: the handle of its elements, which a field of its type is set to.
 type ImportList struct{ L laze.List }
@@ -1463,8 +1451,7 @@ func (x ImportList) All() iter.Seq2[uint32, Import] {
 // BuildImportList starts a builder of a list of Import.
 func BuildImportList(a *laze.Arena) ImportListBuilder { return ImportListBuilder{a.Build(8, 4)} }
 
-// ImportListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// ImportListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type ImportListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -1477,7 +1464,6 @@ func (b *ImportListBuilder) Finish() (ImportList, error) {
 	l, err := b.b.Finish()
 	return ImportList{L: l}, err
 }
-func (b *ImportListBuilder) Discard() { b.b.Discard() }
 
 // ValueList is a list of Value: the handle of its elements, which a field of its type is set to.
 type ValueList struct{ L laze.List }
@@ -1506,8 +1492,7 @@ func (x ValueList) All() iter.Seq2[uint32, Value] {
 // BuildValueList starts a builder of a list of Value.
 func BuildValueList(a *laze.Arena) ValueListBuilder { return ValueListBuilder{a.Build(12, 4)} }
 
-// ValueListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// ValueListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type ValueListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -1520,7 +1505,6 @@ func (b *ValueListBuilder) Finish() (ValueList, error) {
 	l, err := b.b.Finish()
 	return ValueList{L: l}, err
 }
-func (b *ValueListBuilder) Discard() { b.b.Discard() }
 
 // HostList is a list of Host: the handle of its elements, which a field of its type is set to.
 type HostList struct{ L laze.List }
@@ -1549,8 +1533,7 @@ func (x HostList) All() iter.Seq2[uint32, Host] {
 // BuildHostList starts a builder of a list of Host.
 func BuildHostList(a *laze.Arena) HostListBuilder { return HostListBuilder{a.Build(8, 4)} }
 
-// HostListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// HostListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type HostListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -1563,7 +1546,6 @@ func (b *HostListBuilder) Finish() (HostList, error) {
 	l, err := b.b.Finish()
 	return HostList{L: l}, err
 }
-func (b *HostListBuilder) Discard() { b.b.Discard() }
 
 // ExportList is a list of Export: the handle of its elements, which a field of its type is set to.
 type ExportList struct{ L laze.List }
@@ -1592,8 +1574,7 @@ func (x ExportList) All() iter.Seq2[uint32, Export] {
 // BuildExportList starts a builder of a list of Export.
 func BuildExportList(a *laze.Arena) ExportListBuilder { return ExportListBuilder{a.Build(16, 4)} }
 
-// ExportListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// ExportListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type ExportListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -1606,7 +1587,6 @@ func (b *ExportListBuilder) Finish() (ExportList, error) {
 	l, err := b.b.Finish()
 	return ExportList{L: l}, err
 }
-func (b *ExportListBuilder) Discard() { b.b.Discard() }
 
 // SourceFileList is a list of SourceFile: the handle of its elements, which a field of its type is set to.
 type SourceFileList struct{ L laze.List }
@@ -1637,8 +1617,7 @@ func BuildSourceFileList(a *laze.Arena) SourceFileListBuilder {
 	return SourceFileListBuilder{a.Build(20, 4)}
 }
 
-// SourceFileListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// SourceFileListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type SourceFileListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -1651,4 +1630,3 @@ func (b *SourceFileListBuilder) Finish() (SourceFileList, error) {
 	l, err := b.b.Finish()
 	return SourceFileList{L: l}, err
 }
-func (b *SourceFileListBuilder) Discard() { b.b.Discard() }

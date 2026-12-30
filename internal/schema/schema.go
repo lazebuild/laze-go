@@ -22,7 +22,7 @@ var file []byte
 // Compiled is this package, compiled and linked to its imports.
 var Compiled = laze.Link(file, nil)
 
-// The declared types, as lazejson.Codec's Unmarshal(TypeX, in, a) takes them.
+// The declared types, as lazejson.Unmarshal(a, TypeX, r) takes them.
 var (
 	TypeBase64           = laze.Type{Linked: &Compiled, Index: 0}
 	TypeDataType         = laze.Type{Linked: &Compiled, Index: 1}
@@ -163,8 +163,7 @@ func (x DeclarationsEntry) Value() Type { return Type{VIEW: x.VIEW.At(8)} }
 // BuildDeclarations starts a builder of a map "declarations" of laze.String to Type.
 func BuildDeclarations(a *laze.Arena) DeclarationsBuilder { return DeclarationsBuilder{a.Build(92, 4)} }
 
-// DeclarationsBuilder builds a map as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its map, and Discard ends one without, or does nothing after Finish.
+// DeclarationsBuilder builds a map as laze.Builder does. Builders nest last in, first out.
 type DeclarationsBuilder struct{ b laze.Builder }
 
 // Insert stages the entry of key k with a zero value and returns the value. Of entries with
@@ -186,7 +185,6 @@ func (b *DeclarationsBuilder) Finish() (Declarations, error) {
 	l, err := b.b.FinishMap(laze.KeyString)
 	return Declarations{L: l}, err
 }
-func (b *DeclarationsBuilder) Discard() { b.b.Discard() }
 
 // EnumType is a view of the record "enumType".
 type EnumType struct{ VIEW laze.View }
@@ -315,8 +313,7 @@ func (x FuncParams) All() iter.Seq2[uint32, FuncParam] {
 // BuildFuncParams starts a builder of a list "funcParams" of FuncParam.
 func BuildFuncParams(a *laze.Arena) FuncParamsBuilder { return FuncParamsBuilder{a.Build(92, 4)} }
 
-// FuncParamsBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// FuncParamsBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type FuncParamsBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -329,7 +326,6 @@ func (b *FuncParamsBuilder) Finish() (FuncParams, error) {
 	l, err := b.b.Finish()
 	return FuncParams{L: l}, err
 }
-func (b *FuncParamsBuilder) Discard() { b.b.Discard() }
 
 // FuncType is a view of the record "funcType".
 type FuncType struct{ VIEW laze.View }
@@ -423,8 +419,7 @@ func BuildInterfaceMembers(a *laze.Arena) InterfaceMembersBuilder {
 	return InterfaceMembersBuilder{a.Build(92, 4)}
 }
 
-// InterfaceMembersBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// InterfaceMembersBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type InterfaceMembersBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -437,7 +432,6 @@ func (b *InterfaceMembersBuilder) Finish() (InterfaceMembers, error) {
 	l, err := b.b.Finish()
 	return InterfaceMembers{L: l}, err
 }
-func (b *InterfaceMembersBuilder) Discard() { b.b.Discard() }
 
 // InterfaceType is a view of the record "interfaceType".
 type InterfaceType struct{ VIEW laze.View }
@@ -619,8 +613,7 @@ func (x NameList) All() iter.Seq2[uint32, laze.String] {
 // BuildNameList starts a builder of a list "nameList" of laze.String.
 func BuildNameList(a *laze.Arena) NameListBuilder { return NameListBuilder{a.Build(8, 4)} }
 
-// NameListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// NameListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type NameListBuilder struct{ b laze.Builder }
 
 // Append stages the element v.
@@ -637,7 +630,6 @@ func (b *NameListBuilder) Finish() (NameList, error) {
 	l, err := b.b.Finish()
 	return NameList{L: l}, err
 }
-func (b *NameListBuilder) Discard() { b.b.Discard() }
 
 // OfType is a view of the record "ofType".
 type OfType struct{ VIEW laze.View }
@@ -709,8 +701,7 @@ func (x Overloads) All() iter.Seq2[uint32, Overload] {
 // BuildOverloads starts a builder of a list "overloads" of Overload.
 func BuildOverloads(a *laze.Arena) OverloadsBuilder { return OverloadsBuilder{a.Build(16, 4)} }
 
-// OverloadsBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// OverloadsBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type OverloadsBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -723,7 +714,6 @@ func (b *OverloadsBuilder) Finish() (Overloads, error) {
 	l, err := b.b.Finish()
 	return Overloads{L: l}, err
 }
-func (b *OverloadsBuilder) Discard() { b.b.Discard() }
 
 // ParamKind is the enum "paramKind".
 type ParamKind uint8
@@ -811,8 +801,7 @@ func (x RecordFields) All() iter.Seq2[uint32, RecordField] {
 // BuildRecordFields starts a builder of a list "recordFields" of RecordField.
 func BuildRecordFields(a *laze.Arena) RecordFieldsBuilder { return RecordFieldsBuilder{a.Build(92, 4)} }
 
-// RecordFieldsBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// RecordFieldsBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type RecordFieldsBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -825,7 +814,6 @@ func (b *RecordFieldsBuilder) Finish() (RecordFields, error) {
 	l, err := b.b.Finish()
 	return RecordFields{L: l}, err
 }
-func (b *RecordFieldsBuilder) Discard() { b.b.Discard() }
 
 // RecordType is a view of the record "recordType".
 type RecordType struct{ VIEW laze.View }
@@ -974,8 +962,7 @@ func (x RuleKinds) All() iter.Seq2[uint32, Kind] {
 // BuildRuleKinds starts a builder of a list "ruleKinds" of Kind.
 func BuildRuleKinds(a *laze.Arena) RuleKindsBuilder { return RuleKindsBuilder{a.Build(1, 1)} }
 
-// RuleKindsBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// RuleKindsBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type RuleKindsBuilder struct{ b laze.Builder }
 
 // Append stages the element v.
@@ -992,7 +979,6 @@ func (b *RuleKindsBuilder) Finish() (RuleKinds, error) {
 	l, err := b.b.Finish()
 	return RuleKinds{L: l}, err
 }
-func (b *RuleKindsBuilder) Discard() { b.b.Discard() }
 
 // RuleList is a list "ruleList" of RuleEntry: the handle of its elements, which a field of its type is set to.
 type RuleList struct{ L laze.List }
@@ -1021,8 +1007,7 @@ func (x RuleList) All() iter.Seq2[uint32, RuleEntry] {
 // BuildRuleList starts a builder of a list "ruleList" of RuleEntry.
 func BuildRuleList(a *laze.Arena) RuleListBuilder { return RuleListBuilder{a.Build(32, 4)} }
 
-// RuleListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// RuleListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type RuleListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -1035,7 +1020,6 @@ func (b *RuleListBuilder) Finish() (RuleList, error) {
 	l, err := b.b.Finish()
 	return RuleList{L: l}, err
 }
-func (b *RuleListBuilder) Discard() { b.b.Discard() }
 
 // RuleParam is a view of the record "ruleParam".
 type RuleParam struct{ VIEW laze.View }
@@ -1084,8 +1068,7 @@ func (x RuleParams) All() iter.Seq2[uint32, RuleParam] {
 // BuildRuleParams starts a builder of a list "ruleParams" of RuleParam.
 func BuildRuleParams(a *laze.Arena) RuleParamsBuilder { return RuleParamsBuilder{a.Build(12, 4)} }
 
-// RuleParamsBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// RuleParamsBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type RuleParamsBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -1098,7 +1081,6 @@ func (b *RuleParamsBuilder) Finish() (RuleParams, error) {
 	l, err := b.b.Finish()
 	return RuleParams{L: l}, err
 }
-func (b *RuleParamsBuilder) Discard() { b.b.Discard() }
 
 // RuleType is a view of the record "ruleType".
 type RuleType struct{ VIEW laze.View }
@@ -1690,8 +1672,7 @@ func (x UsesEntry) SetValue(v laze.String) { x.VIEW.PutStr(8, v) }
 // BuildUses starts a builder of a map "uses" of laze.String to laze.String.
 func BuildUses(a *laze.Arena) UsesBuilder { return UsesBuilder{a.Build(16, 4)} }
 
-// UsesBuilder builds a map as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its map, and Discard ends one without, or does nothing after Finish.
+// UsesBuilder builds a map as laze.Builder does. Builders nest last in, first out.
 type UsesBuilder struct{ b laze.Builder }
 
 // Set stages the entry k: v. Of entries with equal keys Finish keeps the last.
@@ -1713,7 +1694,6 @@ func (b *UsesBuilder) Finish() (Uses, error) {
 	l, err := b.b.FinishMap(laze.KeyString)
 	return Uses{L: l}, err
 }
-func (b *UsesBuilder) Discard() { b.b.Discard() }
 
 // VariantCase is a view of the record "variantCase".
 type VariantCase struct{ VIEW laze.View }
@@ -1761,8 +1741,7 @@ func (x VariantCases) All() iter.Seq2[uint32, VariantCase] {
 // BuildVariantCases starts a builder of a list "variantCases" of VariantCase.
 func BuildVariantCases(a *laze.Arena) VariantCasesBuilder { return VariantCasesBuilder{a.Build(96, 4)} }
 
-// VariantCasesBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// VariantCasesBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type VariantCasesBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -1775,7 +1754,6 @@ func (b *VariantCasesBuilder) Finish() (VariantCases, error) {
 	l, err := b.b.Finish()
 	return VariantCases{L: l}, err
 }
-func (b *VariantCasesBuilder) Discard() { b.b.Discard() }
 
 // VariantJson is a view of the record "variantJson".
 type VariantJson struct{ VIEW laze.View }
@@ -1852,8 +1830,7 @@ func (x WorldNames) All() iter.Seq2[uint32, laze.String] {
 // BuildWorldNames starts a builder of a list "worldNames" of laze.String.
 func BuildWorldNames(a *laze.Arena) WorldNamesBuilder { return WorldNamesBuilder{a.Build(8, 4)} }
 
-// WorldNamesBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// WorldNamesBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type WorldNamesBuilder struct{ b laze.Builder }
 
 // Append stages the element v.
@@ -1870,7 +1847,6 @@ func (b *WorldNamesBuilder) Finish() (WorldNames, error) {
 	l, err := b.b.Finish()
 	return WorldNames{L: l}, err
 }
-func (b *WorldNamesBuilder) Discard() { b.b.Discard() }
 
 // WorldType is a view of the record "worldType".
 type WorldType struct{ VIEW laze.View }
@@ -1895,6 +1871,12 @@ func (x WorldType) Doc() StringOption { return StringOption{VIEW: x.VIEW.At(24)}
 // RuleListOption is a view of an option of RuleList.
 type RuleListOption struct{ VIEW laze.View }
 
+// NewRuleListOption allocates a zero RuleListOption.
+func NewRuleListOption(a *laze.Arena) (RuleListOption, error) {
+	v, err := a.New(12, 4)
+	return RuleListOption{VIEW: v}, err
+}
+
 // VALUE returns x as a value of its type.
 func (x RuleListOption) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 65}, View: x.VIEW}
@@ -1917,6 +1899,12 @@ func (x RuleListOption) Clear() { x.VIEW.Clear(0, 12) }
 // FieldJsonOption is a view of an option of FieldJson.
 type FieldJsonOption struct{ VIEW laze.View }
 
+// NewFieldJsonOption allocates a zero FieldJsonOption.
+func NewFieldJsonOption(a *laze.Arena) (FieldJsonOption, error) {
+	v, err := a.New(16, 4)
+	return FieldJsonOption{VIEW: v}, err
+}
+
 // VALUE returns x as a value of its type.
 func (x FieldJsonOption) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 66}, View: x.VIEW}
@@ -1938,6 +1926,12 @@ func (x FieldJsonOption) Clear() { x.VIEW.Clear(0, 16) }
 
 // StringOption is a view of an option of laze.String.
 type StringOption struct{ VIEW laze.View }
+
+// NewStringOption allocates a zero StringOption.
+func NewStringOption(a *laze.Arena) (StringOption, error) {
+	v, err := a.New(12, 4)
+	return StringOption{VIEW: v}, err
+}
 
 // VALUE returns x as a value of its type.
 func (x StringOption) VALUE() laze.Value {
@@ -1973,6 +1967,12 @@ func (x TypeBox) Get() Type { return Type{VIEW: x.VIEW} }
 // FuncParamsOption is a view of an option of FuncParams.
 type FuncParamsOption struct{ VIEW laze.View }
 
+// NewFuncParamsOption allocates a zero FuncParamsOption.
+func NewFuncParamsOption(a *laze.Arena) (FuncParamsOption, error) {
+	v, err := a.New(12, 4)
+	return FuncParamsOption{VIEW: v}, err
+}
+
 // VALUE returns x as a value of its type.
 func (x FuncParamsOption) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 75}, View: x.VIEW}
@@ -1994,6 +1994,12 @@ func (x FuncParamsOption) Clear() { x.VIEW.Clear(0, 12) }
 
 // TypeBoxOption is a view of an option of TypeBox.
 type TypeBoxOption struct{ VIEW laze.View }
+
+// NewTypeBoxOption allocates a zero TypeBoxOption.
+func NewTypeBoxOption(a *laze.Arena) (TypeBoxOption, error) {
+	v, err := a.New(8, 4)
+	return TypeBoxOption{VIEW: v}, err
+}
 
 // VALUE returns x as a value of its type.
 func (x TypeBoxOption) VALUE() laze.Value {
@@ -2017,6 +2023,12 @@ func (x TypeBoxOption) Clear() { x.VIEW.Clear(0, 8) }
 // BoolOption is a view of an option of bool.
 type BoolOption struct{ VIEW laze.View }
 
+// NewBoolOption allocates a zero BoolOption.
+func NewBoolOption(a *laze.Arena) (BoolOption, error) {
+	v, err := a.New(2, 1)
+	return BoolOption{VIEW: v}, err
+}
+
 // VALUE returns x as a value of its type.
 func (x BoolOption) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 83}, View: x.VIEW}
@@ -2038,6 +2050,12 @@ func (x BoolOption) Clear() { x.VIEW.Clear(0, 2) }
 
 // Base64Option is a view of an option of Base64.
 type Base64Option struct{ VIEW laze.View }
+
+// NewBase64Option allocates a zero Base64Option.
+func NewBase64Option(a *laze.Arena) (Base64Option, error) {
+	v, err := a.New(2, 1)
+	return Base64Option{VIEW: v}, err
+}
 
 // VALUE returns x as a value of its type.
 func (x Base64Option) VALUE() laze.Value {
@@ -2061,6 +2079,12 @@ func (x Base64Option) Clear() { x.VIEW.Clear(0, 2) }
 // Uint32Option is a view of an option of uint32.
 type Uint32Option struct{ VIEW laze.View }
 
+// NewUint32Option allocates a zero Uint32Option.
+func NewUint32Option(a *laze.Arena) (Uint32Option, error) {
+	v, err := a.New(8, 4)
+	return Uint32Option{VIEW: v}, err
+}
+
 // VALUE returns x as a value of its type.
 func (x Uint32Option) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 86}, View: x.VIEW}
@@ -2082,6 +2106,12 @@ func (x Uint32Option) Clear() { x.VIEW.Clear(0, 8) }
 
 // ListJsonOption is a view of an option of ListJson.
 type ListJsonOption struct{ VIEW laze.View }
+
+// NewListJsonOption allocates a zero ListJsonOption.
+func NewListJsonOption(a *laze.Arena) (ListJsonOption, error) {
+	v, err := a.New(20, 4)
+	return ListJsonOption{VIEW: v}, err
+}
 
 // VALUE returns x as a value of its type.
 func (x ListJsonOption) VALUE() laze.Value {
@@ -2105,6 +2135,12 @@ func (x ListJsonOption) Clear() { x.VIEW.Clear(0, 20) }
 // RuleParamsOption is a view of an option of RuleParams.
 type RuleParamsOption struct{ VIEW laze.View }
 
+// NewRuleParamsOption allocates a zero RuleParamsOption.
+func NewRuleParamsOption(a *laze.Arena) (RuleParamsOption, error) {
+	v, err := a.New(12, 4)
+	return RuleParamsOption{VIEW: v}, err
+}
+
 // VALUE returns x as a value of its type.
 func (x RuleParamsOption) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 112}, View: x.VIEW}
@@ -2126,6 +2162,12 @@ func (x RuleParamsOption) Clear() { x.VIEW.Clear(0, 12) }
 
 // RuleKindsOption is a view of an option of RuleKinds.
 type RuleKindsOption struct{ VIEW laze.View }
+
+// NewRuleKindsOption allocates a zero RuleKindsOption.
+func NewRuleKindsOption(a *laze.Arena) (RuleKindsOption, error) {
+	v, err := a.New(12, 4)
+	return RuleKindsOption{VIEW: v}, err
+}
 
 // VALUE returns x as a value of its type.
 func (x RuleKindsOption) VALUE() laze.Value {
@@ -2149,6 +2191,12 @@ func (x RuleKindsOption) Clear() { x.VIEW.Clear(0, 12) }
 // OverloadsOption is a view of an option of Overloads.
 type OverloadsOption struct{ VIEW laze.View }
 
+// NewOverloadsOption allocates a zero OverloadsOption.
+func NewOverloadsOption(a *laze.Arena) (OverloadsOption, error) {
+	v, err := a.New(12, 4)
+	return OverloadsOption{VIEW: v}, err
+}
+
 // VALUE returns x as a value of its type.
 func (x OverloadsOption) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 118}, View: x.VIEW}
@@ -2170,6 +2218,12 @@ func (x OverloadsOption) Clear() { x.VIEW.Clear(0, 12) }
 
 // UsesOption is a view of an option of Uses.
 type UsesOption struct{ VIEW laze.View }
+
+// NewUsesOption allocates a zero UsesOption.
+func NewUsesOption(a *laze.Arena) (UsesOption, error) {
+	v, err := a.New(12, 4)
+	return UsesOption{VIEW: v}, err
+}
 
 // VALUE returns x as a value of its type.
 func (x UsesOption) VALUE() laze.Value {
@@ -2217,8 +2271,7 @@ func (x TypeList) All() iter.Seq2[uint32, Type] {
 // BuildTypeList starts a builder of a list of Type.
 func BuildTypeList(a *laze.Arena) TypeListBuilder { return TypeListBuilder{a.Build(84, 4)} }
 
-// TypeListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// TypeListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type TypeListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -2231,10 +2284,15 @@ func (b *TypeListBuilder) Finish() (TypeList, error) {
 	l, err := b.b.Finish()
 	return TypeList{L: l}, err
 }
-func (b *TypeListBuilder) Discard() { b.b.Discard() }
 
 // TypeOption is a view of an option of Type.
 type TypeOption struct{ VIEW laze.View }
+
+// NewTypeOption allocates a zero TypeOption.
+func NewTypeOption(a *laze.Arena) (TypeOption, error) {
+	v, err := a.New(88, 4)
+	return TypeOption{VIEW: v}, err
+}
 
 // VALUE returns x as a value of its type.
 func (x TypeOption) VALUE() laze.Value {
@@ -2258,6 +2316,12 @@ func (x TypeOption) Clear() { x.VIEW.Clear(0, 88) }
 // VariantJsonOption is a view of an option of VariantJson.
 type VariantJsonOption struct{ VIEW laze.View }
 
+// NewVariantJsonOption allocates a zero VariantJsonOption.
+func NewVariantJsonOption(a *laze.Arena) (VariantJsonOption, error) {
+	v, err := a.New(48, 4)
+	return VariantJsonOption{VIEW: v}, err
+}
+
 // VALUE returns x as a value of its type.
 func (x VariantJsonOption) VALUE() laze.Value {
 	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 137}, View: x.VIEW}
@@ -2279,6 +2343,12 @@ func (x VariantJsonOption) Clear() { x.VIEW.Clear(0, 48) }
 
 // WorldNamesOption is a view of an option of WorldNames.
 type WorldNamesOption struct{ VIEW laze.View }
+
+// NewWorldNamesOption allocates a zero WorldNamesOption.
+func NewWorldNamesOption(a *laze.Arena) (WorldNamesOption, error) {
+	v, err := a.New(12, 4)
+	return WorldNamesOption{VIEW: v}, err
+}
 
 // VALUE returns x as a value of its type.
 func (x WorldNamesOption) VALUE() laze.Value {

@@ -124,18 +124,21 @@ func TestGeneratedViewsBuild(t *testing.T) {
 		"-o", filepath.Join(dir, "linked"), "branch.json")
 	run(t, filepath.Join(gen, "linked"), "-D", "importPath=gencheck/cycle", "-use", "api.json", "-o", filepath.Join(dir, "cycle"), "cycle.json")
 	run(t, filepath.Join(root, ".laze/examples/bookstore"), "-D", "importPath=gencheck", "-o", dir, "schema.json")
-	// Imports, each a name that the code of one uses otherwise, and a param of the name of its type's import.
-	for _, a := range []string{"api", "b", "key", "c", "ctx", "member", "args", "call", "err", "v", "implementI", "codeNames"} {
-		in := filepath.Join(dir, "as-"+strings.ToLower(a)+".json")
-		doc := strings.ReplaceAll(`{"$schema": "laze:schema", "$package": "example:as-`+strings.ToLower(a)+`", "$use": {"ALIAS": "example:api"},
-			"code": {"$type": "enum", "cases": ["a"]}, "books": {"$type": "list", "of": "ALIAS.book"}, "book": {"$type": "option", "of": "ALIAS.book"},
-			"byName": {"$type": "map", "key": "string", "value": "ALIAS.book"},
-			"i": {"$type": "interface", "f": {"$type": "func", "params": {"ALIAS": "ALIAS.book"}, "result": "ALIAS.book"}}}`, "ALIAS", a)
-		if err := os.WriteFile(in, []byte(doc), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		run(t, gen, "-D", "importPath=gencheck/"+a, "-use", "linked/api.json", "-o", filepath.Join(dir, a), in)
+	// Imports and params with names that a file of generated code uses otherwise, a param with the name of its
+	// type's import, and a comment that is not a build constraint.
+	var uses, funcs strings.Builder
+	for i, name := range []string{"api", "args", "b", "bound", "c", "codeNames", "context", "ctx", "e", "err", "hi", "host", "iCaller",
+		"iHost", "impl", "io", "k", "key", "laze", "m", "math", "member", "need", "ok", "r", "string", "v", "x"} {
+		fmt.Fprintf(&uses, `,"%s":"example:api"`, name)
+		fmt.Fprintf(&funcs, `,"f%d":{"$type":"func","params":{"%[2]s":"%[2]s.book","a":"f32","books":{"$type":"list","of":"%[2]s.book"},"byName":{"$type":"map","key":"string","value":"%[2]s.book"}},"result":"%[2]s.book"}`, i, name)
 	}
+	names := filepath.Join(dir, "names.json")
+	if err := os.WriteFile(names, []byte(`{"$schema":"laze:schema","$package":"example:names","$use":{`+uses.String()[1:]+`},
+		"code":{"$type":"enum","$doc":"Usage:\n+build none","cases":["a"]},
+		"i":{"$type":"interface","read":{"$type":"func","params":{"to":{"$type":"sink","of":"u8"}},"result":"string"}`+funcs.String()+`}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(t, gen, "-D", "importPath=gencheck/names", "-use", "linked/api.json", "-o", filepath.Join(dir, "names"), names)
 	module(t, dir, "gencheck")
 	if out, err := goCmd(dir, "vet", "./..."); err != nil {
 		t.Fatalf("go vet: %v\n%s", err, out)
@@ -253,21 +256,6 @@ func TestCollisions(t *testing.T) {
 		} else if !bytes.Contains(out, []byte("\nvar _ int = "+strconv.Quote("laze gen: "+c.want)+"\n")) {
 			t.Errorf("%s: no collision %q", c.doc, c.want)
 		}
-	}
-}
-
-// TestDocBuildLine checks that a line of a $doc is not a build constraint of the generated file, which
-// gofmt would move to its start.
-func TestDocBuildLine(t *testing.T) {
-	dir := t.TempDir()
-	in := filepath.Join(dir, "s.json")
-	if err := os.WriteFile(in, []byte(`{"$schema": "laze:schema", "$package": "example:s", "r": {"$type": "record", "$doc": "Usage:\n+build none", "x": "u8"}}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	run(t, dir, "-D", "importPath=doc", "-o", dir, in)
-	module(t, dir, "doc")
-	if out, err := goCmd(dir, "vet", "./s"); err != nil {
-		t.Fatalf("go vet: %v\n%s", err, out)
 	}
 }
 

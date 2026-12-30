@@ -21,7 +21,7 @@ var file []byte
 // Compiled is this package, compiled and linked to its imports.
 var Compiled = laze.Link(file, nil)
 
-// The declared types, as lazejson.Codec's Unmarshal(TypeX, in, a) takes them.
+// The declared types, as lazejson.Unmarshal(a, TypeX, r) takes them.
 var (
 	TypeFilter      = laze.Type{Linked: &Compiled, Index: 0}
 	TypeHtml        = laze.Type{Linked: &Compiled, Index: 1}
@@ -95,74 +95,44 @@ func (x Report) SetFilter(v Filter) { x.VIEW.PutU8(16, uint8(v)) }
 // Html is text of the trusted type "html".
 //
 // HTML that starts and ends in element content, safe to write into a page as it is.
-type Html struct{ text []byte }
+type Html struct{ s laze.String }
 
-// TrustHtml returns text as it is. The caller vouches that it is what Html says.
+// TrustHtml returns s as it is. The caller vouches that it is what Html says.
 // Search for this name to audit an application.
-func TrustHtml(text []byte) Html { return Html{text} }
+func TrustHtml(s laze.String) Html { return Html{s} }
 
-// Bytes returns the text without copying.
-func (x Html) Bytes() []byte { return x.text }
+// Str returns the handle of the text.
+func (x Html) Str() laze.String { return x.s }
 
 // String returns a copy of the text.
-func (x Html) String() string { return string(x.text) }
-
-// HtmlRef is the handle of a Html in an arena, which a result of the type is set to.
-type HtmlRef struct{ s laze.String }
-
-// TrustHtmlRef returns s as it is. The caller vouches that it is what Html says.
-// Search for this name to audit an application.
-func TrustHtmlRef(s laze.String) HtmlRef { return HtmlRef{s} }
-
-// Str returns the string.
-func (x HtmlRef) Str() laze.String { return x.s }
+func (x Html) String() string { return x.s.String() }
 
 // ResourceUrl is text of the trusted type "resourceUrl".
 //
 // A URL that the application controls, which it may load as code.
-type ResourceUrl struct{ text []byte }
+type ResourceUrl struct{ s laze.String }
 
-// TrustResourceUrl returns text as it is. The caller vouches that it is what ResourceUrl says.
+// TrustResourceUrl returns s as it is. The caller vouches that it is what ResourceUrl says.
 // Search for this name to audit an application.
-func TrustResourceUrl(text []byte) ResourceUrl { return ResourceUrl{text} }
+func TrustResourceUrl(s laze.String) ResourceUrl { return ResourceUrl{s} }
 
-// Bytes returns the text without copying.
-func (x ResourceUrl) Bytes() []byte { return x.text }
+// Str returns the handle of the text.
+func (x ResourceUrl) Str() laze.String { return x.s }
 
 // String returns a copy of the text.
-func (x ResourceUrl) String() string { return string(x.text) }
-
-// ResourceUrlRef is the handle of a ResourceUrl in an arena, which a result of the type is set to.
-type ResourceUrlRef struct{ s laze.String }
-
-// TrustResourceUrlRef returns s as it is. The caller vouches that it is what ResourceUrl says.
-// Search for this name to audit an application.
-func TrustResourceUrlRef(s laze.String) ResourceUrlRef { return ResourceUrlRef{s} }
-
-// Str returns the string.
-func (x ResourceUrlRef) Str() laze.String { return x.s }
+func (x ResourceUrl) String() string { return x.s.String() }
 
 // Url is text of the trusted type "url".
 //
 // A URL that is safe to navigate to.
-type Url struct{ text []byte }
+type Url struct{ s laze.String }
 
-// TrustUrl returns text as it is. The caller vouches that it is what Url says.
+// TrustUrl returns s as it is. The caller vouches that it is what Url says.
 // Search for this name to audit an application.
-func TrustUrl(text []byte) Url { return Url{text} }
+func TrustUrl(s laze.String) Url { return Url{s} }
 
-// Bytes returns the text without copying.
-func (x Url) Bytes() []byte { return x.text }
+// Str returns the handle of the text.
+func (x Url) Str() laze.String { return x.s }
 
 // String returns a copy of the text.
-func (x Url) String() string { return string(x.text) }
-
-// UrlRef is the handle of a Url in an arena, which a result of the type is set to.
-type UrlRef struct{ s laze.String }
-
-// TrustUrlRef returns s as it is. The caller vouches that it is what Url says.
-// Search for this name to audit an application.
-func TrustUrlRef(s laze.String) UrlRef { return UrlRef{s} }
-
-// Str returns the string.
-func (x UrlRef) Str() laze.String { return x.s }
+func (x Url) String() string { return x.s.String() }

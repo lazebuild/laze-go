@@ -21,7 +21,7 @@ var file []byte
 // Compiled is this package, compiled and linked to its imports.
 var Compiled = laze.Link(file, nil)
 
-// The declared types, as lazejson.Codec's Unmarshal(TypeX, in, a) takes them.
+// The declared types, as lazejson.Unmarshal(a, TypeX, r) takes them.
 var (
 	TypeReply = laze.Type{Linked: &Compiled, Index: 2}
 	TypeUser  = laze.Type{Linked: &Compiled, Index: 3}
@@ -64,73 +64,55 @@ func (x User) SetName(v laze.String) { x.VIEW.PutStr(0, v) }
 // InterfaceGreeter is the interface "greeter".
 var InterfaceGreeter = laze.Interface{Linked: &Compiled, Index: 0}
 
-// Greeter is host code of InterfaceGreeter. ImplementGreeter makes a laze.Implementation of it.
-// Goroutines share it, so its methods must be safe for concurrent use.
+// Greeter is InterfaceGreeter as Go code. Host code implements it, and NewGreeter returns one that calls any
+// laze.Implementation. A func works in a, and adds its result to a's values. Host code may return a value of
+// another arena too, such as an argument, which is then copied to a. Goroutines may share one, each with a
+// laze.Arena of its own.
 type Greeter interface {
 	// Greet is the func "greet".
-	//
-	// It writes its result to out, allocating what the result points to in out's arena.
-	Greet(ctx context.Context, who User, out Reply) error
+	Greet(ctx context.Context, a *laze.Arena, who User) (Reply, error)
 }
 
 // ImplementGreeter returns a laze.Implementation of InterfaceGreeter that calls host.
-// It checks the arguments of each call with laze.Interface.CheckArgs, and makes a result in memory
-// at laze.Reserved of the call's Out.
-func ImplementGreeter(host Greeter) laze.Implementation { return implementGreeter{host} }
+func ImplementGreeter(host Greeter) laze.Implementation { return greeterHost{host} }
 
-type implementGreeter struct{ host Greeter }
+type greeterHost struct{ host Greeter }
 
-func (x implementGreeter) Interface() laze.Interface { return InterfaceGreeter }
+func (x greeterHost) Interface() laze.Interface { return InterfaceGreeter }
 
-func (x implementGreeter) Height() uint32 { return 0 }
+func (x greeterHost) Height() uint32 { return 0 }
 
-func (x implementGreeter) Call(ctx context.Context, member uint32, args []laze.Arg, call *laze.Call) (uint64, error) {
-	if member >= 1 {
-		return 0, &laze.CallError{Code: "call_failed", Message: "no such member"}
-	}
-	if err := InterfaceGreeter.CheckArgs(member, args, call.Out); err != nil {
-		return 0, err
-	}
+func (x greeterHost) Run(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	switch member {
 	case 0:
-		v, err := call.Out.New(8, 4)
+		r, err := x.host.Greet(ctx, a, User{VIEW: args[0].View()})
 		if err != nil {
-			return 0, &laze.CallError{Code: "too_large"}
+			return 0, err
 		}
-		return 0, x.host.Greet(ctx, User{VIEW: args[0].Value}, Reply{VIEW: v})
+		return laze.Type{Linked: &Compiled, Index: 2}.Result(a, r.VIEW.Arg())
 	}
 	return 0, nil
 }
 
-// GreeterClient is a typed client of InterfaceGreeter, over any laze.Implementation of it.
-// Goroutines may share one, each with a laze.Call of its own. A result in memory is at
-// laze.Reserved of the call's Out, until the next call with it.
-type GreeterClient struct {
-	impl    laze.Implementation
-	members [1]uint32
-}
-
-// NewGreeterClient returns a client of impl.
-// It finds impl's members by name, and compares their func hashes with those of the interface, with
-// laze.Bind.
-func NewGreeterClient(impl laze.Implementation) (*GreeterClient, error) {
+// NewGreeter returns InterfaceGreeter as Go code that calls impl. It finds impl's members by name, and compares
+// their func hashes with those of the interface, with laze.Bind.
+func NewGreeter(impl laze.Implementation) (Greeter, error) {
 	need := laze.Need{Interface: InterfaceGreeter, Members: []uint32{0}}
 	bound, err := laze.Bind([]laze.Need{need}, []laze.Implementation{impl})
 	if err != nil {
 		return nil, err
 	}
-	c := &GreeterClient{impl: impl}
+	c := &greeterCaller{impl: impl}
 	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 
-// Greet calls the func "greet".
-func (c *GreeterClient) Greet(ctx context.Context, who User, call *laze.Call) (Reply, error) {
-	call.Reset()
-	args := call.Args(1)
-	args[0] = laze.Arg{Kind: laze.ArgValue, Value: who.VIEW}
-	if _, err := c.impl.Call(ctx, c.members[0], args, call); err != nil {
-		return Reply{}, err
-	}
-	return Reply{VIEW: laze.View{Arena: call.Out, Offset: laze.Reserved}}, nil
+type greeterCaller struct {
+	impl    laze.Implementation
+	members [1]uint32
+}
+
+func (c *greeterCaller) Greet(ctx context.Context, a *laze.Arena, who User) (Reply, error) {
+	r, err := laze.Call(ctx, a, c.impl, c.members[0], []laze.Arg{who.VIEW.Arg()})
+	return Reply{VIEW: laze.Arg{Arena: a, Bits: r}.View()}, err
 }

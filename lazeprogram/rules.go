@@ -18,12 +18,7 @@ type Rules struct {
 	b    *bundles
 	id   uint32 // the type's global id
 	root *check // its check, or nil for a type whose values can't break a rule
-	plan plan   // the layout of a check's memory
 }
-
-// maxChecks is the most frames of a check: two for each level a value nests (laze spec/layout.md
-// Validation), as a map's entry takes one without a level of its own, the root's, and a rule's.
-const maxChecks = 2*64 + 2
 
 // NewRules returns the rules of t, from the programs of its schema and of everything it imports.
 // It fails with a *LoadError if one of those programs is of another version, as in a file that an
@@ -41,16 +36,13 @@ func NewRules(t laze.Type) (*Rules, error) {
 			break
 		}
 	}
-	var need [regions]int
-	need[regChecks] = 16 * checkCells * maxChecks
-	r.plan = runPlan(b.sizes, 0, need, [regions]int{})
 	return r, nil
 }
 
 // Violation is a rule a value broke, as a check yields it.
 //
 // Rule and Message are views of the program of the rules' schema, so they stay valid for as long
-// as the Rules. The path is read from the check in progress in the work arena, so Path and
+// as the Rules. The path is read from the check in progress in its arena, so Path and
 // AppendPath are valid only until the loop that yielded the Violation advances.
 type Violation struct {
 	Rule, Message laze.String // the rule's id, and its message, else its id
@@ -75,37 +67,17 @@ func (v Violation) Path() string {
 // allocates only if dst has no room.
 func (v Violation) AppendPath(dst []byte) []byte { return v.b.appendPath(dst, v.trail, v.mem) }
 
-// CheckError is a check stopped at a limit (laze spec/rules.md Cost): laze.CostLimit when it ran out
-// of steps, and laze.MemoryLimit when a rule built more bytes than it may. Path is the RFC 6901
-// pointer of the value whose rule was running.
-type CheckError struct {
-	Path  string
-	Limit laze.Limit
-}
+// CheckError is a check that ran out of steps (laze spec/rules.md Cost). Path is the RFC 6901 pointer of the
+// value whose rule was running. It unwraps to laze.ErrCostLimit.
+type CheckError struct{ Path string }
 
-func (e *CheckError) Error() string { return string(e.Limit) + " at " + strconv.Quote(e.Path) }
+func (e *CheckError) Error() string { return e.Unwrap().Error() + " at " + strconv.Quote(e.Path) }
 
-// Unwrap returns e.Limit.
-func (e *CheckError) Unwrap() error { return e.Limit }
+func (e *CheckError) Unwrap() error { return laze.ErrCostLimit }
 
-// CheckOptions are the options of a check. The zero value is what Rules.Check uses.
-type CheckOptions struct {
-	// Limits, if not nil, are the check's limits: Steps for the whole of it, and Bytes for each rule.
-	// Else they are laze.UntrustedLimits of the bytes of the value's regions.
-	Limits *laze.Limits
-	// Spent, if not nil, is set when the check ends: its steps, and the most bytes one rule built.
-	Spent *laze.Spent
-}
-
-// Check is CheckOptions{}.Check(r, work, v).
-func (r *Rules) Check(work *laze.Arena, v laze.Value) iter.Seq2[Violation, error] {
-	return CheckOptions{}.Check(r, work, v)
-}
-
-// Check returns an iterator over the violations of v, a value of the rules' type, checked in the
-// work arena work:
+// Check returns an iterator over the violations of v, a value of the rules' type:
 //
-//	for v, err := range rules.Check(&work, value) {
+//	for v, err := range rules.Check(a, value) {
 //		if err != nil {
 //			return err
 //		}
@@ -115,92 +87,98 @@ func (r *Rules) Check(work *laze.Arena, v laze.Value) iter.Seq2[Violation, error
 // It validates v first, in full. A *laze.ValidateError means the bytes aren't a valid value, so no
 // rule ran. Then, as the loop advances, it runs the rules of v's type and of the values inside it
 // and yields each violation, in pre-order depth first (laze spec/rules.md Checking). Breaking out of
-// the loop stops the check, and the rules left do not run. A *CheckError means the check went past
-// o.Limits, which are at least 2^20 steps and bytes if nil. laze.ErrTooLarge means work can't
-// hold what the check needs, which says nothing about v. An error is always the last item, after
-// the violations found before it. Each violation costs a step per byte of its path, whether or not
-// the loop reads it.
+// the loop stops the check, and the rules left do not run.
 //
-// The check uses only the free space of work, and leaves its values and top as they were. It
-// allocates only to grow work, so a check in an arena that has checked a value as large allocates
-// nothing but the path of a *CheckError. Keep a work arena apart from the arenas that hold values,
-// one for each goroutine. It panics if v is not of the rules' type.
-func (o CheckOptions) Check(r *Rules, work *laze.Arena, v laze.Value) iter.Seq2[Violation, error] {
+// The check works in a, which may be v's arena, and takes its steps from it. A *CheckError means that a
+// has none left, and laze.ErrTooLarge that a has no room for what the check needs, which says nothing about
+// v. A sink that fails in the loop ends the check with its error, unless the loop breaks. An error is always
+// the last item, after the violations found before it. Each violation costs a step per byte of its path,
+// whether or not the loop reads it.
+//
+// A check needs some hundred bytes of a, 48 more for each value that the one it checks is in, and room for the
+// strings and lists that a rule builds, until the rule ends.
+//
+// The loop may use a too. What it adds stays if the check ends without an error, or the loop breaks. Truncate and
+// Reset in it drop only that. A laze.Builder that was started before the loop can't be used in it: it panics, but
+// only once a value breaks a rule. Collect in a slice instead, and build after the loop. Check panics if v is not
+// of the rules' type.
+func (r *Rules) Check(a *laze.Arena, v laze.Value) iter.Seq2[Violation, error] {
 	return func(yield func(Violation, error) bool) {
 		if v.Type.Linked.Hash != r.b.linked[0].Hash || r.b.base[0]+v.Type.Index != r.id {
 			panic("lazeprogram: a value of another type than the rules'")
 		}
-		n, err := laze.Validate(work, v)
+		err := laze.Validate(a, v)
+		if err == nil {
+			err = r.run(a, v.View, yield)
+		}
 		if err != nil {
 			yield(Violation{}, err)
-			return
-		}
-		st := begin(work)
-		defer st.end()
-		m := &st.m
-		m.r = run{b: r.b}
-		m.r.arenas[0], m.r.mems[0] = v.View.Arena, v.View.Arena.Bytes()
-		limits := laze.UntrustedLimits(n)
-		if o.Limits != nil {
-			limits = *o.Limits
-		}
-		w := (*arena.Arena)(work)
-		if m.relay(w, &r.plan) {
-			m.limit(limits)
-			m.stop = stopNone
-			m.setUsed(regRegex, 16*m.regs[regRegex].cap)
-		} else if m.ready(w, &r.plan, limits) {
-			m.laid = &r.plan
-		}
-		ok := m.stop == stopNone && r.run(m, v.View.Offset, yield)
-		if o.Spent != nil {
-			*o.Spent = m.spent()
-		}
-		switch {
-		case ok:
-		case m.stop == stopArena:
-			yield(Violation{}, laze.ErrTooLarge)
-		case m.stop != stopRefused:
-			yield(Violation{}, &CheckError{string(r.b.appendPath(nil, m.trail(), m.r.mems[0])), m.limited()})
 		}
 	}
 }
 
-// run runs the check of the value at off in m. It reports false with m.stop at a limit, the frames those
-// of the rule's path, or stopRefused if yield returned false.
-func (r *Rules) run(m *machine, off uint32, yield func(Violation, error) bool) bool {
+// run runs the check of the value at v in a, until it ends or yield returns false.
+func (r *Rules) run(a *laze.Arena, v laze.View, yield func(Violation, error) bool) error {
+	in := (*arena.Arena)(a)
+	mark := in.Mark()
+	defer in.Release(&mark)
+	m := begin(a)
+	defer m.end(a)
+	m.r = run{b: r.b}
+	m.setMem(0, v.Arena)
+	if m.ready(a, r.b.sizes, 0) {
+		r.exec(m, v.Offset, yield)
+	}
+	switch m.stop {
+	case stopArena:
+		return laze.ErrTooLarge
+	case stopCost:
+		return &CheckError{string(r.b.appendPath(nil, m.piece, m.mems[0]))}
+	case stopRefused:
+		mark.OK = m.err == nil
+		return m.err
+	}
+	mark.OK = true
+	return nil
+}
+
+// exec runs the check of the value at off in m, until it ends, or m.stop says why it stopped, with the
+// frames those of the rule's path. That is stopRefused if yield returned false, or if the loop failed with m.err.
+func (r *Rules) exec(m *machine, off uint32, yield func(Violation, error) bool) {
 	if r.root == nil {
-		return true
+		return
 	}
 	m.r.p = &r.b.programs[r.root.k]
 	c := m.pushCheck(0, 0)
+	if c == nil {
+		return
+	}
 	clear(c[:])
 	c.put(checkK, r.root.k)
 	c.put(checkNode, r.root.node)
 	c.put(checkOff, off)
 	c.put(checkAt, off)
 	sp, pc := m.enter(r.root.fn, 0)
-	if pc < 0 {
-		return false
-	}
-	for {
-		switch m.exec(sp, pc) {
-		case exitDone:
-			return true
-		case exitStop:
-			return false
-		}
+	for pc >= 0 && m.exec(sp, pc) == exitRule {
 		q := &m.paused
 		x := &m.r.p.rules[q.rule]
-		if !yield(Violation{x.id, x.message, q.failed, r.b, m.trail(), m.r.mems[0]}, nil) {
-			m.stop = stopRefused
-			return false
+		more := true
+		err := m.a.Run(func() error {
+			if more = yield(Violation{x.id, x.message, q.failed, r.b, m.piece, m.mems[0]}, nil); !more {
+				m.a.Call().Err = nil // A loop that is over takes no error.
+			}
+			return nil
+		})
+		// What the loop added stays.
+		if m.base = m.a.Len(); err != nil || !more {
+			m.stop, m.err = stopRefused, err
+			return
 		}
 		sp, pc = q.sp, q.pc
 	}
 }
 
-// checkFrame is a frame of a check on regChecks: where its caller goes on, the bundle whose program
+// checkFrame is a frame of a check in the trail of the machine: where its caller goes on, the bundle whose program
 // runs in it, and its value with the step to it (laze spec/program.md Checks). A rule's frame has no
 // value of its own. Its fields are 4 bytes each, at the offsets below.
 type checkFrame [16 * checkCells]byte
@@ -239,10 +217,13 @@ const (
 	stepIndexBits = 1<<29 - 1
 )
 
-// pushCheck pushes a frame, whose plan reserves the room for every frame of a check, that returns to pc
-// and sp in the func running. Its other fields are the caller's to set.
+// pushCheck pushes a frame that returns to pc and sp in the func running, or returns nil if there is no room. Its
+// other fields are the caller's to set. It may move the frames below.
 func (m *machine) pushCheck(pc, sp uint32) *checkFrame {
-	m.setUsed(regChecks, m.regs[regChecks].used+16*checkCells)
+	if len(m.piece) == cap(m.piece) && !m.moreChecks() {
+		return nil
+	}
+	m.piece = m.piece[:len(m.piece)+16*checkCells]
 	f := m.topCheck()
 	f.put(checkFn, m.fn)
 	f.put(checkPc, pc)
@@ -251,10 +232,16 @@ func (m *machine) pushCheck(pc, sp uint32) *checkFrame {
 	return f
 }
 
+// moreChecks makes room for 4 more frames, or reports false if there is none.
+func (m *machine) moreChecks() bool { return m.fail(m.widen(4 * 16 * checkCells)) }
+
 // enterCheck runs check c of the value at off, step from the value being checked, in a new frame that
 // returns to sp and pc, as a handler does.
 func (m *machine) enterCheck(c *check, off, step uint32, sp, pc int) (int, int) {
 	f := m.pushCheck(uint32(pc), uint32(sp))
+	if f == nil {
+		return sp, exitStop
+	}
 	f.put(checkStep, step)
 	f.put(checkAt, off)
 	f.put(checkNext, 0)
@@ -286,22 +273,22 @@ func (m *machine) leave(f *checkFrame) (sp, pc int) {
 	return int(f.get(checkSp)), int(f.get(checkPc))
 }
 
-// topCheck returns the innermost frame of a check, until the regions move.
+// topCheck returns the innermost frame of a check, and checkBelow the one below it.
 func (m *machine) topCheck() *checkFrame {
-	g := &m.regs[regChecks]
-	return (*checkFrame)(m.buf[16*g.at+g.used-16*checkCells:])
+	return (*checkFrame)(m.piece[len(m.piece)-16*checkCells:])
 }
 
-// checkBelow returns the frame below topCheck's, until the regions move.
 func (m *machine) checkBelow() *checkFrame {
-	g := &m.regs[regChecks]
-	return (*checkFrame)(m.buf[16*g.at+g.used-2*16*checkCells:])
+	return (*checkFrame)(m.piece[len(m.piece)-2*16*checkCells:])
 }
+
+// popCheck drops the innermost frame.
+func (m *machine) popCheck() { m.piece = m.piece[:len(m.piece)-16*checkCells] }
 
 // nextElement makes c, the frame of an element or entry of the list or map of f, the frame of the next
 // one, whose check is x. It reports false if there is none.
 func (m *machine) nextElement(f, c *checkFrame, x *check) bool {
-	ptr, count := span(&m.r.b.nodes[f.get(checkNode)], m.r.mems[0], f.get(checkOff))
+	ptr, count := span(&m.r.b.nodes[f.get(checkNode)], m.mems[0], f.get(checkOff))
 	i := f.get(checkNext)
 	if i == count {
 		return false
@@ -318,12 +305,6 @@ func (m *machine) nextElement(f, c *checkFrame, x *check) bool {
 	c.put(checkNext, 0)
 	c.put(checkRead, 0)
 	return true
-}
-
-// trail returns the bytes of the frames of a check.
-func (m *machine) trail() []byte {
-	g := m.regs[regChecks]
-	return m.buf[16*g.at : 16*g.at+g.used]
 }
 
 // token returns what the step of f, a frame below above, adds to a path after a /, unescaped, or false if
@@ -425,9 +406,9 @@ func (m *machine) pathBytes() uint64 {
 	var buf [21]byte
 	above := new(checkFrame)
 	var n uint64
-	for trail := m.trail(); len(trail) > 0; trail = trail[16*checkCells:] {
+	for trail := m.piece; len(trail) > 0; trail = trail[16*checkCells:] {
 		f := (*checkFrame)(trail)
-		if token, ok := m.r.b.token(above, f, m.r.mems[0], &buf); ok {
+		if token, ok := m.r.b.token(above, f, m.mems[0], &buf); ok {
 			n += 1 + uint64(len(token))
 		}
 		above = f

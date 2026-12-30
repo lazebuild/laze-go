@@ -23,7 +23,7 @@ var file []byte
 // Compiled is this package, compiled and linked to its imports.
 var Compiled = laze.Link(file, nil)
 
-// The declared types, as lazejson.Codec's Unmarshal(TypeX, in, a) takes them.
+// The declared types, as lazejson.Unmarshal(a, TypeX, r) takes them.
 var (
 	TypeAuthor         = laze.Type{Linked: &Compiled, Index: 0}
 	TypeBook           = laze.Type{Linked: &Compiled, Index: 1}
@@ -262,8 +262,7 @@ func (x StringList) All() iter.Seq2[uint32, laze.String] {
 // BuildStringList starts a builder of a list of laze.String.
 func BuildStringList(a *laze.Arena) StringListBuilder { return StringListBuilder{a.Build(8, 4)} }
 
-// StringListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// StringListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type StringListBuilder struct{ b laze.Builder }
 
 // Append stages the element v.
@@ -280,7 +279,6 @@ func (b *StringListBuilder) Finish() (StringList, error) {
 	l, err := b.b.Finish()
 	return StringList{L: l}, err
 }
-func (b *StringListBuilder) Discard() { b.b.Discard() }
 
 // AuthorList is a list of Author: the handle of its elements, which a field of its type is set to.
 type AuthorList struct{ L laze.List }
@@ -309,8 +307,7 @@ func (x AuthorList) All() iter.Seq2[uint32, Author] {
 // BuildAuthorList starts a builder of a list of Author.
 func BuildAuthorList(a *laze.Arena) AuthorListBuilder { return AuthorListBuilder{a.Build(16, 4)} }
 
-// AuthorListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// AuthorListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type AuthorListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -323,10 +320,15 @@ func (b *AuthorListBuilder) Finish() (AuthorList, error) {
 	l, err := b.b.Finish()
 	return AuthorList{L: l}, err
 }
-func (b *AuthorListBuilder) Discard() { b.b.Discard() }
 
 // StringOption is a view of an option of laze.String.
 type StringOption struct{ VIEW laze.View }
+
+// NewStringOption allocates a zero StringOption.
+func NewStringOption(a *laze.Arena) (StringOption, error) {
+	v, err := a.New(12, 4)
+	return StringOption{VIEW: v}, err
+}
 
 // VALUE returns x as a value of its type.
 func (x StringOption) VALUE() laze.Value {
@@ -405,8 +407,7 @@ func BuildStringUint32Map(a *laze.Arena) StringUint32MapBuilder {
 	return StringUint32MapBuilder{a.Build(12, 4)}
 }
 
-// StringUint32MapBuilder builds a map as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its map, and Discard ends one without, or does nothing after Finish.
+// StringUint32MapBuilder builds a map as laze.Builder does. Builders nest last in, first out.
 type StringUint32MapBuilder struct{ b laze.Builder }
 
 // Set stages the entry k: v. Of entries with equal keys Finish keeps the last.
@@ -428,10 +429,15 @@ func (b *StringUint32MapBuilder) Finish() (StringUint32Map, error) {
 	l, err := b.b.FinishMap(laze.KeyString)
 	return StringUint32Map{L: l}, err
 }
-func (b *StringUint32MapBuilder) Discard() { b.b.Discard() }
 
 // Uint16List3 is a view of a list of uint16.
 type Uint16List3 struct{ VIEW laze.View }
+
+// NewUint16List3 allocates a zero Uint16List3.
+func NewUint16List3(a *laze.Arena) (Uint16List3, error) {
+	v, err := a.New(6, 2)
+	return Uint16List3{VIEW: v}, err
+}
 
 // VALUE returns x as a value of its type.
 func (x Uint16List3) VALUE() laze.Value {
@@ -482,8 +488,7 @@ func (x CodeList) All() iter.Seq2[uint32, Code] {
 // BuildCodeList starts a builder of a list of Code.
 func BuildCodeList(a *laze.Arena) CodeListBuilder { return CodeListBuilder{a.Build(1, 1)} }
 
-// CodeListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// CodeListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type CodeListBuilder struct{ b laze.Builder }
 
 // Append stages the element v.
@@ -500,10 +505,15 @@ func (b *CodeListBuilder) Finish() (CodeList, error) {
 	l, err := b.b.Finish()
 	return CodeList{L: l}, err
 }
-func (b *CodeListBuilder) Discard() { b.b.Discard() }
 
 // BookOption is a view of an option of Book.
 type BookOption struct{ VIEW laze.View }
+
+// NewBookOption allocates a zero BookOption.
+func NewBookOption(a *laze.Arena) (BookOption, error) {
+	v, err := a.New(40, 4)
+	return BookOption{VIEW: v}, err
+}
 
 // VALUE returns x as a value of its type.
 func (x BookOption) VALUE() laze.Value {
@@ -526,6 +536,12 @@ func (x BookOption) Clear() { x.VIEW.Clear(0, 40) }
 
 // RackBoxOption is a view of an option of RackBox.
 type RackBoxOption struct{ VIEW laze.View }
+
+// NewRackBoxOption allocates a zero RackBoxOption.
+func NewRackBoxOption(a *laze.Arena) (RackBoxOption, error) {
+	v, err := a.New(8, 4)
+	return RackBoxOption{VIEW: v}, err
+}
 
 // VALUE returns x as a value of its type.
 func (x RackBoxOption) VALUE() laze.Value {
@@ -563,75 +579,57 @@ func (x RackBox) Get() Rack { return Rack{VIEW: x.VIEW} }
 // AEP-131 Get of a book.
 var InterfaceBookstore = laze.Interface{Linked: &Compiled, Index: 0}
 
-// Bookstore is host code of InterfaceBookstore. ImplementBookstore makes a laze.Implementation of it.
-// Goroutines share it, so its methods must be safe for concurrent use.
+// Bookstore is InterfaceBookstore as Go code. Host code implements it, and NewBookstore returns one that calls any
+// laze.Implementation. A func works in a, and adds its result to a's values. Host code may return a value of
+// another arena too, such as an argument, which is then copied to a. Goroutines may share one, each with a
+// laze.Arena of its own.
 type Bookstore interface {
 	// GetBook is the func "getBook".
-	//
-	// It writes its result to out, allocating what the result points to in out's arena.
-	GetBook(ctx context.Context, request GetBookRequest, out GetBookResult) error
+	GetBook(ctx context.Context, a *laze.Arena, request GetBookRequest) (GetBookResult, error)
 }
 
 // ImplementBookstore returns a laze.Implementation of InterfaceBookstore that calls host.
-// It checks the arguments of each call with laze.Interface.CheckArgs, and makes a result in memory
-// at laze.Reserved of the call's Out.
-func ImplementBookstore(host Bookstore) laze.Implementation { return implementBookstore{host} }
+func ImplementBookstore(host Bookstore) laze.Implementation { return bookstoreHost{host} }
 
-type implementBookstore struct{ host Bookstore }
+type bookstoreHost struct{ host Bookstore }
 
-func (x implementBookstore) Interface() laze.Interface { return InterfaceBookstore }
+func (x bookstoreHost) Interface() laze.Interface { return InterfaceBookstore }
 
-func (x implementBookstore) Height() uint32 { return 0 }
+func (x bookstoreHost) Height() uint32 { return 0 }
 
-func (x implementBookstore) Call(ctx context.Context, member uint32, args []laze.Arg, call *laze.Call) (uint64, error) {
-	if member >= 1 {
-		return 0, &laze.CallError{Code: "call_failed", Message: "no such member"}
-	}
-	if err := InterfaceBookstore.CheckArgs(member, args, call.Out); err != nil {
-		return 0, err
-	}
+func (x bookstoreHost) Run(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	switch member {
 	case 0:
-		v, err := call.Out.New(40, 4)
+		r, err := x.host.GetBook(ctx, a, GetBookRequest{VIEW: args[0].View()})
 		if err != nil {
-			return 0, &laze.CallError{Code: "too_large"}
+			return 0, err
 		}
-		return 0, x.host.GetBook(ctx, GetBookRequest{VIEW: args[0].Value}, GetBookResult{VIEW: v})
+		return laze.Type{Linked: &Compiled, Index: 6}.Result(a, r.VIEW.Arg())
 	}
 	return 0, nil
 }
 
-// BookstoreClient is a typed client of InterfaceBookstore, over any laze.Implementation of it.
-// Goroutines may share one, each with a laze.Call of its own. A result in memory is at
-// laze.Reserved of the call's Out, until the next call with it.
-type BookstoreClient struct {
-	impl    laze.Implementation
-	members [1]uint32
-}
-
-// NewBookstoreClient returns a client of impl.
-// It finds impl's members by name, and compares their func hashes with those of the interface, with
-// laze.Bind.
-func NewBookstoreClient(impl laze.Implementation) (*BookstoreClient, error) {
+// NewBookstore returns InterfaceBookstore as Go code that calls impl. It finds impl's members by name, and compares
+// their func hashes with those of the interface, with laze.Bind.
+func NewBookstore(impl laze.Implementation) (Bookstore, error) {
 	need := laze.Need{Interface: InterfaceBookstore, Members: []uint32{0}}
 	bound, err := laze.Bind([]laze.Need{need}, []laze.Implementation{impl})
 	if err != nil {
 		return nil, err
 	}
-	c := &BookstoreClient{impl: impl}
+	c := &bookstoreCaller{impl: impl}
 	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 
-// GetBook calls the func "getBook".
-func (c *BookstoreClient) GetBook(ctx context.Context, request GetBookRequest, call *laze.Call) (GetBookResult, error) {
-	call.Reset()
-	args := call.Args(1)
-	args[0] = laze.Arg{Kind: laze.ArgValue, Value: request.VIEW}
-	if _, err := c.impl.Call(ctx, c.members[0], args, call); err != nil {
-		return GetBookResult{}, err
-	}
-	return GetBookResult{VIEW: laze.View{Arena: call.Out, Offset: laze.Reserved}}, nil
+type bookstoreCaller struct {
+	impl    laze.Implementation
+	members [1]uint32
+}
+
+func (c *bookstoreCaller) GetBook(ctx context.Context, a *laze.Arena, request GetBookRequest) (GetBookResult, error) {
+	r, err := laze.Call(ctx, a, c.impl, c.members[0], []laze.Arg{request.VIEW.Arg()})
+	return GetBookResult{VIEW: laze.Arg{Arena: a, Bits: r}.View()}, err
 }
 
 // InterfaceShelf is the interface "shelf".
@@ -639,77 +637,57 @@ func (c *BookstoreClient) GetBook(ctx context.Context, request GetBookRequest, c
 // The books that the host holds.
 var InterfaceShelf = laze.Interface{Linked: &Compiled, Index: 1}
 
-// Shelf is host code of InterfaceShelf. ImplementShelf makes a laze.Implementation of it.
-// Goroutines share it, so its methods must be safe for concurrent use.
+// Shelf is InterfaceShelf as Go code. Host code implements it, and NewShelf returns one that calls any
+// laze.Implementation. A func works in a, and adds its result to a's values. Host code may return a value of
+// another arena too, such as an argument, which is then copied to a. Goroutines may share one, each with a
+// laze.Arena of its own.
 type Shelf interface {
 	// Find is the func "find".
 	//
 	// The book with the path `path`, if there is one.
-	//
-	// It writes its result to out, allocating what the result points to in out's arena.
-	Find(ctx context.Context, path []byte, out BookOption) error
+	Find(ctx context.Context, a *laze.Arena, path laze.String) (BookOption, error)
 }
 
 // ImplementShelf returns a laze.Implementation of InterfaceShelf that calls host.
-// It checks the arguments of each call with laze.Interface.CheckArgs, and makes a result in memory
-// at laze.Reserved of the call's Out.
-func ImplementShelf(host Shelf) laze.Implementation { return implementShelf{host} }
+func ImplementShelf(host Shelf) laze.Implementation { return shelfHost{host} }
 
-type implementShelf struct{ host Shelf }
+type shelfHost struct{ host Shelf }
 
-func (x implementShelf) Interface() laze.Interface { return InterfaceShelf }
+func (x shelfHost) Interface() laze.Interface { return InterfaceShelf }
 
-func (x implementShelf) Height() uint32 { return 0 }
+func (x shelfHost) Height() uint32 { return 0 }
 
-func (x implementShelf) Call(ctx context.Context, member uint32, args []laze.Arg, call *laze.Call) (uint64, error) {
-	if member >= 1 {
-		return 0, &laze.CallError{Code: "call_failed", Message: "no such member"}
-	}
-	if err := InterfaceShelf.CheckArgs(member, args, call.Out); err != nil {
-		return 0, err
-	}
+func (x shelfHost) Run(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	switch member {
 	case 0:
-		v, err := call.Out.New(40, 4)
+		r, err := x.host.Find(ctx, a, laze.String(args[0].List()))
 		if err != nil {
-			return 0, &laze.CallError{Code: "too_large"}
+			return 0, err
 		}
-		return 0, x.host.Find(ctx, args[0].Bytes, BookOption{VIEW: v})
+		return laze.Type{Linked: &Compiled, Index: 22}.Result(a, r.VIEW.Arg())
 	}
 	return 0, nil
 }
 
-// ShelfClient is a typed client of InterfaceShelf, over any laze.Implementation of it.
-// Goroutines may share one, each with a laze.Call of its own. A result in memory is at
-// laze.Reserved of the call's Out, until the next call with it.
-type ShelfClient struct {
-	impl    laze.Implementation
-	members [1]uint32
-}
-
-// NewShelfClient returns a client of impl.
-// It finds impl's members by name, and compares their func hashes with those of the interface, with
-// laze.Bind.
-func NewShelfClient(impl laze.Implementation) (*ShelfClient, error) {
+// NewShelf returns InterfaceShelf as Go code that calls impl. It finds impl's members by name, and compares
+// their func hashes with those of the interface, with laze.Bind.
+func NewShelf(impl laze.Implementation) (Shelf, error) {
 	need := laze.Need{Interface: InterfaceShelf, Members: []uint32{0}}
 	bound, err := laze.Bind([]laze.Need{need}, []laze.Implementation{impl})
 	if err != nil {
 		return nil, err
 	}
-	c := &ShelfClient{impl: impl}
+	c := &shelfCaller{impl: impl}
 	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 
-// Find calls the func "find".
-//
-// The book with the path `path`, if there is one.
-func (c *ShelfClient) Find(ctx context.Context, path []byte, call *laze.Call) (BookOption, error) {
-	call.Reset()
-	args := call.Args(1)
-	args[0] = laze.Arg{Kind: laze.ArgText, Bytes: path}
-	if _, err := c.impl.Call(ctx, c.members[0], args, call); err != nil {
-		return BookOption{}, err
-	}
-	return BookOption{VIEW: laze.View{Arena: call.Out, Offset: laze.Reserved}}, nil
+type shelfCaller struct {
+	impl    laze.Implementation
+	members [1]uint32
+}
+
+func (c *shelfCaller) Find(ctx context.Context, a *laze.Arena, path laze.String) (BookOption, error) {
+	r, err := laze.Call(ctx, a, c.impl, c.members[0], []laze.Arg{path.Arg()})
+	return BookOption{VIEW: laze.Arg{Arena: a, Bits: r}.View()}, err
 }

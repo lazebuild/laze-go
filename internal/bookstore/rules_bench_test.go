@@ -3,19 +3,18 @@ package bookstore
 import (
 	"testing"
 
-	"laze.build/laze"
 	"laze.build/laze/internal/lazetest"
 	"laze.build/laze/lazeprogram"
 )
 
-// BenchmarkRulesCheck evaluates book's rules on a book with 100 ISBNs and 100 authors, on one
-// work arena.
+// BenchmarkRulesCheck evaluates book's rules on a book with 100 ISBNs and 100 authors, in one
+// arena.
 func BenchmarkRulesCheck(b *testing.B) {
 	r, err := lazeprogram.NewRules(TypeBook)
 	if err != nil {
 		b.Fatal(err)
 	}
-	a := new(laze.Arena)
+	a := lazetest.Arena()
 	bk := lazetest.Must(NewBook(a))
 	bk.SetPrice(-1)
 	isbn := lazetest.Must(NewStringList(a, 100))
@@ -28,9 +27,10 @@ func BenchmarkRulesCheck(b *testing.B) {
 		x.SetGivenName(str(a, "Terry"))
 	}
 	bk.SetAuthor(au)
-	var work laze.Arena
+	work := lazetest.Arena()
 	for b.Loop() {
-		for _, err := range r.Check(&work, bk.VALUE()) {
+		work.Reset()
+		for _, err := range r.Check(work, bk.VALUE()) {
 			if err != nil {
 				b.Fatal(err)
 			}

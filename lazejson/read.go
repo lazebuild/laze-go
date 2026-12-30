@@ -1,9 +1,9 @@
 package lazejson
 
 import (
-	"io"
-	"math"
 	"unicode/utf8"
+
+	"laze.build/laze/internal/arena"
 )
 
 // The scanner reads the text from d.pos, checking RFC 8259 as it goes: whitespace, `,` and `:`
@@ -11,78 +11,28 @@ import (
 // scanner keeps none of its own, except skip's counter. Every error is at the first byte that
 // breaks the grammar, or at the end of the text when it ends early.
 
-// windowSize is the size of a new window, and maxEmptyReads how many times in a row a reader may give
-// no bytes and no error.
-const (
-	windowSize    = 1 << 14
-	maxEmptyReads = 100
-)
-
-// fill reads more of the text into the window, keeping it from the least of keep, d.look and d.key on.
-// It reports false at the end of the text, or if reading fails, which d.failed then says.
-func (d *decoder) fill(keep uint32) bool {
-	if d.src == nil {
-		return false
+// peek skips whitespace and returns the byte at pos, or 0 at the end. No value or separator starts with 0,
+// so the end and a NUL byte both fail as syntax at pos. The common case is kept small enough to inline.
+func (d *input) peek() (c byte) {
+	if d.pos < uint32(len(d.in)) {
+		c = d.in[d.pos]
 	}
-	return d.refill(min(keep, d.look, d.key))
+	if c > ' ' {
+		return
+	}
+	return d.space()
 }
 
-// refill is fill of a text that has not ended. It moves what the window keeps to its start only when
-// the window is full, and grows the window when that fills more than half of it. So each byte moves a
-// bounded number of times, however little each read gives.
-func (d *decoder) refill(keep uint32) bool {
-	free, n := d.work.Free(), len(d.in)
-	if n == len(free) {
-		n = copy(free, d.in[keep-d.base:])
-		d.base = keep
-		if n > len(free)/2 && d.work.GrowFree(uint64(len(free))+1) {
-			free = d.work.Free()
-		}
-	}
-	d.in = free[:n]
-	room := free[n:max(uint64(n), min(uint64(len(free)), maxBytes-uint64(d.base)))]
-	if len(room) == 0 {
-		return d.fail(codeTooLarge, nil)
-	}
-	for range maxEmptyReads {
-		k, err := d.src.Read(room)
-		d.in = free[:n+k]
-		switch {
-		case err == io.EOF:
-			d.src = nil
-			return k > 0
-		case err != nil:
-			return d.fail(codeRefused, err)
-		case k > 0:
-			return true
-		}
-	}
-	return d.fail(codeRefused, io.ErrNoProgress)
-}
-
-// fail ends the text where it has been read to, with the fault c, and err if that is src's.
-func (d *decoder) fail(c code, err error) bool {
-	d.failed, d.err, d.src = fault{c, d.base + uint32(len(d.in))}, err, nil
-	return false
-}
-
-// from returns the text that has been read from position at on.
-func (d *decoder) from(at uint32) []byte { return d.in[at-d.base:] }
-
-// peek skips whitespace and returns the byte at pos, or 0 at the end, which d.next keeps. No value
-// or separator starts with 0, so the end and a NUL byte both fail as syntax at pos.
-func (d *decoder) peek() byte {
+func (d *input) space() byte {
 	for {
 		in := d.in
-		for i := d.pos - d.base; i < uint32(len(in)); i++ {
+		for i := d.pos; i < uint32(len(in)); i++ {
 			if c := in[i]; c > ' ' || !isSpace(c) {
-				d.pos, d.next = d.base+i, c
+				d.pos = i
 				return c
 			}
 		}
-		d.pos = d.base + uint32(len(in))
-		if !d.fill(d.pos) {
-			d.next = 0
+		if d.pos = uint32(len(in)); !d.fill() {
 			return 0
 		}
 	}
@@ -102,241 +52,173 @@ func isValue(c byte) bool {
 	return startsNumber(c)
 }
 
-func (d *decoder) syntax() fault { return fault{codeSyntax, d.pos} }
+func (d *decoder) syntax() fault { return fault{codeSyntax, d.here()} }
 
 // lit reads word at pos. A bad literal is syntax at its start.
 func (d *decoder) lit(word string) fault {
-	rest := d.from(d.pos)
-	for len(rest) < len(word) && d.fill(d.pos) {
-		rest = d.from(d.pos)
+	at := d.here()
+	for {
+		in := d.in[d.pos:]
+		n := min(len(in), len(word))
+		if string(in[:n]) != word[:n] {
+			return fault{codeSyntax, at}
+		}
+		d.pos += uint32(n)
+		if word = word[n:]; word == "" {
+			return fault{}
+		}
+		if !d.fill() {
+			return fault{codeSyntax, at}
+		}
 	}
-	if len(rest) < len(word) || string(rest[:len(word)]) != word {
-		return d.syntax()
-	}
-	d.pos += uint32(len(word))
-	return fault{}
 }
 
-// number reads the number at pos, returning its text and whether it is an integer literal. pos moves
-// past it. A number that the window cuts is read again once it is whole.
-func (d *decoder) number() ([]byte, bool, fault) {
-	in := d.from(d.pos)
-	end, integer, ok := numberEnd(in)
-	if end == uint32(len(in)) && d.src != nil {
-		in = d.wholeNumber()
-		end, integer, ok = numberEnd(in)
+// number reads the number at pos, `-?(0|[1-9][0-9]*)(\.[0-9]+)?` then `([eE][+-]?[0-9]+)?`, returning its
+// text, until the next read, and whether it is an integer literal. A fault is at the first byte that breaks
+// the grammar. Each turn of the loop reads digits, or what starts the next part: a sign, a point or an e.
+func (d *decoder) number() (x []byte, integer bool, e fault) {
+	const whole, fraction, exponent = 0, 1, 2
+	in, part, sign := d.in[d.pos:], whole, true
+	i, digits := 0, 0 // digits is where those of the part start
+	for {
+		for i < len(in) && isDigit(in[i]) {
+			i++
+		}
+		if part == whole && i > digits+1 && in[digits] == '0' {
+			i = digits + 1
+			break
+		}
+		if i == len(in) {
+			more := d.fill()
+			// What was read may have moved, also if there is no more.
+			if in = d.in[d.pos:]; more {
+				continue
+			}
+		}
+		var c byte
+		if i < len(in) {
+			c = in[i]
+		}
+		if none := i == digits; none && sign && (c == '-' || c == '+' && part == exponent) {
+			sign = false
+		} else if !none && part == whole && c == '.' {
+			part, sign = fraction, false
+		} else if !none && part < exponent && (c == 'e' || c == 'E') {
+			part, sign = exponent, true
+		} else {
+			break
+		}
+		i++
+		digits = i
 	}
-	d.pos += end
-	if !ok {
+	if i >= len(d.window) {
+		// Only a look ahead has more, and what fits doesn't depend on it.
+		return nil, false, fault{codeTooLarge, d.here()}
+	}
+	d.pos += uint32(i)
+	if i == digits {
 		return nil, false, d.syntax()
 	}
-	return in[:end], integer, fault{}
+	return in[:i], part == whole, fault{}
 }
 
-// wholeNumber reads until the number at pos ends in the window, scanning each byte once, and returns
-// the text from it on.
-func (d *decoder) wholeNumber() []byte {
-	for i := 0; ; {
-		in := d.from(d.pos)
-		for i < len(in) && (isDigit(in[i]) || in[i] == '-' || in[i] == '+' || in[i] == '.' || in[i] == 'e' || in[i] == 'E') {
-			i++
+// unquote reads the string at pos, a piece of the text at a time, checks UTF-8 and undoes escapes. With keep it
+// adds what the string holds to the values, and returns its offset and length there. bad_utf8 is held until
+// the closing quote, so a syntax error anywhere in the string is reported first. A string that is too long, or
+// that the arena has no room for, is too_large where it passes that.
+func (d *decoder) unquote(keep bool) (p, n uint32, e fault) {
+	at, bad, ended := d.here(), false, false
+	d.pos++
+	p = d.a.Len()
+	to := d.room(p)
+	for {
+		in := d.in[d.pos:]
+		run, ascii := plainRun(in)
+		more := run == len(in)
+		if more && !ascii {
+			run -= cutRune(in)
 		}
-		if i < len(in) || !d.fill(d.pos) {
-			return d.from(d.pos)
+		bad = bad || !ascii && !utf8.Valid(in[:run])
+		if keep {
+			if run > len(to)-int(n) {
+				return 0, 0, fault{codeTooLarge, at}
+			}
+			n += uint32(copy(to[n:], in[:run]))
 		}
-	}
-}
-
-// numberEnd returns the end of the number that in starts with, `-?(0|[1-9][0-9]*)(\.[0-9]+)?` then
-// `([eE][+-]?[0-9]+)?`, and whether it is an integer literal. If in starts with none, it reports false,
-// with the offset of the first byte that breaks the grammar.
-func numberEnd(in []byte) (end uint32, integer, ok bool) {
-	n, i := uint32(len(in)), uint32(0)
-	if i < n && in[i] == '-' {
-		i++
-	}
-	switch {
-	case i < n && in[i] == '0':
-		i++
-	case i < n && in[i] >= '1' && in[i] <= '9':
-		i = digits(in, i+1)
-	default:
-		return i, false, false
-	}
-	integer = true
-	if i < n && in[i] == '.' {
-		integer = false
-		j := digits(in, i+1)
-		if j == i+1 {
-			return j, false, false
-		}
-		i = j
-	}
-	if i < n && (in[i] == 'e' || in[i] == 'E') {
-		integer = false
-		i++
-		if i < n && (in[i] == '+' || in[i] == '-') {
-			i++
-		}
-		j := digits(in, i)
-		if j == i {
-			return j, false, false
-		}
-		i = j
-	}
-	return i, integer, true
-}
-
-func digits(in []byte, i uint32) uint32 {
-	for i < uint32(len(in)) && isDigit(in[i]) {
-		i++
-	}
-	return i
-}
-
-// unquote reads the string whose `"` is at at, writing its body unescaped to dst, which holds at
-// least its raw length, or only checking it when dst is nil. It returns the offset after the
-// closing `"` and the unescaped length, so far on failure. One pass copies, checks UTF-8 and undoes
-// escapes. bad_utf8 is held until the closing quote, so a syntax error anywhere in the string is
-// reported first. An unescaped length past max is too_large where it passes. Each iteration
-// consumes a byte.
-func unquote(in []byte, at uint32, dst []byte, max uint32) (end, n uint32, e fault) {
-	i, bad := at+1, false
-	for range uint32(len(in)) - at {
-		plain, ascii := plainRun(in[i:])
-		run := uint32(plain)
-		s := in[i : i+run]
-		bad = bad || !ascii && !utf8.Valid(s)
-		if uint64(n)+uint64(run) > uint64(max) {
-			return 0, n, fault{codeTooLarge, at}
-		}
-		if dst != nil {
-			copy(dst[n:], s)
-		}
-		n += run
-		i += run
+		d.pos += uint32(run)
 		switch {
-		case i < uint32(len(in)) && in[i] == '"' && bad:
-			return 0, n, fault{codeBadUTF8, at}
-		case i < uint32(len(in)) && in[i] == '"':
-			return i + 1, n, fault{}
-		case i == uint32(len(in)) || in[i] != '\\':
-			return 0, n, fault{codeSyntax, i}
+		case more && ended:
+			return 0, 0, fault{codeSyntax, d.base + uint32(len(d.in))}
+		case more:
+		case in[run] == '"':
+			if bad {
+				return 0, 0, fault{codeBadUTF8, at}
+			}
+			d.pos++
+			if keep {
+				d.a.SetLen(p + n)
+			}
+			return p, n, fault{}
+		case in[run] != '\\':
+			return 0, 0, d.syntax()
+		default:
+			r, size, cut := escape(in[run:])
+			if more = cut && !ended; more {
+				break
+			}
+			if r == badEscape {
+				return 0, 0, fault{codeSyntax, d.here() + min(size, 2)}
+			}
+			d.pos += size
+			if bad = bad || r == loneSurrogate; !bad && keep {
+				if utf8.RuneLen(r) > len(to)-int(n) {
+					return 0, 0, fault{codeTooLarge, at}
+				}
+				n += uint32(utf8.EncodeRune(to[n:], r))
+			}
 		}
-		var r rune
-		if r, i, e = escape(in, i); !e.Ok() {
-			return 0, n, e
-		}
-		if r < 0 {
-			bad = true
+		if !more {
 			continue
 		}
-		size := uint32(utf8.RuneLen(r))
-		if uint64(n)+uint64(size) > uint64(max) {
-			return 0, n, fault{codeTooLarge, at}
+		if !keep {
+			ended = !d.fill()
+			continue
 		}
-		if dst != nil {
-			utf8.EncodeRune(dst[n:], r)
+		d.a.SetLen(p + n)
+		ended = !d.fill()
+		if end := d.a.Len(); end != p+n {
+			// The reader added values, and the string goes on after them.
+			to = d.room(end)
+			if int(n) > len(to) {
+				return 0, 0, fault{codeTooLarge, at}
+			}
+			copy(to, d.buf[p:p+n])
+			p = end
 		}
-		n += size
-	}
-	panic("laze: string read no byte")
-}
-
-// unquote is unquote of the string whose `"` is at the position at, in the window.
-func (d *decoder) unquote(at uint32, dst []byte, max uint32) (end, n uint32, e fault) {
-	end, n, e = unquote(d.in, at-d.base, dst, max)
-	e.Offset += d.base
-	return d.base + end, n, e
-}
-
-// closeQuote returns the offset of the `"` closing the string whose body starts at i, stepping
-// over escapes. If in ends first it reports false, with the offset to go on from when there is more.
-func closeQuote(in []byte, i uint32) (uint32, bool) {
-	for i < uint32(len(in)) {
-		run, _ := plainRun(in[i:])
-		i += uint32(run)
-		switch {
-		case i == uint32(len(in)):
-		case in[i] == '"':
-			return i, true
-		case in[i] != '\\':
-			i++
-		case i+1 == uint32(len(in)):
-			return i, false
-		default:
-			i += 2
-		}
-	}
-	return i, false
-}
-
-// stringEnd reads until the string whose `"` is at at ends in the window, scanning each byte once from
-// i on, and returns the position of its closing `"`. It reports false if the text ends first.
-func (d *decoder) stringEnd(at, i uint32) (uint32, bool) {
-	for {
-		end, ok := closeQuote(d.in, i-d.base)
-		if i = d.base + end; ok || !d.fill(at) {
-			return i, ok
-		}
+		to = d.room(p)
 	}
 }
 
-// skipString reads the string at pos, checking it.
-func (d *decoder) skipString() fault {
-	at := d.pos
-	if d.src != nil {
-		d.stringEnd(at, at+1)
-	}
-	end, _, e := d.unquote(at, nil, math.MaxUint32)
-	if e.Ok() {
-		d.pos = end
-	}
-	return e
+// room returns the bytes from p, the end of the values, that a string may take.
+func (d *decoder) room(p uint32) []byte {
+	return d.buf[p:min(uint64(d.a.End()), uint64(p)+arena.MaxListBytes)]
 }
 
-// text reads the string at pos. It reads in place when the string has no escapes, and the window
-// keeps it until drop. Otherwise it unescapes into a top item reserved at its raw length, which
-// unescaping never exceeds, or at its unescaped length when the raw one doesn't fit.
+// text reads the string at pos, for until the next read. It stays in the text if in has it whole and without
+// escapes, and goes to the end of the values if not, until place or drop. Either way they have to have room for
+// it, so what fits doesn't depend on how the text was read.
 func (d *decoder) text() (text, fault) {
-	at := d.pos
-	body := d.from(at + 1)
+	body := d.in[d.pos+1:]
 	run, ascii := plainRun(body)
-	if run == len(body) {
-		d.stringEnd(at, at+1+uint32(run))
-		body = d.from(at + 1)
-		run, ascii = plainRun(body)
-	}
 	if run < len(body) && body[run] == '"' && (ascii || utf8.Valid(body[:run])) {
-		d.pos, d.key = at+uint32(run)+2, at+1
-		return text{start: at + 1, n: uint32(run)}, fault{}
-	}
-	end, ok := d.stringEnd(at, at+1+uint32(run))
-	if !ok {
-		_, _, e := d.unquote(at, nil, math.MaxUint32)
-		if e.Ok() {
-			panic("laze: an unterminated string read")
+		if uint32(run) > min(d.a.End()-d.a.Len(), arena.MaxListBytes) {
+			return text{}, fault{codeTooLarge, d.here()}
 		}
-		return text{}, e
+		d.pos += uint32(run) + 2
+		return text{b: body[:run]}, fault{}
 	}
-	pop, room := d.a.TopLen(), end-at-1
-	w, ok := d.a.PushTop(room)
-	if !ok {
-		_, n, e := d.unquote(at, nil, math.MaxUint32)
-		if e.Code == codeSyntax {
-			return text{}, e
-		}
-		if w, e = d.push(n, at); !e.Ok() {
-			return text{}, e
-		}
-		room = n
-	}
-	next, n, e := d.unquote(at, d.a.TopAt(w)[:room], math.MaxUint32)
-	if !e.Ok() {
-		return text{}, e
-	}
-	d.pos = next
-	return text{top: true, start: w, n: n, pop: pop}, fault{}
+	p, n, e := d.unquote(true)
+	return text{d.buf[p : p+n], p}, e
 }
 
 // skip reads the value at pos, checking every byte as decoding does, inside a value at level open.
@@ -347,11 +229,11 @@ func (d *decoder) text() (text, fault) {
 func (d *decoder) skip(open uint32) fault {
 	var depth uint32
 	var objects uint64
-	for i := uint32(0); i <= d.pos; i++ {
+	for i := uint32(0); i <= d.here(); i++ {
 		switch c := d.peek(); c {
 		case '{', '[':
 			if open+depth >= maxDepth {
-				return fault{codeDepthLimit, d.pos}
+				return fault{codeDepthLimit, d.here()}
 			}
 			obj, closer := c == '{', byte(']')
 			if obj {
@@ -375,7 +257,7 @@ func (d *decoder) skip(open uint32) fault {
 			depth--
 			objects >>= 1
 		case '"':
-			if e := d.skipString(); !e.Ok() {
+			if _, _, e := d.unquote(false); !e.Ok() {
 				return e
 			}
 		case 't':
@@ -431,7 +313,7 @@ func (d *decoder) skipKey() fault {
 	if d.peek() != '"' {
 		return d.syntax()
 	}
-	if e := d.skipString(); !e.Ok() {
+	if _, _, e := d.unquote(false); !e.Ok() {
 		return e
 	}
 	if d.peek() != ':' {
@@ -445,7 +327,7 @@ func (d *decoder) skipKey() fault {
 // so a syntax error inside it is reported first. It returns syntax if no value starts there.
 func (d *decoder) mismatch(open uint32) fault {
 	c := d.peek()
-	at := d.pos
+	at := d.here()
 	if !isValue(c) {
 		return d.syntax()
 	}

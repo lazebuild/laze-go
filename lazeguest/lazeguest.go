@@ -22,7 +22,7 @@ var file []byte
 // Compiled is this package, compiled and linked to its imports.
 var Compiled = laze.Link(file, nil)
 
-// The declared types, as lazejson.Codec's Unmarshal(TypeX, in, a) takes them.
+// The declared types, as lazejson.Unmarshal(a, TypeX, r) takes them.
 var (
 	TypeFuncInfo = laze.Type{Linked: &Compiled, Index: 0}
 )
@@ -60,6 +60,12 @@ func (x FuncInfo) Hash() Uint8List32 { return Uint8List32{VIEW: x.VIEW.At(9)} }
 
 // Uint8List32 is a view of a list of uint8.
 type Uint8List32 struct{ VIEW laze.View }
+
+// NewUint8List32 allocates a zero Uint8List32.
+func NewUint8List32(a *laze.Arena) (Uint8List32, error) {
+	v, err := a.New(32, 1)
+	return Uint8List32{VIEW: v}, err
+}
 
 // VALUE returns x as a value of its type.
 func (x Uint8List32) VALUE() laze.Value {
@@ -109,8 +115,7 @@ func (x FuncInfoList) All() iter.Seq2[uint32, FuncInfo] {
 // BuildFuncInfoList starts a builder of a list of FuncInfo.
 func BuildFuncInfoList(a *laze.Arena) FuncInfoListBuilder { return FuncInfoListBuilder{a.Build(44, 4)} }
 
-// FuncInfoListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// FuncInfoListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type FuncInfoListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -123,87 +128,63 @@ func (b *FuncInfoListBuilder) Finish() (FuncInfoList, error) {
 	l, err := b.b.Finish()
 	return FuncInfoList{L: l}, err
 }
-func (b *FuncInfoListBuilder) Discard() { b.b.Discard() }
 
 // InterfaceInfo is the interface "info".
 //
 // What every guest exports, for its host to check at instantiate (`abi.md` Link check).
 var InterfaceInfo = laze.Interface{Linked: &Compiled, Index: 0}
 
-// Info is host code of InterfaceInfo. ImplementInfo makes a laze.Implementation of it.
-// Goroutines share it, so its methods must be safe for concurrent use.
+// Info is InterfaceInfo as Go code. Host code implements it, and NewInfo returns one that calls any
+// laze.Implementation. A func works in a, and adds its result to a's values. Host code may return a value of
+// another arena too, such as an argument, which is then copied to a. Goroutines may share one, each with a
+// laze.Arena of its own.
 type Info interface {
 	// Funcs is the value "funcs".
 	//
 	// Each func of the guest's world but this one: those of the interfaces it exports, then those of the interfaces it imports.
-	//
-	// It allocates its result in a and returns it.
 	Funcs(ctx context.Context, a *laze.Arena) (FuncInfoList, error)
 }
 
 // ImplementInfo returns a laze.Implementation of InterfaceInfo that calls host.
-// It checks the arguments of each call with laze.Interface.CheckArgs, and makes a result in memory
-// at laze.Reserved of the call's Out.
-func ImplementInfo(host Info) laze.Implementation { return implementInfo{host} }
+func ImplementInfo(host Info) laze.Implementation { return infoHost{host} }
 
-type implementInfo struct{ host Info }
+type infoHost struct{ host Info }
 
-func (x implementInfo) Interface() laze.Interface { return InterfaceInfo }
+func (x infoHost) Interface() laze.Interface { return InterfaceInfo }
 
-func (x implementInfo) Height() uint32 { return 0 }
+func (x infoHost) Height() uint32 { return 0 }
 
-func (x implementInfo) Call(ctx context.Context, member uint32, args []laze.Arg, call *laze.Call) (uint64, error) {
-	if member >= 1 {
-		return 0, &laze.CallError{Code: "call_failed", Message: "no such member"}
-	}
-	if err := InterfaceInfo.CheckArgs(member, args, call.Out); err != nil {
-		return 0, err
-	}
+func (x infoHost) Run(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	switch member {
 	case 0:
-		v, err := call.Out.New(8, 4)
-		if err != nil {
-			return 0, &laze.CallError{Code: "too_large"}
-		}
-		r, err := x.host.Funcs(ctx, call.Out)
+		r, err := x.host.Funcs(ctx, a)
 		if err != nil {
 			return 0, err
 		}
-		v.PutList(0, r.L)
-		return 0, nil
+		return laze.Type{Linked: &Compiled, Index: 3}.Result(a, r.L.Arg())
 	}
 	return 0, nil
 }
 
-// InfoClient is a typed client of InterfaceInfo, over any laze.Implementation of it.
-// Goroutines may share one, each with a laze.Call of its own. A result in memory is at
-// laze.Reserved of the call's Out, until the next call with it.
-type InfoClient struct {
-	impl    laze.Implementation
-	members [1]uint32
-}
-
-// NewInfoClient returns a client of impl.
-// It finds impl's members by name, and compares their func hashes with those of the interface, with
-// laze.Bind.
-func NewInfoClient(impl laze.Implementation) (*InfoClient, error) {
+// NewInfo returns InterfaceInfo as Go code that calls impl. It finds impl's members by name, and compares
+// their func hashes with those of the interface, with laze.Bind.
+func NewInfo(impl laze.Implementation) (Info, error) {
 	need := laze.Need{Interface: InterfaceInfo, Members: []uint32{0}}
 	bound, err := laze.Bind([]laze.Need{need}, []laze.Implementation{impl})
 	if err != nil {
 		return nil, err
 	}
-	c := &InfoClient{impl: impl}
+	c := &infoCaller{impl: impl}
 	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 
-// Funcs reads the value "funcs".
-//
-// Each func of the guest's world but this one: those of the interfaces it exports, then those of the interfaces it imports.
-func (c *InfoClient) Funcs(ctx context.Context, call *laze.Call) (FuncInfoList, error) {
-	call.Reset()
-	if _, err := c.impl.Call(ctx, c.members[0], nil, call); err != nil {
-		return FuncInfoList{}, err
-	}
-	return FuncInfoList{L: laze.View{Arena: call.Out, Offset: laze.Reserved}.List(0)}, nil
+type infoCaller struct {
+	impl    laze.Implementation
+	members [1]uint32
+}
+
+func (c *infoCaller) Funcs(ctx context.Context, a *laze.Arena) (FuncInfoList, error) {
+	r, err := laze.Call(ctx, a, c.impl, c.members[0], []laze.Arg{})
+	return FuncInfoList{L: laze.Arg{Arena: a, Bits: r}.List()}, err
 }

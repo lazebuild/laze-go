@@ -27,62 +27,36 @@ const InvalidURL = "about:invalid#laze"
 // InvalidComponent is what the resource component filter writes for a value it replaces.
 const InvalidComponent = "laze-invalid"
 
-// Most returns the most bytes escaper esc, other than JSON, writes for n bytes, or Script or
-// JSONString writes for them. That is n for Verbatim, and otherwise 6 for each byte and the 18 of
-// the longest replacement.
-func Most(esc int, n int) uint64 {
-	if esc == Verbatim {
-		return uint64(n)
+// Replacement returns what the filter of esc writes instead of s, or "" if it lets s pass or esc has none.
+func Replacement(esc int, s []byte) string {
+	switch {
+	case esc == URL && !SafeScheme(s):
+		return InvalidURL
+	case esc == ResourceComponent && !resourceComponent(s):
+		return InvalidComponent
 	}
-	return 6*uint64(n) + uint64(len(InvalidURL))
+	return ""
 }
 
-// Append appends s through esc, which is not JSON, to dst. It reports whether a filter replaced s.
-func Append(dst []byte, esc int, s []byte) ([]byte, bool) {
-	switch esc {
-	case Verbatim:
-		return append(dst, s...), false
-	case Text:
-		return AppendText(dst, s), false
-	case URL:
-		if !SafeScheme(s) {
-			return append(dst, InvalidURL...), true
-		}
-		return percent(dst, s, true), false
-	case Normalise:
-		return percent(dst, s, true), false
-	case Component:
-		return percent(dst, s, false), false
-	case ResourceComponent:
-		if !resourceComponent(s) {
-			return append(dst, InvalidComponent...), true
-		}
-		return append(dst, s...), false
+// Append appends the start of s, which the filter of esc lets pass, to dst through esc, as much as surely fits in
+// its capacity. It returns the rest of s.
+func Append(dst []byte, esc int, s []byte) ([]byte, []byte) {
+	n, room := len(s), cap(dst)-len(dst)
+	if esc == Verbatim || esc == ResourceComponent {
+		n = min(n, room)
+		return append(dst, s[:n]...), s[n:]
 	}
-	panic("escape: no escaper " + strconv.Itoa(esc))
-}
-
-// Len returns the length of what Append writes for s through esc.
-func Len(esc int, s []byte) uint64 {
+	// An escape is 6 bytes at most for each byte.
+	if n > room/6 {
+		n = room / 6
+	}
 	switch esc {
-	case Verbatim:
-		return uint64(len(s))
 	case Text:
-		return TextLen(s)
-	case URL:
-		if !SafeScheme(s) {
-			return uint64(len(InvalidURL))
-		}
-		return percentLen(s, true)
-	case Normalise:
-		return percentLen(s, true)
-	case Component:
-		return percentLen(s, false)
-	case ResourceComponent:
-		if !resourceComponent(s) {
-			return uint64(len(InvalidComponent))
-		}
-		return uint64(len(s))
+		return AppendText(dst, s[:n]), s[n:]
+	case URL, Normalise, Component:
+		return percent(dst, s, n, esc != Component), s[n:]
+	case JSON:
+		return appendJSON(dst, s, n)
 	}
 	panic("escape: no escaper " + strconv.Itoa(esc))
 }
@@ -157,11 +131,11 @@ func keep(s []byte, i int, norm bool) bool {
 
 const hex = "0123456789abcdef"
 
-// percent appends s with each byte but the unreserved ones as %XX, or with norm keeping the
+// percent appends the first n bytes of s with each byte but the unreserved ones as %XX, or with norm keeping the
 // reserved ones and valid %XX too and writing & as &amp;.
-func percent(dst, s []byte, norm bool) []byte {
+func percent(dst, s []byte, n int, norm bool) []byte {
 	last := 0
-	for i, c := range s {
+	for i, c := range s[:n] {
 		if c == '&' && norm {
 			dst = append(append(dst, s[last:i]...), "&amp;"...)
 			last = i + 1
@@ -173,20 +147,7 @@ func percent(dst, s []byte, norm bool) []byte {
 		dst = append(append(dst, s[last:i]...), '%', hex[c>>4], hex[c&15])
 		last = i + 1
 	}
-	return append(dst, s[last:]...)
-}
-
-func percentLen(s []byte, norm bool) uint64 {
-	n := uint64(len(s))
-	for i, c := range s {
-		switch {
-		case c == '&' && norm:
-			n += 4
-		case !keep(s, i, norm):
-			n += 2
-		}
-	}
-	return n
+	return append(dst, s[last:n]...)
 }
 
 // textReplacement returns what element content writes for c, or "" for c itself. It writes & < > "
@@ -253,23 +214,6 @@ func scriptEscape(j []byte) (string, int) {
 	return "", 0
 }
 
-// AppendScript appends JSON text j through the script escapes. Each character it escapes appears
-// only in a string, where the escape means the same.
-func AppendScript(dst, j []byte) []byte {
-	last := 0
-	for i := 0; i < len(j); {
-		r, n := scriptEscape(j[i:])
-		if n == 0 {
-			i++
-			continue
-		}
-		dst = append(append(dst, j[last:i]...), r...)
-		i += n
-		last = i
-	}
-	return append(dst, j[last:]...)
-}
-
 // jsonEscape returns the escape of the character at the start of s in a JSON string, through
 // the script escapes, and its length, or 0 for a byte written as it is. A control without a short
 // escape is "" and 1, which jsonControl writes.
@@ -297,13 +241,13 @@ func jsonEscape(s []byte) (string, int) {
 	return scriptEscape(s)
 }
 
-// AppendJSONString appends the string s as JSON (laze spec/json.md), through the script escapes.
-func AppendJSONString(dst, s []byte) []byte {
-	dst = append(dst, '"')
-	last := 0
-	for i := 0; i < len(s); {
-		r, n := jsonEscape(s[i:])
-		if n == 0 {
+// appendJSON appends the first n bytes of s, and what is left of the last character that a script can't hold, as a
+// JSON string without its quotes (laze spec/json.md), through the script escapes. It returns the rest.
+func appendJSON(dst, s []byte, n int) ([]byte, []byte) {
+	last, i := 0, 0
+	for i < n {
+		r, k := jsonEscape(s[i:])
+		if k == 0 {
 			i++
 			continue
 		}
@@ -313,44 +257,10 @@ func AppendJSONString(dst, s []byte) []byte {
 		} else {
 			dst = append(dst, r...)
 		}
-		i += n
+		i += k
 		last = i
 	}
-	return append(append(dst, s[last:]...), '"')
-}
-
-// JSONStringLen returns the length of what AppendJSONString appends for s.
-func JSONStringLen(s []byte) uint64 {
-	n := uint64(len(s)) + 2
-	for i := 0; i < len(s); {
-		r, k := jsonEscape(s[i:])
-		switch {
-		case k == 0:
-			i++
-			continue
-		case r == "":
-			n += 5
-		default:
-			n += uint64(len(r) - k)
-		}
-		i += k
-	}
-	return n
-}
-
-// ScriptLen returns the length of what AppendScript appends for j.
-func ScriptLen(j []byte) uint64 {
-	n := uint64(len(j))
-	for i := 0; i < len(j); {
-		r, k := scriptEscape(j[i:])
-		if k == 0 {
-			i++
-			continue
-		}
-		n += uint64(len(r) - k)
-		i += k
-	}
-	return n
+	return append(dst, s[last:i]...), s[i:]
 }
 
 // Quote returns s, the name of a case, as an error shows it (laze spec/program.md Errors). The

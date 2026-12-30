@@ -15,8 +15,8 @@ import (
 // A value is written in two steps: allocate what a field points to, then set the field. The package
 // books is the code that laze gen writes for examples/books/schema.json.
 func ExampleArena() {
-	var a laze.Arena
-	book, err := books.NewBook(&a)
+	a := laze.NewArena(make([]byte, 4<<10), 0)
+	book, err := books.NewBook(a)
 	if err != nil {
 		panic(err)
 	}
@@ -26,7 +26,7 @@ func ExampleArena() {
 	}
 	book.SetTitle(title)
 
-	authors, err := books.NewAuthorList(&a, 2)
+	authors, err := books.NewAuthorList(a, 2)
 	if err != nil {
 		panic(err)
 	}
@@ -51,9 +51,8 @@ func ExampleArena() {
 
 // A builder makes a list of a length that is not known yet.
 func ExampleBuilder() {
-	var a laze.Arena
-	tags := books.BuildStringList(&a)
-	defer tags.Discard()
+	a := laze.NewArena(make([]byte, 4<<10), 0)
+	tags := books.BuildStringList(a)
 	for _, tag := range strings.Fields("fantasy comedy") {
 		s, err := a.NewString(tag)
 		if err != nil {
@@ -75,11 +74,11 @@ func ExampleBuilder() {
 	// 1 comedy
 }
 
-// Two fields that are set to one handle share its bytes. Validate refuses such a value, and Copy
+// Two fields that are set to one handle share its bytes. Validate refuses such a value, and CopyAt
 // gives each field bytes of its own.
-func ExampleCopy() {
-	var a, work, out laze.Arena
-	author, err := books.NewAuthor(&a)
+func ExampleCopyAt() {
+	a := laze.NewArena(make([]byte, 4<<10), 0)
+	author, err := books.NewAuthor(a)
 	if err != nil {
 		panic(err)
 	}
@@ -89,14 +88,17 @@ func ExampleCopy() {
 	}
 	author.SetGivenName(name)
 	author.SetFamilyName(name)
-	_, err = laze.Validate(&work, author.VALUE())
+	err = laze.Validate(a, author.VALUE())
 	fmt.Println(err)
 
-	v, err := laze.Copy(&out, author.VALUE())
+	whole, err := books.NewAuthor(a)
 	if err != nil {
 		panic(err)
 	}
-	_, err = laze.Validate(&work, v)
+	if err := laze.CopyAt(whole.VIEW, author.VALUE()); err != nil {
+		panic(err)
+	}
+	err = laze.Validate(a, whole.VALUE())
 	fmt.Println(err)
 	// Output:
 	// overlap at offset 24
@@ -105,36 +107,39 @@ func ExampleCopy() {
 
 type greeter struct{}
 
-func (greeter) Greet(ctx context.Context, who hello.User, out hello.Reply) error {
-	s, err := out.VIEW.Arena.NewString("Hello, " + who.Name().String())
+func (greeter) Greet(ctx context.Context, a *laze.Arena, user hello.User) (hello.Reply, error) {
+	greeting, err := a.NewString("Hello, " + user.Name().String())
 	if err != nil {
-		return err
+		return hello.Reply{}, err
 	}
-	out.SetGreeting(s)
-	return nil
+	reply, err := hello.NewReply(a)
+	if err != nil {
+		return hello.Reply{}, err
+	}
+	reply.SetGreeting(greeting)
+	return reply, nil
 }
 
-// For the interface greeter of a schema, laze gen writes the Go interface Greeter, which host code
-// implements, and GreeterClient, which calls any Implementation: this host code, an export of a
-// template set, or a wasm guest.
+// For the interface greeter of a schema, laze gen writes the Go interface Greeter. Host code implements
+// it, and NewGreeter returns one that calls any Implementation: this host code, an export of a template
+// set, or a wasm guest.
 func ExampleImplementation() {
-	client, err := hello.NewGreeterClient(hello.ImplementGreeter(greeter{}))
+	g, err := hello.NewGreeter(hello.ImplementGreeter(greeter{}))
 	if err != nil {
 		panic(err)
 	}
-	var in, out laze.Arena
-	user, err := hello.NewUser(&in)
+	a := laze.NewArena(make([]byte, 4<<10), 0)
+	user, err := hello.NewUser(a)
 	if err != nil {
 		panic(err)
 	}
-	name, err := in.NewString("Ada")
+	name, err := a.NewString("Ada")
 	if err != nil {
 		panic(err)
 	}
 	user.SetName(name)
 
-	call := &laze.Call{Out: &out} // one for each goroutine, reused
-	reply, err := client.Greet(context.Background(), user, call)
+	reply, err := g.Greet(context.Background(), a, user)
 	if err != nil {
 		panic(err)
 	}

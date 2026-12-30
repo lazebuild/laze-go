@@ -36,17 +36,20 @@ import (
 )
 
 // export{{ n }} serves the exports of the world {{ strings.quote(w.name) }} of {{ gen.input.schema.package }}, for a guest built for
-// wasip1 (laze spec/abi.md), with the host code of each interface that the world exports. Call it
+// wasip1 (laze spec/abi.md), with the host code of each interface that the world exports. memory is all
+// the memory that a call of an export runs in, and steps all that it takes, as lazeguest.Start says. Call it
 // from an init func.
         {% if size(w.imports) > 0 %}
 //
-// Each interface that the world imports is a *lazeguest.Import, which a client calls:
+// Each interface that the world imports is a *lazeguest.Import, a laze.Implementation. It takes only the sinks and
+// sources that the host gave the export that runs.
             {% for x in w.imports %}
 // import{{ gname(x.name) }} for {{ x.module }}.
             {% end %}
         {% end %}
-func export{{ n }}({{ w.exports.map(x,
-    x.name + "Host " + wpath(x.schema) + "." + gname(x.name)).join(", ") }}) {
+func export{{ n }}({{ (["memory []byte, steps uint64"] + w.exports.map(x,
+    x.name + "Host " + wpath(x.schema) + "." + gname(x.name))).join(", ") }}) {
+	lazeguest.Start(memory, steps)
         {% for k, x in w.exports %}
 	lazeExports[{{ k }}] = {{ wpath(x.schema) }}.Implement{{ gname(x.name) }}({{ x.name }}Host)
         {% end %}

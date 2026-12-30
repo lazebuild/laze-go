@@ -47,31 +47,19 @@ func typeOf(m, i uint32) uint32 { return m<<slotShift | i }
 // maxModels is the most schemas a path from a root passes through (laze spec/schema.md Links).
 const maxModels = 65
 
-// schema is a slot's schema, with its layout's node list taken once.
-type schema struct {
-	l     *laze.Linked
-	mem   []byte
-	nodes []byte
-}
-
-func schemaOf(l *laze.Linked) schema {
-	mem := l.Layout.Arena.Bytes()
-	at := l.Layout.Offset + offsets.Types
-	ptr, n := le32(mem[at:]), le32(mem[at+4:])
-	return schema{l, mem, mem[ptr : ptr+n*offsets.SizeofNode]}
-}
-
 // models are the schemas a call has reached, by slot. Slot 0 is the root's. A frame keeps the slots
 // in use when it opened, its floor, and each step truncates to its frame's floor, as does each field
 // of a record a step walks. The slots in use are then the schemas of one path through the import
 // graph, at most maxModels.
 type models struct {
-	s [maxModels]schema
+	s [maxModels]*laze.Linked
 	n uint32
 }
 
-func (t *models) reset(root *laze.Linked) {
-	t.s[0], t.n = schemaOf(root), 1
+// reset makes t's schema the only one in use, and returns its data node.
+func (t *models) reset(ty laze.Type) uint32 {
+	t.s[0], t.n = ty.Linked, 1
+	return t.chase(ty.Index)
 }
 
 func (t *models) truncate(n uint32) {
@@ -84,33 +72,33 @@ func (t *models) truncate(n uint32) {
 // slot returns l's slot, filling the next if it has none.
 func (t *models) slot(l *laze.Linked) uint32 {
 	for i := range t.n {
-		if t.s[i].l == l {
+		if t.s[i] == l {
 			return i
 		}
 	}
 	if t.n == maxModels {
 		panic("laze: more schemas in use than a path through imports holds")
 	}
-	t.s[t.n] = schemaOf(l)
+	t.s[t.n] = l
 	t.n++
 	return t.n - 1
 }
 
 // at returns node ty.
 func (t *models) at(ty uint32) node {
-	s := &t.s[ty>>slotShift]
-	return node{s, (*[offsets.SizeofNode]byte)(s.nodes[(ty&(1<<slotShift-1))*offsets.SizeofNode:]), ty}
+	s := (*offsets.Nodes)(t.s[ty>>slotShift].Nodes())
+	return node{s, s.At(ty & (1<<slotShift - 1)), ty}
 }
 
 // count returns the node count of ty's schema.
 func (t *models) count(ty uint32) uint32 {
-	return uint32(len(t.s[ty>>slotShift].nodes) / offsets.SizeofNode)
+	return uint32(len(t.s[ty>>slotShift].Nodes().List) / offsets.SizeofNode)
 }
 
 // child returns node i of n's schema, dereferenced. That is the node itself for a data node, and
 // otherwise the end of its chain of references, into imports too.
 func (t *models) child(n node, i uint32) uint32 {
-	if n.s.nodes[i*offsets.SizeofNode+offsets.NodeShape] != offsets.ShapeBase {
+	if n.s.At(i)[offsets.NodeShape] != offsets.ShapeBase {
 		return n.ty>>slotShift<<slotShift | i
 	}
 	return t.chase(n.ty>>slotShift<<slotShift | i)
@@ -119,16 +107,17 @@ func (t *models) child(n node, i uint32) uint32 {
 // chase follows the chain of references from ty.
 func (t *models) chase(ty uint32) uint32 {
 	m, i := ty>>slotShift, ty&(1<<slotShift-1)
-	s := &t.s[m]
-	for range len(s.nodes)/offsets.SizeofNode + 1 {
-		n := (*[offsets.SizeofNode]byte)(s.nodes[i*offsets.SizeofNode:])
+	l := t.s[m]
+	s := (*offsets.Nodes)(l.Nodes())
+	for range len(s.List)/offsets.SizeofNode + 1 {
+		n := s.At(i)
 		switch {
 		case n[offsets.NodeShape] != offsets.ShapeBase:
 			return typeOf(m, i)
 		case n[offsets.NodeBase] != offsets.BaseImport:
 			i = le32(n[offsets.NodeTarget:])
 		default:
-			d := laze.Type{Linked: s.l, Index: i}.Deref()
+			d := laze.Type{Linked: l, Index: i}.Deref()
 			return typeOf(t.slot(d.Linked), d.Index)
 		}
 	}
@@ -143,19 +132,13 @@ type field struct{ ty, offset uint32 }
 
 // field returns field i of a record or tuple.
 func (t *models) field(n node, i uint32) field {
-	p := le32(n.l[offsets.NodeFields:]) + i*offsets.SizeofField
-	f := n.s.mem[p : p+offsets.SizeofField]
-	x := le32(f[4:])
-	ty := n.ty>>slotShift<<slotShift | x
-	if n.s.nodes[x*offsets.SizeofNode+offsets.NodeShape] == offsets.ShapeBase {
-		ty = t.chase(ty)
-	}
-	return field{ty, le32(f)}
+	offset, x := n.s.Field(n.ty&(1<<slotShift-1), i)
+	return field{t.child(n, x), offset}
 }
 
 // caseTy returns the payload of case i of a variant or result, or none.
 func (t *models) caseTy(n node, i uint32) uint32 {
-	p, ok := opt(list(n.s.mem, n.l[offsets.NodeCases:], 8)[i*8:])
+	p, ok := opt(list(n.s.Mem, n.l[offsets.NodeCases:], 8)[i*8:])
 	if !ok {
 		return none
 	}
@@ -214,7 +197,7 @@ func (p keyPath) key(mem, b []byte) key {
 // field and caseTy of models, each read a part that only some kinds have, which the caller knows the
 // node to have.
 type node struct {
-	s  *schema
+	s  *offsets.Nodes
 	l  *[offsets.SizeofNode]byte
 	ty uint32
 }
@@ -242,11 +225,11 @@ func (n node) json() *[jsonSize]byte {
 	if b[0] == 0 {
 		return nil
 	}
-	return (*[jsonSize]byte)(n.s.mem[le32(b[4:]):])
+	return (*[jsonSize]byte)(n.s.Mem[le32(b[4:]):])
 }
 
 // name returns name i, which is a field's JSON name, a case's or a flag's.
-func (n node) name(i uint32) []byte { return name(n.s.mem, n.json(), i) }
+func (n node) name(i uint32) []byte { return name(n.s.Mem, n.json(), i) }
 
 func name(mem []byte, j *[jsonSize]byte, i uint32) []byte {
 	return str(mem, list(mem, j[atNames:], 8)[i*8:])
@@ -289,13 +272,13 @@ func (n node) tag() []byte {
 	if j == nil || j[atTag] == 0 {
 		return nil
 	}
-	return n.s.mem[le32(j[atTag+4:]):][:le32(j[atTag+8:])]
+	return n.s.Mem[le32(j[atTag+4:]):][:le32(j[atTag+8:])]
 }
 
 // class returns the case an untagged variant takes for JSON class c, or none. The classes are null,
 // bool, number, string, array and object.
 func (n node) class(c int) uint32 {
-	if r, ok := opt(list(n.s.mem, n.json()[atClasses:], 8)[c*8:]); ok {
+	if r, ok := opt(list(n.s.Mem, n.json()[atClasses:], 8)[c*8:]); ok {
 		return r
 	}
 	return none
@@ -331,7 +314,7 @@ func (n node) find(k []byte) (uint32, bool) {
 	if j == nil {
 		return 0, false
 	}
-	return find(n.s.mem, j, k)
+	return find(n.s.Mem, j, k)
 }
 
 func find(mem []byte, j *[jsonSize]byte, k []byte) (uint32, bool) {
@@ -362,7 +345,7 @@ func (n node) fieldNamed(next uint32, k []byte) (uint32, bool) {
 		return 0, false
 	}
 	if next < n.fieldCount() {
-		p := name(n.s.mem, j, next)
+		p := name(n.s.Mem, j, next)
 		// Names of one length often differ in their last byte, which is cheaper than a call to compare.
 		if l := len(p); l == len(k) && (l == 0 || p[l-1] == k[l-1]) && bytes.Equal(p, k) {
 			if r, ok := opt(j[atRest:]); !ok || r != next {
@@ -370,7 +353,7 @@ func (n node) fieldNamed(next uint32, k []byte) (uint32, bool) {
 			}
 		}
 	}
-	return find(n.s.mem, j, k)
+	return find(n.s.Mem, j, k)
 }
 
 // nameHash is laze spec/layout.md Hash, with rounds over k's 4-byte words, then its tail.

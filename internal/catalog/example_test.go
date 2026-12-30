@@ -8,33 +8,32 @@ import (
 	"laze.build/laze/internal/catalog"
 )
 
-// A client calls host code through its laze.Implementation, as it would call a template set's
-// export or a wasm guest's. A result in memory is a view in the call's Out.
-func ExampleCatalogClient() {
-	client, err := catalog.NewCatalogClient(catalog.ImplementCatalog(shop{}))
+// Host code is called through its laze.Implementation, as an export of a template set or of a wasm
+// guest is. A func adds its result to the arena that its caller gives it.
+func ExampleNewCatalog() {
+	c, err := catalog.NewCatalog(catalog.ImplementCatalog(shop{}))
 	if err != nil {
 		panic(err)
 	}
-	var out laze.Arena
-	call := &laze.Call{Out: &out}
 	ctx := context.Background()
+	a := laze.NewArena(make([]byte, 4<<10), 5<<18)
 
-	book, err := client.Find(ctx, []byte("Dune"), call)
+	title, err := a.NewString("Dune")
+	if err != nil {
+		panic(err)
+	}
+	book, err := c.Find(ctx, a, title)
 	if err != nil {
 		panic(err)
 	}
 	fmt.Println(book.Title(), book.Price())
 
-	n, err := client.Count(ctx, catalog.FormatPaper, catalog.ShelfNew, true, call)
+	n, err := c.Count(ctx, a, catalog.FormatPaper, catalog.ShelfNew, true)
 	if err != nil {
 		panic(err)
 	}
 	fmt.Println(n)
-
-	_, err = client.Find(ctx, []byte("Emma"), call)
-	fmt.Println(err)
 	// Output:
 	// Dune 9
 	// 1
-	// no such book
 }

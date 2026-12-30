@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"encoding/binary"
 	"slices"
+	"strings"
 	"testing"
 
 	"laze.build/laze"
 	"laze.build/laze/internal/layout"
 	"laze.build/laze/internal/lazetest"
 	meta "laze.build/laze/internal/schema"
+	"laze.build/laze/lazejson"
 )
 
 // bookLayout builds a layout.json#layout with imports "h" and "", a record node with two fields, whose
@@ -54,10 +56,10 @@ func checkBook(t *testing.T, l layout.Layout) {
 }
 
 func TestCopy(t *testing.T) {
-	a := new(laze.Arena)
+	a := lazetest.Arena()
 	n := bookLayout(a)
-	dst := new(laze.Arena)
-	c := layout.Layout{VIEW: lazetest.Must(laze.Copy(dst, n.VALUE())).View}
+	dst := lazetest.Arena()
+	c := layout.Layout{VIEW: lazetest.Must(lazetest.Copy(dst, n.VALUE())).View}
 	if c.VIEW.Offset != laze.Reserved {
 		t.Fatalf("copy at %d", c.VIEW.Offset)
 	}
@@ -68,21 +70,21 @@ func TestCopy(t *testing.T) {
 	if r, _ := c.Types().At(0).Shape().Record(); r.Checks().L.Offset() != 4 {
 		t.Errorf("empty list pointer %d, want 4", r.Checks().L.Offset())
 	}
-	again := new(laze.Arena)
-	lazetest.Must(laze.Copy(again, c.VALUE()))
+	again := lazetest.Arena()
+	lazetest.Must(lazetest.Copy(again, c.VALUE()))
 	if !bytes.Equal(again.Bytes(), dst.Bytes()) {
 		t.Error("copying a copy changed its bytes")
 	}
 }
 
-// The copy goes into the source's own arena, which grows as it copies.
+// The copy goes into the source's own arena.
 func TestCopySameArena(t *testing.T) {
-	a := laze.MakeArena(make([]byte, 0, 16), laze.MaxSize)
-	n := bookLayout(&a)
-	c := layout.Layout{VIEW: lazetest.Must(laze.Copy(&a, n.VALUE())).View}
+	a := lazetest.Arena()
+	n := bookLayout(a)
+	c := layout.Layout{VIEW: lazetest.Must(lazetest.Copy(a, n.VALUE())).View}
 	checkBook(t, n)
 	checkBook(t, c)
-	if _, err := laze.Validate(new(laze.Arena), c.VALUE()); err != nil {
+	if err := laze.Validate(lazetest.Arena(), c.VALUE()); err != nil {
 		t.Fatal(err)
 	}
 	if c.VIEW.Offset <= n.VIEW.Offset {
@@ -91,28 +93,70 @@ func TestCopySameArena(t *testing.T) {
 }
 
 // CopyAt writes into a slot allocated before the copy's regions, in another arena and in the
-// source's own, which grows as it copies. With the slot at Reserved, the bytes are Copy's.
+// source's own.
 func TestCopyAt(t *testing.T) {
-	a := laze.MakeArena(make([]byte, 0, 16), laze.MaxSize)
-	n := bookLayout(&a)
-	for _, dst := range []*laze.Arena{new(laze.Arena), &a} {
+	a := lazetest.Arena()
+	n := bookLayout(a)
+	for _, dst := range []*laze.Arena{lazetest.Arena(), a} {
 		slot := lazetest.Must(layout.NewLayout(dst))
 		if err := laze.CopyAt(slot.VIEW, n.VALUE()); err != nil {
 			t.Fatal(err)
 		}
 		checkBook(t, n)
 		checkBook(t, slot)
-		if _, err := laze.Validate(new(laze.Arena), slot.VALUE()); err != nil {
+		if err := laze.Validate(lazetest.Arena(), slot.VALUE()); err != nil {
 			t.Fatal(err)
 		}
 	}
-	at, copied := new(laze.Arena), new(laze.Arena)
-	if err := laze.CopyAt(lazetest.Must(layout.NewLayout(at)).VIEW, n.VALUE()); err != nil {
-		t.Fatal(err)
+}
+
+// CopyAt takes a slot anywhere, also an element that a builder has staged.
+func TestCopyAtSlot(t *testing.T) {
+	a := lazetest.Arena()
+	from := lazetest.Must(lazetest.Copy(a, bookLayout(lazetest.Arena()).VALUE()))
+	same := func(what string, got laze.View) {
+		t.Helper()
+		again := lazetest.Arena()
+		lazetest.Must(lazetest.Copy(again, laze.Value{Type: from.Type, View: got}))
+		if !bytes.Equal(again.Bytes(), a.Bytes()) {
+			t.Errorf("%s: the value differs", what)
+		}
 	}
-	lazetest.Must(laze.Copy(copied, n.VALUE()))
-	if !bytes.Equal(at.Bytes(), copied.Bytes()) {
-		t.Error("CopyAt into a fresh slot differs from Copy")
+	for _, before := range []string{"", "a", "eight by", "nine byte"} {
+		dst := lazetest.Arena()
+		lazetest.Must(dst.NewString(before))
+		out := lazetest.Must(from.Type.New(dst))
+		if err := laze.CopyAt(out, from); err != nil {
+			t.Fatal(err)
+		}
+		same("after "+before, out)
+	}
+	n := meta.NodeOf(from.Type)
+	dst := lazetest.Arena()
+	b := dst.Build(n.Size(), uint32(n.Align()))
+	for range 3 {
+		if err := laze.CopyAt(lazetest.Must(b.Append()), from); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := lazetest.Must(b.Finish())
+	for i := range list.Len() {
+		same("a staged element", list.Index(i, n.Size()))
+	}
+
+	if n := testing.AllocsPerRun(10, func() {
+		dst.Reset()
+		if err := laze.CopyAt(lazetest.Must(from.Type.New(dst)), from); err != nil {
+			t.Error(err)
+		}
+	}); n != 0 {
+		t.Errorf("a warm copy allocates %v times", n)
+	}
+	for size := laze.Reserved + n.Size(); size < a.Len(); size++ {
+		out := lazetest.Must(from.Type.New(laze.NewArena(make([]byte, size), 0)))
+		if err := laze.CopyAt(out, from); err != laze.ErrTooLarge {
+			t.Fatalf("in %d bytes: %v", size, err)
+		}
 	}
 }
 
@@ -134,8 +178,8 @@ func TestCopyRecord(t *testing.T) {
 	src := copyRecordSrc()
 	want := slices.Clone(src)
 	want[36] = 1 // The empty string gets pointer 1.
-	dst := new(laze.Arena)
-	if off := lazetest.Must(laze.Copy(dst, laze.Value{Type: lookup(t, m, "rec"), View: view(src, 8)})).View.Offset; off != 8 || !bytes.Equal(dst.Bytes(), want) {
+	dst := lazetest.Arena()
+	if off := lazetest.Must(lazetest.Copy(dst, laze.Value{Type: lookup(t, m, "rec"), View: view(src, 8)})).View.Offset; off != 8 || !bytes.Equal(dst.Bytes(), want) {
 		t.Errorf("copy to %d: %x", off, dst.Bytes())
 	}
 }
@@ -143,10 +187,10 @@ func TestCopyRecord(t *testing.T) {
 func TestCopyPrefilled(t *testing.T) {
 	m := model(t, doc(copyRecord))
 	a, _ := lazetest.FieldOf(lookup(t, m, "rec"), "a")
-	dst := new(laze.Arena)
+	dst := lazetest.Arena()
 	lazetest.Must(dst.New(1, 1))
 	// The string at 8 is "hi", with its region at 12 and its bytes at 20.
-	off := lazetest.Must(laze.Copy(dst, laze.Value{Type: typeAt(m, a.Type()), View: view(copyRecordSrc(), 8)})).View.Offset
+	off := lazetest.Must(lazetest.Copy(dst, laze.Value{Type: typeAt(m, a.Type()), View: view(copyRecordSrc(), 8)})).View.Offset
 	if want := append(words(0, 0, 0, 20, 2), "hi"...); off != 12 || !bytes.Equal(dst.Bytes()[12:], want[12:]) || len(dst.Bytes()) != 22 {
 		t.Errorf("copy to %d: %x", off, dst.Bytes())
 	}
@@ -154,8 +198,8 @@ func TestCopyPrefilled(t *testing.T) {
 
 func TestCopyEmptyList(t *testing.T) {
 	m := model(t, doc(`"l":{"$type":"list","of":"u64"}`))
-	dst := new(laze.Arena)
-	if off := lazetest.Must(laze.Copy(dst, laze.Value{Type: lookup(t, m, "l"), View: view(make([]byte, 16), 8)})).View.Offset; off != 8 || binary.LittleEndian.Uint32(dst.Bytes()[8:]) != 8 {
+	dst := lazetest.Arena()
+	if off := lazetest.Must(lazetest.Copy(dst, laze.Value{Type: lookup(t, m, "l"), View: view(make([]byte, 16), 8)})).View.Offset; off != 8 || binary.LittleEndian.Uint32(dst.Bytes()[8:]) != 8 {
 		t.Errorf("copy to %d: %x", off, dst.Bytes())
 	}
 }
@@ -168,8 +212,8 @@ func TestCopyOption(t *testing.T) {
 	}
 	some := append(words(0, 0, 1, 20, 2), "hi"...)
 	for _, src := range [][]byte{some, make([]byte, 20)} {
-		dst := new(laze.Arena)
-		if off := lazetest.Must(laze.Copy(dst, laze.Value{Type: opt, View: view(src, 8)})).View.Offset; off != 8 || !bytes.Equal(dst.Bytes(), src) {
+		dst := lazetest.Arena()
+		if off := lazetest.Must(lazetest.Copy(dst, laze.Value{Type: opt, View: view(src, 8)})).View.Offset; off != 8 || !bytes.Equal(dst.Bytes(), src) {
 			t.Errorf("copy to %d: %x, want %x", off, dst.Bytes(), src)
 		}
 	}
@@ -195,11 +239,11 @@ func TestCopyZeroesUnused(t *testing.T) {
 			append(make([]byte, 8), 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)},
 	} {
 		v := laze.Value{Type: lookup(t, m, c.ty), View: view(c.src, 8)}
-		if _, err := laze.Validate(new(laze.Arena), v); err != nil {
+		if err := laze.Validate(lazetest.Arena(), v); err != nil {
 			t.Fatalf("%s: %v", c.ty, err)
 		}
-		dst := new(laze.Arena)
-		if lazetest.Must(laze.Copy(dst, v)); !bytes.Equal(dst.Bytes(), c.want) {
+		dst := lazetest.Arena()
+		if lazetest.Must(lazetest.Copy(dst, v)); !bytes.Equal(dst.Bytes(), c.want) {
 			t.Errorf("%s: copy %x, want %x", c.ty, dst.Bytes(), c.want)
 		}
 	}
@@ -216,11 +260,11 @@ func TestCopyDeepLinkedList(t *testing.T) {
 		ws = append(ws, 1, 8+(i+1)*8)
 	}
 	src := words(append(ws, 0, 0)...)
-	if _, err := laze.Validate(new(laze.Arena), laze.Value{Type: ty, View: view(src, 8)}); err != nil {
+	if err := laze.Validate(lazetest.Arena(), laze.Value{Type: ty, View: view(src, 8)}); err != nil {
 		t.Fatal(err)
 	}
-	dst := new(laze.Arena)
-	if off := lazetest.Must(laze.Copy(dst, laze.Value{Type: ty, View: view(src, 8)})).View.Offset; off != 8 || !bytes.Equal(dst.Bytes(), src) {
+	dst := lazetest.Arena()
+	if off := lazetest.Must(lazetest.Copy(dst, laze.Value{Type: ty, View: view(src, 8)})).View.Offset; off != 8 || !bytes.Equal(dst.Bytes(), src) {
 		t.Errorf("copy to %d differs", off)
 	}
 }
@@ -230,10 +274,10 @@ func TestCopyOptionBox(t *testing.T) {
 	ty := lookup(t, m, "node")
 	// node{v: "a", next: node{v: "", next: none}}, the string last in src.
 	src := append(words(0, 0, 40, 1, 1, 24, 0, 0, 0, 0), 'a')
-	dst := new(laze.Arena)
+	dst := lazetest.Arena()
 	want := append(words(0, 0, 24, 1, 1, 28), 'a', 0, 0, 0)
 	want = append(want, words(1, 0, 0, 0)...)
-	if off := lazetest.Must(laze.Copy(dst, laze.Value{Type: ty, View: view(src, 8)})).View.Offset; off != 8 || !bytes.Equal(dst.Bytes(), want) {
+	if off := lazetest.Must(lazetest.Copy(dst, laze.Value{Type: ty, View: view(src, 8)})).View.Offset; off != 8 || !bytes.Equal(dst.Bytes(), want) {
 		t.Errorf("copy to %d: %x, want %x", off, dst.Bytes(), want)
 	}
 }
@@ -264,7 +308,7 @@ func richValue(t testing.TB, m *laze.Linked) (laze.View, map[string]func(laze.Vi
 	oo, ot := at("o")
 	ro, rt := at("r")
 	to, tt := at("tu")
-	a := new(laze.Arena)
+	a := lazetest.Arena()
 	root := lazetest.Must(a.New(rich.Size(), uint32(rich.Align())))
 	entry := meta.NodeOf(mt.Elem())
 	tuple, _ := meta.NodeOf(tt).Shape().Record()
@@ -288,13 +332,13 @@ func TestCopyPointerShapes(t *testing.T) {
 	m := model(t, doc(richTypes))
 	ty := lookup(t, m, "rich")
 	src, strs := richValue(t, m)
-	if _, err := laze.Validate(new(laze.Arena), laze.Value{Type: ty, View: src}); err != nil {
+	if err := laze.Validate(lazetest.Arena(), laze.Value{Type: ty, View: src}); err != nil {
 		t.Fatal(err)
 	}
-	dst := new(laze.Arena)
+	dst := lazetest.Arena()
 	lazetest.Must(dst.New(100, 1))
-	moved := lazetest.Must(laze.Copy(dst, laze.Value{Type: ty, View: src}))
-	if _, err := laze.Validate(new(laze.Arena), moved); err != nil {
+	moved := lazetest.Must(lazetest.Copy(dst, laze.Value{Type: ty, View: src}))
+	if err := laze.Validate(lazetest.Arena(), moved); err != nil {
 		t.Fatalf("copy is invalid: %v", err)
 	}
 	clear(src.Arena.Bytes())
@@ -305,16 +349,36 @@ func TestCopyPointerShapes(t *testing.T) {
 	}
 }
 
-// A Copy with no room fails, and leaves its arena as it was.
+// A copy that has no room for all that v points to writes nothing to the values before it, and adds none.
 func TestCopyFull(t *testing.T) {
-	m := model(t, doc(richTypes))
-	src, _ := richValue(t, m)
-	v := laze.Value{Type: lookup(t, m, "rich"), View: src}
-	full := lazetest.Must(laze.Copy(new(laze.Arena), v)).View.Arena.Len()
-	for room := uint32(laze.Reserved); room < full; room += 8 {
-		dst := laze.MakeArena(nil, room)
-		if _, err := laze.Copy(&dst, v); err != laze.ErrTooLarge || dst.Len() != 0 {
-			t.Errorf("room %d: err %v, len %d", room, err, dst.Len())
+	m := model(t, doc(`"b":{"$type":"box","of":{"$type":"option","of":"string"}},"r":{"$type":"record","b":"b"}`))
+	v := lazetest.Must(lazejson.Unmarshal(lazetest.Arena(), lookup(t, m, "r"), strings.NewReader(`{"b":"text"}`)))
+	const before = "0123456789abcdef"
+	for size := laze.Reserved + len(before); ; size++ {
+		a := laze.NewArena(make([]byte, size), 0)
+		s := lazetest.Must(a.NewString(before))
+		to, whole := v.Type.New(a)
+		n := a.Len()
+		if whole == nil {
+			whole = laze.CopyAt(to, v)
+		}
+		if whole != nil && a.Len() != n {
+			t.Fatalf("in %d bytes: %d bytes stay of a copy that failed", size, a.Len()-n)
+		}
+		a.Truncate(s.Offset() + s.Len())
+		n = a.Len()
+		x, box := lookup(t, m, "b").Copy(a, v.View.Deref().Arg())
+		if box != nil && a.Len() != n {
+			t.Fatalf("in %d bytes: %d bytes stay of a box that failed", size, a.Len()-n)
+		}
+		if s.String() != before || box == nil && x.View().Str(4).String() != "text" {
+			t.Fatalf("in %d bytes: %v and %v, after %q", size, whole, box, s)
+		}
+		if whole == nil && box == nil {
+			return
+		}
+		if whole != nil && whole != laze.ErrTooLarge || box != nil && box != laze.ErrTooLarge {
+			t.Fatalf("in %d bytes: %v and %v", size, whole, box)
 		}
 	}
 }

@@ -11,7 +11,6 @@ import (
 	"laze.build/laze/internal/arena"
 	"laze.build/laze/internal/layout"
 	"laze.build/laze/internal/program"
-	"laze.build/laze/lazejson"
 )
 
 // maxCompareDepth is the most frames an equality walk or an argument's walk enters: lists, maps, objects
@@ -22,10 +21,10 @@ const maxCompareDepth = 512
 // into the output, or a variant whose case adds no step to a path.
 const flag = 1 << 23
 
-// callCells is the cells of a record of regCalls, a define call: where its caller goes on, its func, pc,
-// base and stack pointer without the args, and in the second cell where the output of the call starts in
-// regOut, or streamed.
-const callCells = 2
+// callSlots is the slots that a define call has below its args, which its func's frame starts with. The first holds
+// where its caller goes on: the func, the pc and its locals, and whether the call writes into the output. The
+// second is the text that the render held before, for a call whose output is a value.
+const callSlots = 2
 
 // remove is the mark of a map literal's key whose entry removes it, until the map is sealed.
 const remove = 0x40
@@ -35,41 +34,31 @@ const remove = 0x40
 // and regions end within its arena, which is at most 2^32 - 1 bytes, so the offset of a field,
 // payload or element of one needs no check (spec/layout.md Validation).
 //
-// Memory 0 holds a template instance's values, or the value a check reads. Memories 1 to 9 hold
-// the arguments of a render that are in memory, then the results of its calls.
+// Memory 0 holds a template instance's values, or the value a check reads. Memories 1 to 8 hold
+// the arguments of a render that are in memory, and memory self is the run's own arena.
 type run struct {
 	b      *bundles
 	p      *bound
-	arenas [spaceMems]*laze.Arena // the arena of each memory
-	mems   [spaceMems][]byte      // the bytes of each memory's arena
-	values []slot                 // the slots of a template instance's values, in memory 0, which value reads
-	enc    *lazejson.Encoder      // writes an object of a render's JSON hole
-	out    *render                // where a render writes
+	values []slot // the slots of a template instance's values, in memory 0, which value reads
 }
 
-// machine is the state of one run: its memory in the free space of the caller's work arena, its
-// counters, and the func running.
-//
-// Memory holds everything a run keeps in proportion to its program and its values: the slot stack,
-// the values it builds, the scratch of its operations and validations, a render's output stack and
-// define calls, a check's frames, and the frames of the walks of equality, arguments and JSON. A run
-// that needs more than the work arena's max stops with stopArena.
+// machine is the state of one run: its memory in the caller's arena, whose steps it takes, and the func
+// running. A run that needs more memory than the arena has stops with stopArena.
 type machine struct {
 	memory
+	spare  any // the next of the machines that its arena keeps
 	r      run
-	limits laze.Limits
-	steps  uint64
-	bytes  uint64 // the bytes since the machine was last reset
-	most   uint64 // the most bytes between two earlier resets
-	stop   uint8
-	fn     uint32    // the func running
-	locals int       // the slot of its first local
-	words  []uint32  // its code
-	at     [2]uint32 // the func and pc of the instruction where exec returned
-	paused paused    // where the run last paused
-	// Why a run stopped: the message of a stopRender, stopAt or stopCall, the position of a stopAt
-	// or stopCall, the code and member of a stopCall, and the error of the sink of a stopRefused or of
-	// the host code that failed.
+	render render // where a render writes
+	// walk is the slot where the frames of a walk start, and frames how many it has.
+	walk, frames int
+	stop         uint8
+	fn           uint32    // the func running
+	locals       int       // the slot of its first local
+	words        []uint32  // its code
+	at           [2]uint32 // the func and pc of the instruction where exec returned
+	paused       paused    // where the run last paused
+	// Why a run stopped: the message of a stopRender or a stopCall, the position, the code and the member of a
+	// stopCall, and the error of the sink of a stopRefused or of the member of a stopCall.
 	msg  string
 	pos  uint32
 	code string
@@ -90,82 +79,29 @@ type paused struct {
 	failed       bool
 }
 
-// state is what a work arena keeps for lazeprogram from one run to the next, in its Program: the
-// machine, which a validation in its memory refers to, a render's JSON encoder, what it writes to, and
-// the arenas of its calls: the callee's out, the arguments the render writes, the results in memory,
-// which only grow during a render, and the output of a call that is a value. Each call reuses the rest.
-type state struct {
-	m      machine
-	enc    lazejson.Encoder
-	out    render
-	calls  [4]laze.Arena
-	call   laze.Call
-	limits laze.Limits // of call
-	args   [maxParams + 2]laze.Arg
-	// These are the sinks a call writes to.
-	through through
-	collect collect
-	passed  passed
-	inline  [maxParams][4]byte // the bytes of each argument that is a string inline
-	busy    bool               // whether a check or render runs in the arena
+// begin returns a machine for a run in a, which ends with end. The arena keeps the machines of its runs, so a run
+// makes one only if none is spare.
+func begin(a *laze.Arena) *machine {
+	in := (*arena.Arena)(a)
+	m, ok := in.Machine.(*machine)
+	if !ok {
+		return new(machine)
+	}
+	in.Machine = m.spare
+	return m
 }
 
-// begin returns the state of work, made by its first run, for a check or render that ends with
-// end. Its machine is that of the last run. It panics if one runs in work already, as when a loop
-// body uses the arena its loop runs in.
-func begin(work *laze.Arena) *state {
-	w := (*arena.Arena)(work)
-	s, _ := w.Program.(*state)
-	if s == nil {
-		s = new(state)
-		w.Program = s
-	}
-	if s.busy {
-		panic("lazeprogram: a check or render in a work arena that one runs in")
-	}
-	s.busy = true
-	return s
+// end gives m back to its arena a.
+func (m *machine) end(a *laze.Arena) {
+	in := (*arena.Arena)(a)
+	*m = machine{spare: in.Machine}
+	in.Machine = m
 }
 
-// end ends the run begin began. It keeps the arenas of calls for the next run, unless their
-// buffers, and those of the calls of the sets they called, are larger than the work arena's max
-// together.
-func (s *state) end() {
-	held := uint64(0)
-	// Only the first of the four, a callee's out, has calls of its own.
-	for c := s; c != nil; c, _ = (*arena.Arena)(&c.calls[0]).Program.(*state) {
-		for i := range c.calls {
-			held += uint64(cap((*arena.Arena)(&c.calls[i]).Buf()))
-		}
-	}
-	if held > 0 && held > s.m.work.Max() {
-		s.calls = [4]laze.Arena{}
-	}
-	s.busy = false
-}
-
-// runPlan returns the plan of a run of programs of at most s: room on the stack for args
-// arguments and a frame of the largest func, scratch for the largest regex, and room for the bytes
-// need gives each other region, and for those want gives if the work arena's max allows.
-func runPlan(s sizes, args int, need, want [regions]int) plan {
-	need[regStack] = 16 * (args + int(s.stack+s.locals))
-	need[regRegex] = reScratch(s.regex)
-	return newPlan(need, want)
-}
-
-// ready readies the run in work's free space to run within l, its memory laid out as p gives it,
-// with the regex scratch in use. It reports false with stopArena if the work arena can't hold what
-// the plan needs, before any value is read.
-func (m *machine) ready(work *arena.Arena, p *plan, l laze.Limits) bool {
-	m.limit(l)
-	m.stop, m.err = stopNone, nil
-	m.open(work)
-	if !m.layOut(p) {
-		m.stop = stopArena
-		return false
-	}
-	m.setUsed(regRegex, 16*m.regs[regRegex].cap)
-	return true
+// ready opens the run's memory in a for programs of at most s: scratch for the largest regex, and room for args
+// arguments and a frame of the largest func.
+func (m *machine) ready(a *laze.Arena, s sizes, args int) bool {
+	return m.fail(m.open(a, reScratch(s.regex), args+int(s.stack+s.locals)+callSlots))
 }
 
 // fail returns false with stopArena if ok is false, as an operation that ran out of memory does.
@@ -176,37 +112,16 @@ func (m *machine) fail(ok bool) bool {
 	return ok
 }
 
-// get returns slot i of the stack, which holds at least i + 1 slots.
-func (m *machine) get(i int) slot { return ld(m.stack, 16*i) }
-
-// set stores s in slot i of the stack.
-func (m *machine) set(i int, s slot) { st(m.stack, 16*i, s) }
-
-// height returns the slots in use on the stack.
-func (m *machine) height() int { return m.regs[regStack].used / 16 }
-
-// resize makes the stack n slots, the slots it gains empty.
-func (m *machine) resize(n int) bool {
-	h := m.height()
-	if n > h {
-		if !m.fail(m.room(regStack, 16*(n-h), 0)) {
+// grow makes the slot stack at least n slots. If there is much room, it takes up to twice as many, since the piece
+// moves each time.
+func (m *machine) grow(n int) bool {
+	if n > m.height {
+		more := max(n-m.height, min(m.height, len(m.a.Free())/(16*16)))
+		if !m.fail(m.take(16 * more)) {
 			return false
 		}
-		at := m.regs[regStack].at
-		clear(m.buf[16*(at+h) : 16*(at+n)])
+		m.height += more
 	}
-	m.setUsed(regStack, 16*n)
-	return true
-}
-
-// pushArg pushes s on the stack, as the next argument of a render's func.
-func (m *machine) pushArg(s slot) bool {
-	h := m.height()
-	if !m.fail(m.room(regStack, 16, 0)) {
-		return false
-	}
-	m.setUsed(regStack, 16*(h+1))
-	m.set(h, s)
 	return true
 }
 
@@ -217,7 +132,8 @@ func (m *machine) enter(f uint32, locals int) (int, int) {
 	fu := &m.r.p.funcs[f]
 	m.fn, m.locals, m.words = f, locals, fu.code
 	sp := locals + int(fu.locals)
-	if end := sp + int(fu.stack); m.height() < end && !m.resize(end) {
+	// The args of a define call move up to make room for its slots.
+	if !m.grow(sp + int(fu.stack) + callSlots) {
 		return sp, exitStop
 	}
 	return sp, 0
@@ -259,9 +175,8 @@ func extraWords(op program.Opcode, a uint32) uint32 {
 // its first func's end. It goes on in the func that enter started, from pc with the stack pointer sp: at
 // its start, or where the run paused, past the result of a call. A render pauses at a host call,
 // which its caller makes, and a check at a rule a value broke. The defines a render calls, and the
-// checks and rules a check calls, run in frames of the regions regCalls and regChecks, not on the
-// native stack. It returns an exit. On a stop or a host call, m.at holds the func and pc of the
-// instruction.
+// checks and rules a check calls, run in frames in the arena, not on the native stack. It returns an exit.
+// On a stop or a host call, m.at holds the func and pc of the instruction.
 //
 // The loop only pays and calls the handler of each instruction, so that the compiler gives each handler
 // the registers for its own values. One func with a case for each instruction has more values
@@ -271,12 +186,11 @@ func (m *machine) exec(sp, pc int) int {
 		w := m.words[pc]
 		if program.Opcode(w&0xff) < program.OpcodeRule {
 			// This is m.pay(1), whose result compiles to more branches in this loop.
-			if m.steps >= m.limits.Steps {
+			if !m.a.Pay(1) {
 				m.stop = stopCost
 				m.at = [2]uint32{m.fn, uint32(pc)}
 				return exitStop
 			}
-			m.steps++
 		}
 		here := pc
 		if sp, pc = handlers[uint8(w)](m, w, sp, pc+1); pc < 0 {
@@ -433,7 +347,7 @@ func (m *machine) hasSel(v slot, s *site) (slot, bool) {
 		// A field or flag is always there, and a case only if it is the one set.
 		n := &m.r.b.nodes[v.a()]
 		cases := n.kind == layout.NodeKindVariant || n.kind == layout.NodeKindResult
-		return boolSlot(!cases || disc(n, m.r.mems[v.mem()], uint32(v.b)) == s.field), true
+		return boolSlot(!cases || disc(n, m.mems[v.mem()], uint32(v.b)) == s.field), true
 	}
 	name := m.r.p.consts[s.name]
 	if !m.payBytes(uint64(name.a())) {
@@ -453,7 +367,7 @@ func (m *machine) field(v slot, i uint32, opt bool) (slot, uint8, bool) {
 		f, ok := m.read(k, ft, off+fo, false)
 		return f, found, ok
 	case layout.NodeKindVariant, layout.NodeKindResult:
-		d := disc(n, m.r.mems[k], off)
+		d := disc(n, m.mems[k], off)
 		switch {
 		case d != i && !opt:
 			return errAt(program.ErrorCaseUnset, 0, i, uint64(t)<<32|uint64(d)), fail, true
@@ -463,7 +377,7 @@ func (m *machine) field(v slot, i uint32, opt bool) (slot, uint8, bool) {
 		f, ok := m.read(k, b.caseOf(t, i), off+n.align, false)
 		return f, found, ok
 	}
-	flags := le(m.r.mems[k], off, n.size)
+	flags := le(m.mems[k], off, n.size)
 	return boolSlot(flags&(1<<i) != 0), found, true
 }
 
@@ -578,13 +492,16 @@ func (m *machine) binary(op program.Opcode, x, y slot) (slot, bool) {
 		switch {
 		case tx == kindStr && ty == kindStr:
 			n := uint64(x.a()) + uint64(y.a())
-			if !m.payBytes(n) || !m.payBytes(n) || !m.alloc(8+n) || !m.fail(m.free(int(n))) {
+			if !m.payBytes(n) {
+				return slot{}, false
+			}
+			to, ok := m.newString(n)
+			if !ok {
 				return slot{}, false
 			}
 			var bx, by [4]byte
-			to := append(m.buf[m.top:m.top], m.text(x, &bx)...)
-			to = append(to, m.text(y, &by)...)
-			return m.commitString(int(n)), true
+			to = append(to, m.text(x, &bx)...)
+			return m.built(append(to, m.text(y, &by)...)), true
 		case isList(x) && isList(y):
 			if x.a() == 0 {
 				return y, true
@@ -593,7 +510,7 @@ func (m *machine) binary(op program.Opcode, x, y slot) (slot, bool) {
 				return x, true
 			}
 			n := uint64(x.a()) + uint64(y.a())
-			if !m.pay(n) || !m.alloc(8+8*n) {
+			if !m.pay(n) {
 				return slot{}, false
 			}
 			l, ok := m.block(kindListBuilt, uint32(n), uint32(n), 1)
@@ -752,14 +669,11 @@ func (m *machine) block(kind uint8, used, capacity uint32, width int) (slot, boo
 // and value v, in place when nothing shares the block past l's end, else in a copy with room to
 // grow.
 func (m *machine) push(l, e, v slot, width int) (slot, bool) {
-	if !m.alloc(8 * uint64(width)) {
-		return slot{}, false
-	}
 	h := int(l.b)
 	head := m.slot(h)
 	used, capacity := head.a(), uint32(head.b)
 	end := h + 1 + width*int(capacity)
-	if l.a() == used && (used < capacity || 16*end == m.top) {
+	if l.a() == used && (used < capacity || 16*end == m.top()) {
 		if used == capacity {
 			// The block is the last built value, so it grows in place.
 			grown := max(2*capacity, 4)
@@ -825,8 +739,8 @@ func (m *machine) seal(mp slot) (slot, bool) {
 // sortEntries sorts the n entries of a map at cell at by key order, keeping the order of equal
 // keys. It is a merge sort, bottom up, through scratch in the free space.
 func (m *machine) sortEntries(at, n int) bool {
-	buf := cells(m.top)
-	if !m.fail(m.free(16*(buf+2*n) - m.top)) {
+	buf := cells(m.top())
+	if !m.fail(m.free(16*(buf+2*n) - m.top())) {
 		return false
 	}
 	src, dst := at, buf

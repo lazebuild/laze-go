@@ -1,9 +1,6 @@
 package laze
 
-import (
-	"laze.build/laze/internal/arena"
-	"laze.build/laze/internal/offsets"
-)
+import "laze.build/laze/internal/offsets"
 
 // maxModels is the most schemas a path from a root passes through, so a link chain has at most 64
 // hops (laze spec/schema.md Links).
@@ -13,14 +10,21 @@ const maxModels = 65
 // laze:layout's layout with its JSON names and options; its compiled rules, a value of
 // laze:program's program; its hash; and the Linked of each $use entry, in alias order. The three
 // views are of one arena, the package's .laze file (laze spec/bundle.md). It comes from
-// lazeschema.Build or generated code, and Validate, Copy, lazejson and lazeprogram trust it.
+// lazeschema.Build or generated code, and Validate, CopyAt, lazejson and lazeprogram trust it.
 type Linked struct {
 	Schema  View
 	Layout  View
 	Program View
 	Hash    string // sha256:<hex> over the closure's documents (spec/schema.md Hash)
 	Imports []*Linked
+	nodes   offsets.Nodes // of Layout
 }
+
+// Nodes are the nodes of a layout, which only the packages of this library read.
+type Nodes offsets.Nodes
+
+// Nodes returns the nodes of l's layout.
+func (l *Linked) Nodes() *Nodes { return (*Nodes)(&l.nodes) }
 
 // Type is layout type Index of Linked. Two Types are equal when both fields are.
 type Type struct {
@@ -28,7 +32,7 @@ type Type struct {
 	Index  uint32
 }
 
-// Value is a value of a type: its Type and the View of its bytes. Copy, Validate, lazejson and
+// Value is a value of a type: its Type and the View of its bytes. CopyAt, Validate, lazejson and
 // lazeprogram panic on a Value whose Type.Linked or View.Arena is nil, as the zero Value's are.
 type Value struct {
 	Type Type
@@ -61,7 +65,7 @@ func Link(file []byte, imports []*Linked) Linked {
 	if len(file) < Reserved+compiledSize || string(file[:Reserved]) != CompiledHeader {
 		panic("laze: bad_header: not a .laze file of a compiled schema of version 2: run laze gen again")
 	}
-	a := (*Arena)(arena.Static(file, len(file)))
+	a := OpenArena(file)
 	at := func(off uint32) View {
 		p := View{a, off}.U32(0)
 		if p == 0 {
@@ -69,12 +73,14 @@ func Link(file []byte, imports []*Linked) Linked {
 		}
 		return View{a, p}
 	}
+	layout := at(compiledLayout)
 	return Linked{
 		Schema:  at(compiledDocument),
-		Layout:  at(compiledLayout),
+		Layout:  layout,
 		Program: at(compiledProgram),
 		Hash:    View{a, compiledHash}.Str(0).String(),
 		Imports: imports,
+		nodes:   offsets.NodesOf(file, layout.Offset),
 	}
 }
 

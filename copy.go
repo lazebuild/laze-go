@@ -6,231 +6,228 @@ import (
 	"laze.build/laze/internal/arena"
 )
 
-// Copy copies the valid value v into dst, which may be v's arena, and returns the copy. Each
-// region is its own allocation, in depth-first order, empty lists and strings get a non-null
-// pointer at their alignment, and padding and unused payload bytes are 0, so a copy into an empty
-// arena is v's canonical bytes (spec/layout.md). The copy is valid, and its maps sorted, when v
-// is. If dst has no room, it fails with ErrTooLarge and leaves dst as it was.
-func Copy(dst *Arena, v Value) (Value, error) {
-	at, err := copyTo(v.Type, (*arena.Arena)(dst), v.View.Arena.Bytes(), v.View.Offset)
-	if err != nil {
-		return Value{}, err
-	}
-	return Value{v.Type, View{dst, at}}, nil
-}
-
-// CopyAt copies the valid value v into dst, a zeroed slot of v's type in its arena, which may be
-// v's. It copies v's inline bytes to dst, and allocates the regions they point to as Copy
-// allocates them. If dst's arena has no room, it fails with ErrTooLarge and leaves what it
-// allocated unused.
+// CopyAt copies the valid value v into dst, a zero value of v's type in its arena, which may be v's. It
+// copies v's inline bytes to dst, and allocates each region that they point to, in depth-first order. Empty
+// lists and strings get a non-null pointer at their alignment, and padding and unused payload bytes are 0.
+// So a copy into an empty arena is v's canonical bytes (laze spec/layout.md). The copy is valid, and its
+// maps sorted, when v is. If dst's arena has no room, it fails with ErrTooLarge and adds nothing there, and dst
+// is part of a value to discard.
 func CopyAt(dst View, v Value) error {
-	c := copier{dst: (*arena.Arena)(dst.Arena), src: v.View.Arena.Bytes()}
-	c.work = append(c.work, copyWork{t: v.Type.Deref(), off: v.View.Offset, at: dst.Offset})
-	c.run()
-	if c.full {
-		return ErrTooLarge
-	}
-	return nil
+	c := copier{dst: dst.Arena.in(), src: v.View.Arena.in().Buf()}
+	start := c.dst.Len()
+	c.value(v.Type.Deref(), v.View.Offset, dst.Offset)
+	return c.end(start)
 }
 
-// copyTo copies the value at off of src into dst and returns its offset there. If dst has no
-// room, it fails with ErrTooLarge and leaves dst as it was.
-func copyTo(t Type, dst *arena.Arena, src []byte, off uint32) (uint32, error) {
-	n := dst.Len()
-	c := copier{dst: dst, src: src}
-	at := c.region(t.Deref(), off)
-	c.run()
-	if c.full {
-		dst.Rewind(n)
-		return 0, ErrTooLarge
-	}
-	return at, nil
-}
-
-// copyArg copies a, a valid argument of type t in memory, into dst, which is empty, as a value of
-// type t at Reserved. It reports false if dst has no room.
-func (t Type) copyArg(dst *Arena, a Arg) bool {
+// Copy adds a copy of x, a valid value of type t in memory, to a's values, as CopyAt copies one, and returns
+// it. It fails with ErrTooLarge, and adds nothing, if a has no room.
+func (t Type) Copy(a *Arena, x Arg) (Arg, error) {
 	t = t.Deref()
 	n := t.node()
-	at, ok := dst.in().Alloc(n.size(), n.align())
-	if !ok {
-		return false
+	c := copier{dst: a.in()}
+	start := c.dst.Len()
+	if x.Arena != nil {
+		c.src = x.Arena.in().Buf()
 	}
-	c := copier{dst: dst.in()}
-	switch a.Kind {
-	case ArgList:
-		c.src = a.List.arena.Bytes()
-		ptr, count := c.list(t.child(n.elem()), a.List.ptr, a.List.n)
-		c.putPair(at, ptr, count)
-	case ArgBox:
-		c.src = a.Value.Arena.Bytes()
-		c.putU32(at, c.region(t.child(n.elem()), a.Value.Offset))
+	l := x.List()
+	var at uint32
+	switch {
+	case isText(n.kind()):
+		at = c.str(l.ptr, l.n)
+	case t.Pass() == PassRange:
+		var items parts
+		at, items = c.list(t.child(n.elem()), l.ptr, l.n)
+		c.run(items)
 	default:
-		c.src = a.Value.Arena.Bytes()
-		c.work = append(c.work, copyWork{t: t, off: a.Value.Offset, at: at})
+		if n.kind() == kindBox {
+			t = t.child(n.elem())
+		}
+		at = c.region(t)
+		c.value(t, l.ptr, at)
 	}
-	c.run()
-	return !c.full
+	if err := c.end(start); err != nil {
+		return Arg{}, err
+	}
+	return Arg{Arena: a, Bits: uint64(at) | uint64(l.n)<<32}, nil
 }
 
 // copier allocates each region zeroed and copies only the bytes of the values in it, so padding
 // and unused payload bytes are never written.
+//
+// It keeps the lists and records it is in on a stack as deep as a value nests, and not on the native one.
 type copier struct {
 	dst *arena.Arena
 	src []byte
-	// work holds the copies left to do, last first, so a value can nest deeper than the native
-	// stack. Each is done before the ones below it, so regions stay in depth-first order.
-	work []copyWork
 	// full is whether an allocation had no room, which ends the copy.
 	full bool
 }
 
-// copyWork is a deferred fill(t, off, at), or with elems the fills of n elements from there. t is
-// dereferenced.
-type copyWork struct {
-	t          Type
-	off, at, n uint32
-	elems      bool
-}
-
-func (c *copier) run() {
-	for len(c.work) > 0 && !c.full {
-		w := c.work[len(c.work)-1]
-		c.work = c.work[:len(c.work)-1]
-		if !w.elems {
-			c.fill(w.t, w.off, w.at)
-			continue
-		}
-		if w.n > 0 {
-			size := w.t.node().size()
-			c.work = append(c.work, copyWork{w.t, w.off + size, w.at + size, w.n - 1, true})
-			c.fill(w.t, w.off, w.at)
-		}
+// end returns the error of a copy that started when dst's values ended at start.
+func (c *copier) end(start uint32) error {
+	if !c.full {
+		return nil
 	}
+	c.dst.SetLen(start)
+	return ErrTooLarge
 }
 
-// bytes copies n bytes from src at off to a new allocation, and returns its offset, or false if
-// dst has no room.
-func (c *copier) bytes(off, n, align uint32) (uint32, bool) {
-	at, ok := c.dst.Alloc(n, align)
-	if ok {
-		copy(c.dst.Bytes()[at:at+n], c.src[off:off+n])
-	}
-	c.full = c.full || !ok
-	return at, ok
-}
-
-// region allocates a zeroed value behind a pointer, leaving its fill in work, and returns its
-// offset, or 0 if dst has no room.
-func (c *copier) region(t Type, off uint32) uint32 {
-	n := t.node()
-	at, ok := c.dst.Alloc(n.size(), n.align())
+// alloc allocates size zeroed bytes at align, and returns their offset, or 0 if dst has no room.
+func (c *copier) alloc(size, align uint32) uint32 {
+	at, ok := c.dst.Alloc(size, align)
 	if !ok {
 		c.full = true
 		return 0
 	}
-	c.work = append(c.work, copyWork{t: t, off: off, at: at})
 	return at
 }
 
-// fill writes the value at off to the zeroed bytes at `at`, copying what its pointers refer to and
-// leaving their fills in work.
-func (c *copier) fill(t Type, off, at uint32) {
-	n := t.node()
-	switch k := n.kind(); {
-	case isText(k):
-		ptr, size := c.str(off)
-		c.putPair(at, ptr, size)
-	case k == kindList || k == kindMap:
-		if k == kindList && n.length() > 0 {
-			elem := t.child(n.elem())
-			if flat(elem.node().kind()) {
-				c.move(off, at, n.size())
+// parts are the parts left of a value to copy from off to at, zeroed bytes: parts i to n - 1, which are
+// the elements of a list or the entries of a map, each of type t, or with fields those of a record or tuple
+// of type t. t is dereferenced.
+type parts struct {
+	t       Type
+	off, at uint32
+	i, n    uint32
+	fields  bool
+}
+
+// value copies the value at off of type t, dereferenced, to the zeroed bytes at at, and what it points to
+// to regions of their own, in depth-first order.
+func (c *copier) value(t Type, off, at uint32) {
+	if !c.full {
+		c.run(c.fill(t, off, at))
+	}
+}
+
+// run copies the parts of w, and of each value they open.
+func (c *copier) run(w parts) {
+	if w.n == 0 {
+		return
+	}
+	// The values that w is in, each of which has parts left and is a level deeper than the one before.
+	var stack [maxDepth]parts
+	depth := 0
+	for !c.full {
+		t, off, at := w.t, w.off, w.at
+		if n := t.node(); w.fields {
+			fo, ft := t.Linked.nodes.Field(t.Index, w.i)
+			t, off, at = t.child(ft), off+fo, at+fo
+		} else {
+			w.off, w.at = off+n.size(), at+n.size()
+		}
+		w.i++
+		open := c.fill(t, off, at)
+		// A value closes before its last part opens, so a chain of last parts keeps nothing.
+		switch done := w.i == w.n; {
+		case open.n > 0:
+			if !done {
+				stack[depth] = w
+				depth++
+			}
+			w = open
+		case done:
+			if depth == 0 {
 				return
 			}
-			c.work = append(c.work, copyWork{elem, off, at, n.length(), true})
-			return
+			depth--
+			w = stack[depth]
 		}
-		ptr, count := c.list(t.child(n.elem()), c.u32(off), c.u32(off+4))
-		c.putPair(at, ptr, count)
-	case k == kindRecord || k == kindTuple:
-		for i := n.fieldCount(); i > 0; i-- {
-			fo, ft := n.field(i - 1)
-			c.work = append(c.work, copyWork{t: t.child(ft), off: off + fo, at: at + fo})
-		}
-	case k == kindBox:
-		c.putU32(at, c.region(t.child(n.elem()), c.u32(off)))
-	case k == kindOption:
-		if some := c.src[off]; some != 0 {
+	}
+}
+
+// bytes copies n bytes from src at off to a new allocation, and returns its offset.
+func (c *copier) bytes(off, n, align uint32) uint32 {
+	at := c.alloc(n, align)
+	if !c.full {
+		copy(c.dst.Mem(at), c.src[off:off+n])
+	}
+	return at
+}
+
+// region allocates a zeroed value of type t, and returns its offset.
+func (c *copier) region(t Type) uint32 {
+	n := t.node()
+	return c.alloc(n.size(), n.align())
+}
+
+// fill copies the value at off to the zeroed bytes at at, following boxes, options and payloads up to a
+// value with parts, and returns those, or none.
+func (c *copier) fill(t Type, off, at uint32) parts {
+	for {
+		n := t.node()
+		switch k := n.kind(); {
+		case isText(k):
+			c.putPair(at, c.str(c.u32(off), c.u32(off+4)), c.u32(off+4))
+			return parts{}
+		case k == kindList && n.length() > 0:
+			if elem := t.child(n.elem()); !flat(elem.node().kind()) {
+				return parts{t: elem, off: off, at: at, n: n.length()}
+			}
+			c.move(off, at, n.size())
+			return parts{}
+		case k == kindList || k == kindMap:
+			moved, items := c.list(t.child(n.elem()), c.u32(off), c.u32(off+4))
+			c.putPair(at, moved, c.u32(off+4))
+			return items
+		case k == kindRecord || k == kindTuple:
+			return parts{t: t, off: off, at: at, n: n.fieldCount(), fields: true}
+		case k == kindBox:
+			t, off = t.child(n.elem()), c.u32(off)
+			to := c.region(t)
+			c.putU32(at, to)
+			if at = to; c.full {
+				return parts{}
+			}
+		case k == kindOption:
+			some := c.src[off]
+			if some == 0 {
+				return parts{}
+			}
+			c.dst.Mem(at)[0] = some
 			p := n.payloadOffset()
-			c.dst.Bytes()[at] = some
-			c.work = append(c.work, copyWork{t: t.child(n.elem()), off: off + p, at: at + p})
+			t, off, at = t.child(n.elem()), off+p, at+p
+		case k == kindVariant || k == kindResult:
+			c.move(off, at, n.discSize())
+			var disc [4]byte
+			copy(disc[:], c.src[off:off+n.discSize()])
+			ct, ok := t.Linked.nodes.Case(t.Index, le32(disc[:]))
+			if !ok {
+				return parts{}
+			}
+			p := n.payloadOffset()
+			t, off, at = t.child(ct), off+p, at+p
+		default:
+			c.move(off, at, n.size())
+			return parts{}
 		}
-	case k == kindVariant || k == kindResult:
-		c.cased(t, n, off, at)
-	default:
-		c.move(off, at, n.size())
 	}
 }
 
-// cased is fill of a variant or result, whose node is n.
-func (c *copier) cased(t Type, n node, off, at uint32) {
-	var disc uint32
-	switch d := c.dst.Bytes()[at:]; n.discSize() {
-	case 1:
-		disc = uint32(c.src[off])
-		d[0] = byte(disc)
-	case 2:
-		disc = uint32(binary.LittleEndian.Uint16(c.src[off:]))
-		binary.LittleEndian.PutUint16(d, uint16(disc))
-	default:
-		disc = c.u32(off)
-		binary.LittleEndian.PutUint32(d, disc)
-	}
-	if ct, ok := n.caseTy(disc); ok {
-		p := n.payloadOffset()
-		c.work = append(c.work, copyWork{t: t.child(ct), off: off + p, at: at + p})
-	}
-}
-
-// str copies the bytes of the string at off, and returns their new offset and length, or an empty
-// string if dst has no room.
-func (c *copier) str(off uint32) (uint32, uint32) {
-	ptr, n := c.u32(off), c.u32(off+4)
+// str copies the n bytes of a string at ptr, and returns their new offset.
+func (c *copier) str(ptr, n uint32) uint32 {
 	if n == 0 {
-		return 1, 0
+		return 1
 	}
-	if at, ok := c.bytes(ptr, n, 1); ok {
-		return at, n
-	}
-	return 1, 0
+	return c.bytes(ptr, n, 1)
 }
 
-// list copies the count elements or entries at ptr of type elem, leaving their fills in work, and
-// returns their new offset and count, or an empty list if dst has no room. Elements without
-// pointers or padding are copied whole.
-func (c *copier) list(elem Type, ptr, count uint32) (uint32, uint32) {
+// list allocates the count elements or entries at ptr of type elem, and returns their new offset, and them
+// to copy. Elements without pointers or padding are copied here.
+func (c *copier) list(elem Type, ptr, count uint32) (uint32, parts) {
 	e := elem.node()
-	moved, ok := uint32(0), false
 	switch {
 	case count == 0:
+		return e.align(), parts{}
 	case flat(e.kind()):
-		moved, ok = c.bytes(ptr, count*e.size(), e.align())
-	default:
-		if moved, ok = c.dst.Alloc(count*e.size(), e.align()); ok {
-			c.work = append(c.work, copyWork{elem, ptr, moved, count, true})
-		}
-		c.full = c.full || !ok
+		return c.bytes(ptr, count*e.size(), e.align()), parts{}
 	}
-	if !ok {
-		return e.align(), 0
-	}
-	return moved, count
+	moved := c.alloc(count*e.size(), e.align())
+	return moved, parts{t: elem, off: ptr, at: moved, n: count}
 }
 
 // move copies n bytes from src at off to dst at `at`.
 func (c *copier) move(off, at, n uint32) {
-	d, s := c.dst.Bytes()[at:at+n], c.src[off:off+n]
+	d, s := c.dst.Mem(at)[:n], c.src[off:off+n]
 	switch n {
 	case 1:
 		d[0] = s[0]
@@ -248,11 +245,11 @@ func flat(k uint8) bool { return k < kindString }
 
 func (c *copier) u32(off uint32) uint32 { return binary.LittleEndian.Uint32(c.src[off:]) }
 
-func (c *copier) putU32(off, v uint32) { binary.LittleEndian.PutUint32(c.dst.Bytes()[off:], v) }
+func (c *copier) putU32(off, v uint32) { binary.LittleEndian.PutUint32(c.dst.Mem(off), v) }
 
 // putPair writes a pointer and a length at off.
 func (c *copier) putPair(off, ptr, n uint32) {
-	d := c.dst.Bytes()[off : off+8]
+	d := c.dst.Mem(off)[:8]
 	binary.LittleEndian.PutUint32(d, ptr)
 	binary.LittleEndian.PutUint32(d[4:], n)
 }

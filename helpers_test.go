@@ -46,8 +46,7 @@ func view(b []byte, off uint32) laze.View {
 	if len(b) < laze.Reserved {
 		b = nil
 	}
-	a := laze.MakeArena(b, laze.MaxSize)
-	return laze.View{Arena: &a, Offset: off}
+	return laze.View{Arena: laze.OpenArena(b), Offset: off}
 }
 
 func TestKinds(t *testing.T) {

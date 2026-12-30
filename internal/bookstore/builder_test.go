@@ -3,6 +3,7 @@ package bookstore
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 
 	"laze.build/laze"
@@ -88,23 +89,22 @@ func setRack(a *laze.Arena) Rack {
 // TestBuilders builds a shelf with builders and checks it against the same shelf with its lists
 // made by NewXList and Set, and decoded.
 func TestBuilders(t *testing.T) {
-	decoded, err := new(lazejson.Codec).Unmarshal(TypeRack, []byte(rackText), new(laze.Arena))
+	decoded, err := lazejson.Unmarshal(lazetest.Arena(), TypeRack, strings.NewReader(rackText))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := lazetest.Must(laze.Copy(new(laze.Arena), decoded)).View.Arena.Bytes()
+	want := lazetest.Must(lazetest.Copy(lazetest.Arena(), decoded)).View.Arena.Bytes()
 	for name, s := range map[string]Rack{
-		"built":       builtRack(new(laze.Arena)),
-		"set":         setRack(new(laze.Arena)),
-		"small arena": builtRack(func() *laze.Arena { a := laze.MakeArena(make([]byte, 0, 16), laze.MaxSize); return &a }()),
+		"built": builtRack(lazetest.Arena()),
+		"set":   setRack(lazetest.Arena()),
 	} {
-		if _, err := laze.Validate(new(laze.Arena), s.VALUE()); err != nil {
+		if err := laze.Validate(lazetest.Arena(), s.VALUE()); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if got := lazetest.Must(laze.Copy(new(laze.Arena), s.VALUE())).View.Arena.Bytes(); !bytes.Equal(got, want) {
+		if got := lazetest.Must(lazetest.Copy(lazetest.Arena(), s.VALUE())).View.Arena.Bytes(); !bytes.Equal(got, want) {
 			t.Errorf("%s: copy differs from decoding", name)
 		}
-		if out, err := new(lazejson.Codec).MarshalAppend(nil, new(laze.Arena), s.VALUE()); err != nil || string(out) != rackText {
+		if out, err := lazetest.JSON(s.VALUE()); err != nil || out != rackText {
 			t.Errorf("%s: marshals as %s, %v", name, out, err)
 		}
 	}
@@ -113,25 +113,25 @@ func TestBuilders(t *testing.T) {
 // TestBuildPastMaxSize builds and copies a shelf in arenas too small for it. An allocation fails
 // with ErrTooLarge, and once the arena is large enough the shelf is whole.
 func TestBuildPastMaxSize(t *testing.T) {
-	want := builtRack(new(laze.Arena)).VALUE()
+	want := builtRack(lazetest.Arena()).VALUE()
 	size := int(want.View.Arena.Len())
 	for name, build := range map[string]func(*laze.Arena) laze.Value{
 		"built": func(a *laze.Arena) laze.Value { return builtRack(a).VALUE() },
 		"set":   func(a *laze.Arena) laze.Value { return setRack(a).VALUE() },
-		"copy":  func(a *laze.Arena) laze.Value { return lazetest.Must(laze.Copy(a, want)) },
+		"copy":  func(a *laze.Arena) laze.Value { return lazetest.Must(lazetest.Copy(a, want)) },
 	} {
 		whole := false
 		for n := laze.Reserved; n <= 2*size; n++ {
-			a := laze.MakeArena(nil, uint32(n))
+			a := laze.NewArena(make([]byte, n), 0)
 			var v laze.Value
-			if err := lazetest.Caught(func() { v = build(&a) }); err != nil {
+			if err := lazetest.Caught(func() { v = build(a) }); err != nil {
 				if err != laze.ErrTooLarge || whole || n >= 2*size {
 					t.Fatalf("%s: max %d: %v", name, n, err)
 				}
 				continue
 			}
 			whole = true
-			if _, err := laze.Validate(new(laze.Arena), v); err != nil || n < size {
+			if err := laze.Validate(lazetest.Arena(), v); err != nil || n < size {
 				t.Fatalf("%s: max %d of %d: %v", name, n, size, err)
 			}
 		}
@@ -144,26 +144,26 @@ func TestBuildPastMaxSize(t *testing.T) {
 // TestUnmarshalDuringBuild decodes above an open builder's staged elements, then fails decoding
 // past maxSize, and the builder carries on.
 func TestUnmarshalDuringBuild(t *testing.T) {
-	a := laze.MakeArena(nil, 1<<12)
-	b := lazetest.Must(NewBook(&a))
-	au := BuildAuthorList(&a)
-	lazetest.Must(au.Append()).SetGivenName(str(&a, "A"))
-	in := []byte(`{"path":"p","isbn":["x"],"price":1,"published":false,"edition":0,"author":[{"givenName":"g","familyName":"f"}]}`)
-	v, err := new(lazejson.Codec).Unmarshal(TypeBook, in, &a)
+	a := laze.NewArena(make([]byte, 1<<12), 0)
+	b := lazetest.Must(NewBook(a))
+	au := BuildAuthorList(a)
+	lazetest.Must(au.Append()).SetGivenName(str(a, "A"))
+	in := strings.NewReader(`{"path":"p","isbn":["x"],"price":1,"published":false,"edition":0,"author":[{"givenName":"g","familyName":"f"}]}`)
+	v, err := lazejson.Unmarshal(a, TypeBook, in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	big := []byte(`{"path":"` + string(bytes.Repeat([]byte("x"), 1<<12)) + `"}`)
+	big := strings.NewReader(`{"path":"` + strings.Repeat("x", 1<<12) + `"}`)
 	var je *lazejson.Error
-	if _, err := new(lazejson.Codec).Unmarshal(TypeBook, big, &a); !errors.As(err, &je) || je.Code != "too_large" {
+	if _, err := lazejson.Unmarshal(a, TypeBook, big); !errors.As(err, &je) || je.Code != "too_large" {
 		t.Fatalf("big: %v", err)
 	}
-	lazetest.Must(au.Append()).SetFamilyName(str(&a, "B"))
+	lazetest.Must(au.Append()).SetFamilyName(str(a, "B"))
 	b.SetAuthor(lazetest.Must(au.Finish()))
-	if _, err := laze.Validate(new(laze.Arena), b.VALUE()); err != nil {
+	if err := laze.Validate(lazetest.Arena(), b.VALUE()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := laze.Validate(new(laze.Arena), v); err != nil {
+	if err := laze.Validate(lazetest.Arena(), v); err != nil {
 		t.Fatal(err)
 	}
 	if got := authors(b); len(got) != 2 || got[0] != "A " || got[1] != " B" {
@@ -171,34 +171,25 @@ func TestUnmarshalDuringBuild(t *testing.T) {
 	}
 }
 
-// TestStagedValue checks a staged element's VALUE before Finish, and a book allocated while a
+// TestStagedValue checks that a staged element is a value before Finish, and a book allocated while a
 // builder that staged nothing was dropped.
 func TestStagedValue(t *testing.T) {
-	a := new(laze.Arena)
+	a := lazetest.Arena()
 	b := lazetest.Must(NewBook(a))
 	au := BuildAuthorList(a)
 	e := lazetest.Must(au.Append())
 	e.SetGivenName(str(a, "x"))
-	var ve *laze.ValidateError
-	if _, err := laze.Validate(new(laze.Arena), e.VALUE()); !errors.As(err, &ve) || ve.Code != "out_of_bounds" {
+	if err := laze.Validate(a, e.VALUE()); err != nil {
 		t.Errorf("Validate: %v", err)
 	}
-	if panicked(func() { laze.Copy(new(laze.Arena), e.VALUE()) }) == nil {
-		t.Error("Copy didn't panic")
-	}
-	if panicked(func() { _, _ = new(lazejson.Codec).MarshalAppend(nil, new(laze.Arena), e.VALUE()) }) == nil {
-		t.Error("Marshal didn't panic")
+	var text strings.Builder
+	if err := lazejson.Marshal(&text, a, e.VALUE()); err != nil || text.String() != `{"givenName":"x","familyName":""}` {
+		t.Errorf("Marshal: %s, %v", &text, err)
 	}
 	b.SetAuthor(lazetest.Must(au.Finish()))
 	d := lazetest.Must(NewBook(a))
 	_ = BuildAuthorList(a)
-	if _, err := laze.Validate(new(laze.Arena), d.VALUE()); err != nil {
+	if err := laze.Validate(a, d.VALUE()); err != nil {
 		t.Errorf("book with a dropped empty builder: %v", err)
 	}
-}
-
-func panicked(f func()) (p any) {
-	defer func() { p = recover() }()
-	f()
-	return nil
 }

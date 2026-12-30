@@ -45,7 +45,7 @@ func (c *resolveCase) run() string {
 		return []byte(doc), nil
 	})
 	if e := (*lazejson.Error)(nil); errors.As(err, &e) {
-		err = &lazeschema.Error{Package: name, Code: e.Code, Pointer: e.Pointer}
+		err = &lazeschema.Error{Package: name, Code: e.Code, Pointer: lazejson.Pointer([]byte(c.Schema), int(e.Offset))}
 	}
 	var got *lazeschema.Error
 	switch {

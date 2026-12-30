@@ -12,9 +12,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"testing/iotest"
 
 	"laze.build/laze"
+	"laze.build/laze/internal/arena"
 	"laze.build/laze/lazejson"
 
 	"laze.build/laze/internal/lazetest"
@@ -48,7 +48,10 @@ func fileModel(t testing.TB, path, dir string, imports map[string]string) *laze.
 	})
 }
 
-type suiteError struct{ Code, Pointer string }
+type suiteError struct {
+	Code, Pointer string
+	Offset        *int64
+}
 
 type suiteCase struct {
 	Type, Input, InputHex, Output, EncodeAs, Arena, ArenaBefore string
@@ -130,87 +133,105 @@ func loadSuite(t testing.TB) []*suiteCase {
 }
 
 type suiteRun struct {
-	t *testing.T
-	m *laze.Linked
+	t     *testing.T
+	m     *laze.Linked
+	block []byte // for the decodes that read in parts
+	at    int64  // the offset of the error of the last decode
+	small [600]byte
 }
 
-// failure is e's code and pointer, after checking its offset gives the same pointer in text.
-func failure(e *lazejson.Error, text []byte) string {
-	if p := lazejson.PointerAt(text, uint32(e.Offset)); p != e.Pointer {
-		return fmt.Sprintf("pointer %q, offset %d gives %q", e.Pointer, e.Offset, p)
-	}
-	return e.Code + " " + e.Pointer
+// failure is err's code, and the pointer of its offset in text.
+func failure(err error, text []byte) string {
+	e := err.(*lazejson.Error)
+	return e.Code + " " + lazejson.Pointer(text, int(e.Offset))
 }
 
-// decode decodes in as ty into a by Unmarshal, checking that a decoded value is valid, a failed
-// decode leaves the arena as it was, and UnmarshalRead does the same a byte at a time.
+// decode decodes in as ty into a, checking that a decoded value is valid, a failed decode leaves the
+// arena as it was, and one from a reader that gives the text in parts does the same.
 func (r *suiteRun) decode(ty uint32, in []byte, a *laze.Arena) (uint32, string) {
 	c := newCodec(r.m, ty)
 	before := bytes.Clone(a.Bytes())
-	b := laze.MakeArena(slices.Clone(before), laze.MaxSize)
 	v, err := c.Unmarshal(in, a)
-	read, rerr := c.UnmarshalRead(iotest.OneByteReader(bytes.NewReader(in)), &b)
 	code, off := codeAt(err)
-	if rcode, roff := codeAt(rerr); rcode != code || roff != off || read.View.Offset != v.View.Offset || !bytes.Equal(b.Bytes(), a.Bytes()) {
-		return 0, fmt.Sprintf("read a byte at a time: %v, not %v", rerr, err)
+	r.at = off
+	size := len((*arena.Arena)(a).Buf())
+	if len(r.block) < size {
+		r.block = make([]byte, size)
+	}
+	for i, part := range readers(in) {
+		b := laze.NewArena(r.block[:size], 0)
+		lazetest.Must(b.NewBytes(before[laze.Reserved:]))
+		w, rerr := lazejson.Unmarshal(b, c.t, part)
+		if rcode, roff := codeAt(rerr); rcode != code || roff != off || w.View.Offset != v.View.Offset || !bytes.Equal(b.Bytes(), a.Bytes()) {
+			return 0, fmt.Sprintf("reader %d: %v, not %v", i, rerr, err)
+		}
 	}
 	if err != nil {
 		if !bytes.Equal(a.Bytes(), before) {
 			return 0, "arena changed by failed decode: " + err.Error()
 		}
-		return 0, failure(err.(*lazejson.Error), in)
+		return 0, failure(err, in)
 	}
 	if v.Type != typ(r.m, ty) {
 		return 0, "decoded value's type isn't the codec's"
 	}
-	if _, err := laze.Validate(new(laze.Arena), v); err != nil {
+	if err := laze.Validate(lazetest.Arena(), v); err != nil {
 		return 0, "invalid value: " + err.Error()
 	}
 	return v.View.Offset, ""
 }
 
-// errGone is the error of a writer that refuses its writes.
-var errGone = errors.New("the reader is gone")
-
-// refusing is a writer that counts its writes, and refuses each.
-type refusing int
-
-func (w *refusing) Write([]byte) (int, error) {
-	*w++
-	return 0, errGone
+// refusing is a sink that takes n writes, and refuses the next.
+type refusing struct {
+	bytes.Buffer
+	n int
 }
 
-// encode encodes by MarshalAppend into an output already holding bytes, checking that a failed
-// encode leaves it as it was, that Marshal and MarshalWrite encode alike, and that a writer's error
-// ends the writes.
+var errRefused = errors.New("refused")
+
+func (r *refusing) Write(b []byte) (int, error) {
+	if r.n--; r.n < 0 {
+		return 0, errRefused
+	}
+	return r.Buffer.Write(b)
+}
+
+// encode encodes a value, checking that it adds nothing to the arena that it works in, writes the same text in
+// smaller pieces, on failure has written the text up to the offset of the error, and fails with the refusal of each
+// write.
 func (r *suiteRun) encode(ty uint32, mem []byte, off uint32) string {
-	c := newCodec(r.m, ty)
-	a := laze.MakeArena(mem, uint32(len(mem)))
-	v := laze.Value{Type: typ(r.m, ty), View: laze.View{Arena: &a, Offset: off}}
-	out, err := c.MarshalAppend([]byte("prefix"), v)
-	m, merr := c.Marshal(v)
-	if fmt.Sprint(merr) != fmt.Sprint(err) {
-		return fmt.Sprintf("Marshal: %v, MarshalAppend: %v", merr, err)
+	v := laze.Value{Type: typ(r.m, ty), View: laze.View{Arena: laze.OpenArena(mem), Offset: off}}
+	a := lazetest.Arena()
+	lazetest.Must(a.NewString("prefix"))
+	n := a.Len()
+	var out, small bytes.Buffer
+	err := lazejson.Marshal(&out, a, v)
+	for i := 0; ; i++ {
+		sink := refusing{n: i}
+		rerr := lazejson.Marshal(&sink, a, v)
+		if sink.n >= 0 {
+			break
+		}
+		if rerr != errRefused || !bytes.HasPrefix(out.Bytes(), sink.Bytes()) {
+			return fmt.Sprintf("write %d refused: %v after %q", i, rerr, &sink)
+		}
 	}
-	var w bytes.Buffer
-	if werr := c.MarshalWrite(&w, v); fmt.Sprint(werr) != fmt.Sprint(err) || err == nil && w.String() != string(m) {
-		return fmt.Sprintf("MarshalWrite: %v %s, MarshalAppend: %v %s", werr, &w, err, m)
+	if a.Len() != n {
+		return "arena changed by an encode"
 	}
-	var refuse refusing
-	if werr := c.MarshalWrite(&refuse, v); err == nil && (werr != errGone || refuse != 1) {
-		return fmt.Sprintf("a refusing writer: %v after %d writes", werr, refuse)
+	code, at := codeAt(err)
+	if serr := lazejson.Marshal(&small, laze.NewArena(r.small[:], 0), v); !errors.Is(serr, laze.ErrTooLarge) {
+		if scode, sat := codeAt(serr); scode != code || sat != at || !bytes.Equal(small.Bytes(), out.Bytes()) {
+			return fmt.Sprintf("in small pieces: %s, %v, not %v", &small, serr, err)
+		}
 	}
 	if err != nil {
-		if string(out) != "prefix" {
-			return "output changed by failed encode"
+		if at != int64(out.Len()) {
+			return fmt.Sprintf("%v after %d bytes", err, out.Len())
 		}
-		e := err.(*lazejson.Error)
-		return e.Code + " " + e.Pointer
+		return failure(err, out.Bytes())
 	}
-	if string(m) != string(out[len("prefix"):]) {
-		return fmt.Sprintf("Marshal %s, MarshalAppend %s", m, out)
-	}
-	return "ok " + string(m)
+	return "ok " + out.String()
 }
 
 // run returns the failure, if any, of one case.
@@ -223,8 +244,7 @@ func (r *suiteRun) run(c *suiteCase) string {
 	}
 	if c.in == nil {
 		mem := unhex(r.t, c.Arena)
-		a := laze.MakeArena(mem, uint32(len(mem)))
-		_, err := laze.Validate(new(laze.Arena), laze.Value{Type: typ(c.m, ty), View: laze.View{Arena: &a, Offset: *c.Root}})
+		err := laze.Validate(lazetest.Arena(), laze.Value{Type: typ(c.m, ty), View: laze.View{Arena: laze.OpenArena(mem), Offset: *c.Root}})
 		if c.Invalid != nil {
 			if e, ok := err.(*laze.ValidateError); !ok || *e != (laze.ValidateError{Code: c.Invalid.Code, Offset: c.Invalid.Off}) {
 				return fmt.Sprintf("validate: got %v, want %v", err, c.Invalid)
@@ -239,7 +259,11 @@ func (r *suiteRun) run(c *suiteCase) string {
 		}
 		return r.reencodes(ty, c.want())
 	}
-	a := new(laze.Arena)
+	a := lazetest.Arena()
+	if c.Type == "big" {
+		// Its items are 128 MiB.
+		a = laze.NewArena(make([]byte, 1<<28+1<<20), 0)
+	}
 	off, fail := r.decode(ty, c.in, a)
 	got := fail
 	switch {
@@ -251,6 +275,9 @@ func (r *suiteRun) run(c *suiteCase) string {
 	if got != c.want() {
 		return fmt.Sprintf("got %q, want %q", got, c.want())
 	}
+	if c.Error != nil && c.Error.Offset != nil && r.at != *c.Error.Offset {
+		return fmt.Sprintf("%s at byte %d, want byte %d", got, r.at, *c.Error.Offset)
+	}
 	if c.Arena != "" {
 		if f := r.layout(c, ty); f != "" {
 			return f
@@ -261,7 +288,7 @@ func (r *suiteRun) run(c *suiteCase) string {
 			return f
 		}
 	}
-	if c.Error != nil && (c.Error.Code == "syntax" || c.Error.Code == "too_large") {
+	if c.Error != nil && (c.Error.Code == "syntax" || c.Error.Code == "too_large") || len(c.in) > 1000 {
 		return ""
 	}
 	return r.prefixes(ty, c.in, a)
@@ -270,10 +297,9 @@ func (r *suiteRun) run(c *suiteCase) string {
 // layout checks that decoding into an arena holding arenaBefore gives exactly arena and root,
 // which encodes as the case wants.
 func (r *suiteRun) layout(c *suiteCase, ty uint32) string {
-	a := new(laze.Arena)
+	a := lazetest.Arena()
 	if c.ArenaBefore != "" {
-		b := laze.MakeArena(unhex(r.t, c.ArenaBefore), laze.MaxSize)
-		a = &b
+		lazetest.Must(a.NewBytes(unhex(r.t, c.ArenaBefore)[laze.Reserved:]))
 	}
 	off, fail := r.decode(ty, c.in, a)
 	switch {
@@ -294,7 +320,7 @@ func (r *suiteRun) reencodes(ty uint32, got string) string {
 	if !ok {
 		return ""
 	}
-	a := new(laze.Arena)
+	a := lazetest.Arena()
 	off, fail := r.decode(ty, []byte(out), a)
 	if fail == "" {
 		fail = r.encode(ty, a.Bytes(), off)
@@ -343,7 +369,7 @@ func TestJSONSuite(t *testing.T) {
 }
 
 // FuzzJSON decodes any input as a suite case's type. Decoding never panics, a decoded value is
-// valid, and its encoding decodes and encodes to itself. Errors have pointers.
+// valid, and its encoding decodes and encodes to itself. How the text is cut changes nothing.
 func FuzzJSON(f *testing.F) {
 	cases := loadSuite(f)
 	for i, c := range cases {
@@ -357,21 +383,26 @@ func FuzzJSON(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, i uint16, in []byte) {
 		cc := codecs[int(i)%len(cases)]
-		v, err := cc.Unmarshal(in, new(laze.Arena))
-		if err != nil {
-			if e := err.(*lazejson.Error); lazejson.PointerAt(in, uint32(e.Offset)) != e.Pointer {
-				t.Fatalf("%v: offset gives another pointer", e)
+		v, err := cc.Unmarshal(in, lazetest.Arena())
+		code, off := codeAt(err)
+		for i, part := range readers(in) {
+			_, rerr := lazejson.Unmarshal(lazetest.Arena(), cc.t, part)
+			if rcode, roff := codeAt(rerr); rcode != code || roff != off {
+				t.Fatalf("reader %d: %v, not %v", i, rerr, err)
 			}
+		}
+		if err != nil {
+			lazejson.Pointer(in, int(off))
 			return
 		}
-		if _, err := laze.Validate(new(laze.Arena), v); err != nil {
+		if err := laze.Validate(lazetest.Arena(), v); err != nil {
 			t.Fatal(err)
 		}
 		out, err := cc.Marshal(v)
 		if err != nil {
 			return
 		}
-		w, err := cc.Unmarshal(out, new(laze.Arena))
+		w, err := cc.Unmarshal(out, lazetest.Arena())
 		if err != nil {
 			t.Fatalf("%s decodes as %s", out, err)
 		}

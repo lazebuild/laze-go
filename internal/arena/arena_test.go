@@ -1,193 +1,14 @@
 package arena
 
 import (
-	"bytes"
 	"encoding/binary"
-	"math"
+	"reflect"
 	"testing"
 )
 
-func TestTop(t *testing.T) {
-	var a Arena
-	d1, ok := a.PushTop(3)
-	if !ok || d1 != 3 || a.TopLen() != 3 {
-		t.Fatalf("push 3: d %d ok %v top %d", d1, ok, a.TopLen())
-	}
-	copy(a.TopAt(d1), "abc")
-	d2, _ := a.PushTop(2)
-	copy(a.TopAt(d2), "de")
-	if d2 != 5 || !bytes.Equal(a.TopAt(d2), []byte("deabc")) {
-		t.Fatalf("top %q at %d", a.TopAt(d2), d2)
-	}
-	a.TruncateTop(d1)
-	if a.TopLen() != 3 || string(a.TopAt(d1)) != "abc" {
-		t.Fatalf("pop: top %q", a.TopAt(a.TopLen()))
-	}
-	if a.Len() != Reserved {
-		t.Errorf("values %d, want %d", a.Len(), Reserved)
-	}
-}
-
-func TestGrowMovesTop(t *testing.T) {
-	var a Arena
-	d, _ := a.PushTop(4)
-	copy(a.TopAt(d), "wxyz")
-	for i := range 100 {
-		at, _ := a.Alloc(4, 4)
-		binary.LittleEndian.PutUint32(a.Bytes()[at:], uint32(i))
-		if string(a.TopAt(d)) != "wxyz" {
-			t.Fatalf("value %d: top %q", i, a.TopAt(d))
-		}
-	}
-	if a.Len() != Reserved+400 {
-		t.Errorf("values %d", a.Len())
-	}
-	for i := range uint32(100) {
-		if got := binary.LittleEndian.Uint32(a.Bytes()[Reserved+4*i:]); got != i {
-			t.Fatalf("value %d is %d", i, got)
-		}
-	}
-	d2, _ := a.PushTop(1000)
-	if d2 != 1004 || string(a.TopAt(d2)[1000:]) != "wxyz" {
-		t.Errorf("after top growth: %q", a.TopAt(d2)[1000:])
-	}
-}
-
-func TestAllocZeroesStale(t *testing.T) {
-	var a Arena
-	d, _ := a.PushTop(64)
-	for i := range a.TopAt(d) {
-		a.TopAt(d)[i] = 0xff
-	}
-	a.TruncateTop(0)
-	at, _ := a.Alloc(8, 8)
-	if binary.LittleEndian.Uint64(a.Bytes()[at:]) != 0 {
-		t.Errorf("alloc over stale top")
-	}
-	a.Alloc(4, 4)
-	a.Truncate(at)
-	if a.Len() != at {
-		t.Errorf("truncate: len %d, want %d", a.Len(), at)
-	}
-	mustPanic(t, "truncate past the end", func() { a.Truncate(at + 1) })
-	mustPanic(t, "truncate into the header", func() { a.Truncate(Reserved - 1) })
-}
-
-func TestZero(t *testing.T) {
-	var a Arena
-	if m := Make(nil, math.MaxUint32); m.buf != nil || m.lo|m.hi|m.base != 0 || m.limit() != a.limit() || a.Len() != 0 || len(a.Bytes()) != 0 {
-		t.Fatalf("zero arena %+v", a)
-	}
-	if at, _ := a.Alloc(0, 1); at != Reserved || a.Len() != Reserved {
-		t.Errorf("empty first value at %d, len %d", at, a.Len())
-	}
-	a.Reset()
-	if a.Len() != 0 || cap(a.buf) == 0 {
-		t.Errorf("reset: len %d cap %d", a.Len(), cap(a.buf))
-	}
-	a.buf[:cap(a.buf)][0] = 0xff
-	if at, _ := a.Alloc(4, 4); at != Reserved || a.Bytes()[0] != 0 {
-		t.Errorf("after reset: at %d header %x", at, a.Bytes()[:Reserved])
-	}
-}
-
-func TestAllocLimit(t *testing.T) {
-	var a Arena
-	if _, ok := a.Alloc(MaxListBytes+1, 1); ok || a.Len() != 0 {
-		t.Errorf("alloc of 2^28 bytes: %v, len %d", ok, a.Len())
-	}
-}
-
-func TestEmptyB(t *testing.T) {
-	b := make([]byte, 0, 64)
-	b = append(b, 0xff)[:0]
-	a := Make(b, math.MaxUint32)
-	if a.Len() != 0 || a.TopLen() != 0 {
-		t.Fatalf("len %d top %d before the first value", a.Len(), a.TopLen())
-	}
-	at, _ := a.Alloc(16, 8)
-	if at != Reserved || &a.Buf()[0] != &b[:1][0] || b[:1][0] != 0 {
-		t.Errorf("first value at %d, in b %v", at, &a.Buf()[0] == &b[:1][0])
-	}
-	if len(a.Buf()) != 64 {
-		t.Errorf("span %d, want cap(b)", len(a.Buf()))
-	}
-}
-
-func TestBadMake(t *testing.T) {
-	for _, c := range []struct {
-		n   int
-		max uint32
-	}{{1, math.MaxUint32}, {7, math.MaxUint32}, {0, 0}, {0, 7}, {16, 15}} {
-		mustPanic(t, "make", func() { Make(make([]byte, c.n), c.max) })
-	}
-	mustPanic(t, "bad align", func() { new(Arena).Alloc(1, 3) })
-}
-
-func TestFull(t *testing.T) {
-	b := make([]byte, 16)
-	a := Make(b, uint32(len(b)))
-	if _, ok := a.Alloc(1, 1); ok {
-		t.Error("alloc in a full arena")
-	}
-	if _, ok := a.PushTop(1); ok {
-		t.Error("push on a full arena")
-	}
-}
-
-func TestRegion(t *testing.T) {
-	b := make([]byte, 32)
-	r := Make(b[:16:24], 24)
-	if at, _ := r.Alloc(8, 8); at != 16 || &r.Bytes()[16] != &b[16] {
-		t.Errorf("region alloc at %d", at)
-	}
-	if _, ok := r.Alloc(1, 1); ok {
-		t.Error("alloc in a full region")
-	}
-	if _, ok := r.PushTop(1); ok {
-		t.Error("push on a full region")
-	}
-	r.Reset()
-	if r.Len() != 16 {
-		t.Errorf("reset to %d, want 16", r.Len())
-	}
-	mustPanic(t, "truncate into b", func() { r.Truncate(15) })
-}
-
-func TestGrowthCapped(t *testing.T) {
-	a := Make(nil, 100)
-	d, _ := a.PushTop(10)
-	copy(a.TopAt(d), "0123456789")
-	for range 20 {
-		a.Alloc(4, 4)
-	}
-	if string(a.TopAt(d)) != "0123456789" || len(a.Buf()) > 100 {
-		t.Errorf("top %q, buf %d", a.TopAt(d), len(a.Buf()))
-	}
-	for a.Len()+a.TopLen()+4 <= 100 {
-		a.Alloc(4, 4)
-	}
-	if _, ok := a.Alloc(4, 4); ok {
-		t.Error("alloc past maxSize")
-	}
-	if len(a.Buf()) != 100 {
-		t.Errorf("buf %d, want 100", len(a.Buf()))
-	}
-}
-
-func TestRewind(t *testing.T) {
-	var a Arena
-	a.Alloc(8, 8)
-	a.Rewind(0)
-	if a.Len() != 0 || len(a.Bytes()) != 0 {
-		t.Errorf("rewind to 0: len %d", a.Len())
-	}
-	b := Make(make([]byte, 16, 64), math.MaxUint32)
-	b.Alloc(8, 8)
-	b.Rewind(16)
-	if b.Len() != 16 {
-		t.Errorf("rewind: len %d", b.Len())
-	}
+func arenaOf(n int) *Arena {
+	a := Make(make([]byte, n), 0)
+	return &a
 }
 
 func mustPanic(t *testing.T, what string, f func()) {
@@ -200,69 +21,167 @@ func mustPanic(t *testing.T, what string, f func()) {
 	f()
 }
 
-func panics(f func()) (p bool) {
-	defer func() { p = recover() != nil }()
-	f()
-	return false
+func TestCacheLines(t *testing.T) {
+	if reflect.TypeFor[uintptr]().Size() != 8 {
+		t.Skip("the sizes are for 64 bits")
+	}
+	for _, x := range []reflect.Type{reflect.TypeFor[Arena](), reflect.TypeFor[Call]()} {
+		if x.Size()%cacheLine != 0 {
+			t.Errorf("%v is %d bytes", x, x.Size())
+		}
+	}
+}
+
+func TestEnds(t *testing.T) {
+	a := arenaOf(64)
+	at, _ := a.Push(3, 1)
+	copy(a.Mem(at), "abc")
+	at, _ = a.Push(2, 1)
+	copy(a.Mem(at), "de")
+	if at != 59 || string(a.Mem(at)) != "deabc" || a.Len() != Reserved {
+		t.Fatalf("stack %q at %d, len %d", a.Mem(at), at, a.Len())
+	}
+	if at, ok := a.Push(8, 8); !ok || at != 48 {
+		t.Errorf("an aligned push at %d", at)
+	}
+	a.SetEnd(61)
+	if string(a.Mem(61)) != "abc" {
+		t.Errorf("pop: stack %q", a.Mem(61))
+	}
+	if at, ok := a.Alloc(48, 8); !ok || at != Reserved || a.Len() != 56 {
+		t.Errorf("alloc at %d, len %d", at, a.Len())
+	}
+	if at, ok := a.Alloc(5, 1); !ok || at != 56 {
+		t.Errorf("alloc of all that is free at %d, %v", at, ok)
+	}
+	if _, ok := a.Alloc(1, 1); ok {
+		t.Error("alloc in a full arena")
+	}
+	if _, ok := a.Push(1, 1); ok {
+		t.Error("push on a full arena")
+	}
+	mustPanic(t, "an alignment of 3", func() { a.Alloc(1, 3) })
+}
+
+func TestAllocZeroesStale(t *testing.T) {
+	a := arenaOf(24)
+	at, _ := a.Push(16, 1)
+	for i := range a.Mem(at) {
+		a.Mem(at)[i] = 0xff
+	}
+	a.SetEnd(24)
+	a.Alloc(1, 1)
+	if at, ok := a.Alloc(8, 8); !ok || at != 16 || binary.LittleEndian.Uint64(a.Mem(at)) != 0 || a.Buf()[9] != 0 {
+		t.Errorf("alloc over stale bytes: %x", a.Buf())
+	}
+}
+
+func TestNoMemory(t *testing.T) {
+	for _, a := range []*Arena{{}, arenaOf(0), arenaOf(7), arenaOf(8), Open(make([]byte, 16))} {
+		if _, ok := a.Alloc(1, 1); ok {
+			t.Errorf("alloc in %d bytes", len(a.Buf()))
+		}
+		if _, ok := a.Push(1, 1); ok {
+			t.Errorf("push on %d bytes", len(a.Buf()))
+		}
+	}
+	if _, ok := arenaOf(MaxListBytes+16).Alloc(MaxListBytes+1, 1); ok {
+		t.Error("alloc of 2^28 bytes")
+	}
 }
 
 func TestMem(t *testing.T) {
-	var a Arena
-	if !panics(func() { _ = a.Mem(0)[0] }) {
-		t.Error("unopened arena: Mem(0) read")
-	}
+	a := arenaOf(64)
 	at, _ := a.Alloc(4, 4)
 	copy(a.Bytes()[at:], "abcd")
-	d, _ := a.PushTop(4)
-	copy(a.TopAt(d), "wxyz")
-	if string(a.Mem(at)) != "abcd" || string(a.Mem(at+2)) != "cd" {
-		t.Errorf("values: %q", a.Mem(at))
+	d, _ := a.Push(4, 1)
+	if string(a.Mem(at+2)) != "cd" || len(a.Mem(d+1)) != 3 {
+		t.Errorf("values %q", a.Mem(at+2))
 	}
-	if !panics(func() { _ = a.Mem(a.Len())[0] }) {
-		t.Error("Mem(Len) read")
-	}
-	if string(a.Mem(-d)) != "wxyz" || string(a.Mem(-d+3)) != "z" {
-		t.Errorf("top: %q", a.Mem(-d))
-	}
-	if !panics(func() { _ = a.Mem(-(d + 1)) }) {
-		t.Error("distance past TopLen")
-	}
-	for range 10 {
-		a.Alloc(1000, 1)
-		if string(a.Mem(-d)) != "wxyz" {
-			t.Fatalf("after growth: %q", a.Mem(-d))
-		}
-	}
-	a.TruncateTop(0)
-	if !panics(func() { _ = a.Mem(-d) }) {
-		t.Error("popped item")
-	}
+	mustPanic(t, "Mem(Len)", func() { _ = a.Mem(a.Len())[0] })
+	a.SetEnd(64)
+	mustPanic(t, "a popped item", func() { _ = a.Mem(d) })
 }
 
 func TestCopyDownGather(t *testing.T) {
-	var a Arena
+	a := arenaOf(64)
 	for _, s := range []string{"ab", "cd", "ef"} {
-		d, _ := a.PushTop(2)
-		copy(a.TopAt(d), s)
+		at, _ := a.Push(2, 1)
+		copy(a.Mem(at), s)
 	}
-	p, ok := a.CopyDown(0, 3, 2, 2)
-	if !ok || string(a.Bytes()[p:p+6]) != "abcdef" {
-		t.Fatalf("CopyDown: %q", a.Bytes()[p:])
+	p, ok := a.CopyDown(64, 3, 2, 2)
+	if !ok || string(a.Mem(p)) != "abcdef" {
+		t.Fatalf("CopyDown: %q", a.Mem(p))
 	}
-	perm, _ := a.PushTop(8)
-	binary.LittleEndian.PutUint32(a.TopAt(perm), 6)
-	binary.LittleEndian.PutUint32(a.TopAt(perm)[4:], 2)
-	if p, ok = a.Gather(perm, 2, 2, 1); !ok || string(a.Bytes()[p:p+4]) != "efab" {
-		t.Fatalf("Gather: %q", a.Bytes()[p:])
+	perm, _ := a.Push(8, 1)
+	binary.LittleEndian.PutUint32(a.Mem(perm), 58)
+	binary.LittleEndian.PutUint32(a.Mem(perm)[4:], 62)
+	if p, ok = a.Gather(perm, 2, 2, 1); !ok || string(a.Mem(p)) != "efab" {
+		t.Fatalf("Gather: %q", a.Mem(p))
 	}
 	for _, f := range []func(uint32, uint32, uint32, uint32) (uint32, bool){a.CopyDown, a.Gather} {
 		if p, ok := f(0, 0, 2, 8); !ok || p != 8 {
 			t.Errorf("n == 0: %d %v", p, ok)
 		}
 	}
-	full := Make(make([]byte, 8, 16), 16)
-	d, _ := full.PushTop(6)
-	if _, ok := full.CopyDown(d-6, 1, 6, 1); ok || full.Len() != 8 {
-		t.Error("CopyDown past max")
+}
+
+// A text is one string at its end, whatever was added between its parts, also other texts. What was added stays.
+func TestText(t *testing.T) {
+	a := arenaOf(256)
+	write := func(w *Text, s string) {
+		if _, err := w.Write([]byte(s)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	join := func(w *Text, want string) uint32 {
+		t.Helper()
+		at, n, ok := w.Join()
+		if got := string(a.Bytes()[at:][:n]); !ok || got != want {
+			t.Errorf("text %q, %v, want %q", got, ok, want)
+		}
+		return at
+	}
+	a.Alloc(3, 1)
+	start := a.Len()
+	outer := a.NewText()
+	write(&outer, "one ")
+	write(&outer, "two ")
+	other, _ := a.Alloc(5, 8)
+	copy(a.Mem(other), "other")
+	inner := a.NewText()
+	write(&inner, "inner")
+	write(&outer, "three ")
+	write(&inner, "most")
+	join(&inner, "innermost")
+	write(&outer, "four")
+	join(&outer, "one two three four")
+	if string(a.Mem(other)[:5]) != "other" {
+		t.Errorf("a value reads %q", a.Mem(other)[:5])
+	}
+	a.SetLen(start)
+	whole := a.NewText()
+	write(&whole, "in place")
+	if at := join(&whole, "in place"); at != start || a.Len() != start+8 {
+		t.Errorf("a text in one piece at %d, and the values end at %d", at, a.Len())
+	}
+	none := a.NewText()
+	if at := join(&none, ""); at != 1 || a.Len() != start+8 {
+		t.Errorf("an empty text at %d, and the values end at %d", at, a.Len())
+	}
+}
+
+// No part is written of a write to a text that has no room for it, nor of a text that has none for its string.
+func TestTextTooLarge(t *testing.T) {
+	a := arenaOf(28)
+	w := a.NewText()
+	if _, err := w.Write(make([]byte, 21)); err != ErrTooLarge || a.Len() != Reserved {
+		t.Errorf("a write that has no room: %v, and the values end at %d", err, a.Len())
+	}
+	w.Write([]byte("abc"))
+	a.Alloc(1, 1)
+	w.Write([]byte("def"))
+	if _, _, ok := w.Join(); ok || a.Len() != 23 {
+		t.Errorf("a string that has no room: %v, and the values end at %d", ok, a.Len())
 	}
 }

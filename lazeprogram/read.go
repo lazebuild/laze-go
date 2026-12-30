@@ -49,7 +49,7 @@ func (m *machine) read(k uint8, t, off uint32, bits bool) (slot, bool) {
 
 // readIn is read of a box or an option.
 func (m *machine) readIn(k uint8, t, off uint32, bits bool) (slot, bool) {
-	b, mem := m.r.b, m.r.mems[k]
+	b, mem := m.r.b, m.mems[k]
 	var somes uint16
 	for {
 		n := &b.nodes[t]
@@ -82,7 +82,7 @@ func (m *machine) readIn(k uint8, t, off uint32, bits bool) (slot, bool) {
 // it gives: those of the boxes and options around it, and a list's or map's pointer and length. It
 // pays nothing, because it reads for a caller outside a run, or a value the run has paid to read.
 func (m *machine) peek(k uint8, t, off uint32) (s slot, somes, around uint32) {
-	b, mem := m.r.b, m.r.mems[k]
+	b, mem := m.r.b, m.mems[k]
 	t = b.data[t]
 	around = b.nodes[t].size
 	for {
@@ -115,7 +115,7 @@ func (m *machine) load(k uint8, how program.Load, t, off uint32) (slot, bool) {
 	if how == program.LoadGeneral {
 		return m.read(k, t, off, false)
 	}
-	return decode(m.r.mems[k], k, how, t, off), true
+	return decode(m.mems[k], k, how, t, off), true
 }
 
 // decode returns the value at off of memory k, whose bytes are mem, of a load that its bytes alone
@@ -164,7 +164,7 @@ func decode(mem []byte, k uint8, how program.Load, t, off uint32) slot {
 // valueAt returns the slot of the value at off of memory k of data node t, which is n, no box or
 // option. An enum or char is its bits if bits.
 func (m *machine) valueAt(k uint8, n *node, t, off uint32, bits bool) slot {
-	mem := m.r.mems[k]
+	mem := m.mems[k]
 	switch {
 	case bits && (n.kind == layout.NodeKindEnum || n.kind == layout.NodeKindChar):
 		return uintSlot(le(mem, off, n.size))
@@ -186,18 +186,16 @@ func (m *machine) text(s slot, buf *[4]byte) []byte {
 	var mem []byte
 	switch sp := s.b >> 32; {
 	case sp < spaceMems:
-		mem = m.r.mems[sp]
-	case sp == spaceText:
-		mem = m.buf
+		mem = m.mems[sp]
 	case sp == spaceInline:
 		binary.LittleEndian.PutUint32(buf[:], uint32(s.b))
-		return buf[:n]
+		return buf[:n:n]
 	case sp == m.r.p.space:
 		mem = m.r.p.mem
 	default:
 		mem = m.r.b.programs[sp-spaceProgram].mem
 	}
-	return mem[off : off+n]
+	return mem[off : off+n : off+n]
 }
 
 // item returns item i of a list, or the key of entry i of a map, paid for as read pays.
@@ -254,7 +252,7 @@ func (m *machine) start(l slot) uint32 {
 	if l.mark()&header == 0 {
 		return uint32(l.b)
 	}
-	return u32At(m.r.mems[l.mem()], uint32(l.b))
+	return u32At(m.mems[l.mem()], uint32(l.b))
 }
 
 // key returns the key of entry i of a map. A key in memory is a scalar or a string, so it is read
@@ -333,7 +331,7 @@ const (
 
 // findMem is find in a map in memory.
 func (m *machine) findMem(mp, k slot) (uint32, bool) {
-	b, mem := m.r.b, m.r.mems[mp.mem()]
+	b, mem := m.r.b, m.mems[mp.mem()]
 	e := uint32(mp.b >> 32)
 	kt, ko := b.field(e, 0)
 	var (

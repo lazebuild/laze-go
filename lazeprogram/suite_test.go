@@ -21,12 +21,23 @@ type programCase struct {
 	Type   string
 	Arena  string
 	Root   uint32
+	Limits limits
 	// Violations and Error are a check's, or Error a load's.
 	Violations []violation
 	Error      *struct{ Code, Path string }
 	Steps      uint64
-	Bytes      uint64
 	File       string
+}
+
+// limits are those of the arena that a case runs in.
+type limits struct{ Steps *uint64 }
+
+// steps returns the steps of the arena.
+func (l limits) steps() uint64 {
+	if l.Steps == nil {
+		return 1 << 24
+	}
+	return *l.Steps
 }
 
 // violation is a Violation copied out of a check, with the message eval_error if its rule failed to
@@ -41,35 +52,34 @@ func violationOf(v Violation) violation {
 	return f
 }
 
-// checked is what a check found and spent, as the suites write it.
+// checked is what a check found and the steps it took, as the suites write it.
 type checked struct {
 	Violations  []violation
 	Limit, Path string
 	Steps       uint64
-	Bytes       uint64
 }
 
-// runCheck checks v with r in work, as the suites write what it found.
-func runCheck(r *Rules, work *laze.Arena, v laze.Value) (checked, error) {
+// runCheck checks v with r in memory and steps, as the suites write what it found.
+func runCheck(r *Rules, memory []byte, steps uint64, v laze.Value) (checked, error) {
 	var got checked
-	var spent laze.Spent
-	for x, err := range (CheckOptions{Spent: &spent}).Check(r, work, v) {
+	a := laze.NewArena(memory, steps)
+	for x, err := range r.Check(a, v) {
 		var le *CheckError
 		switch {
 		case errors.As(err, &le):
-			got.Limit, got.Path = string(le.Limit), le.Path
+			got.Limit, got.Path = "cost_limit", le.Path
 		case err != nil:
 			return got, err
 		default:
 			got.Violations = append(got.Violations, violationOf(x))
 		}
 	}
-	got.Steps, got.Bytes = spent.Steps, spent.Bytes
+	got.Steps = steps - a.Steps()
 	return got, nil
 }
 
 // TestProgramSuite runs every case of laze/conformance/program but template.json on the machine.
-// The violations or limit, and the steps and bytes spent, must be those the suite records.
+// The violations or limit, and the steps taken, must be those the suite records.
 func TestProgramSuite(t *testing.T) {
 	files, err := filepath.Glob("../.laze/conformance/program/*.json")
 	if err == nil && len(files) == 0 {
@@ -126,7 +136,7 @@ func TestProgramSuite(t *testing.T) {
 	if fails > 0 {
 		t.Errorf("%d of %d cases fail", fails, n)
 	}
-	t.Logf("%d cases, none skipped", n)
+	t.Logf("%d cases", n)
 }
 
 // loadCase links c.File as generated code does, and returns how its error disagrees with the suite's, or
@@ -149,18 +159,17 @@ func runCase(t *testing.T, l *laze.Linked, c *programCase) string {
 		t.Fatalf("no type %s", c.Type)
 	}
 	raw := lazetest.Unhex(t, c.Arena)
-	a := laze.MakeArena(raw, uint32(len(raw)))
-	v := laze.Value{Type: ty, View: laze.View{Arena: &a, Offset: c.Root}}
-	var work laze.Arena
+	v := laze.Value{Type: ty, View: laze.View{Arena: laze.OpenArena(raw), Offset: c.Root}}
+	memory := make([]byte, 1<<20)
 	r, err := NewRules(ty)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := runCheck(r, &work, v)
+	got, err := runCheck(r, memory, c.Limits.steps(), v)
 	if err != nil {
 		return err.Error()
 	}
-	want := checked{Violations: c.Violations, Steps: c.Steps, Bytes: c.Bytes}
+	want := checked{Violations: c.Violations, Steps: c.Steps}
 	if c.Error != nil {
 		want.Limit, want.Path = c.Error.Code, c.Error.Path
 	}
@@ -170,11 +179,12 @@ func runCase(t *testing.T, l *laze.Linked, c *programCase) string {
 	if !reflect.DeepEqual(got, want) {
 		return fmt.Sprintf("got %+v, want %+v", got, want)
 	}
-	// A check that finds nothing allocates nothing once the work arena has grown. Averaging
+	// A check that finds nothing allocates nothing. Averaging
 	// over 10 runs hides only an allocation of another goroutine of the process.
 	if len(got.Violations) == 0 && got.Limit == "" {
+		work := laze.NewArena(memory, 1<<30)
 		if n := testing.AllocsPerRun(10, func() {
-			for range r.Check(&work, v) {
+			for range r.Check(work, v) {
 			}
 		}); n > 0 {
 			return fmt.Sprintf("%v allocations", n)

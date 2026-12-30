@@ -6,13 +6,12 @@ import (
 	"laze.build/laze"
 	"laze.build/laze/internal/lazetest"
 	"laze.build/laze/internal/linked/api"
-	"laze.build/laze/lazejson"
 )
 
 // TestBuilders builds a shelf through linked builders: a list of api books, one with tags and one
 // zero, and a map whose repeated key drops an entry with its tags.
 func TestBuilders(t *testing.T) {
-	a := new(laze.Arena)
+	a := lazetest.Arena()
 	str := func(s string) laze.String { return lazetest.Must(a.NewString(s)) }
 	s := lazetest.Must(NewShelf(a))
 	s.SetName(str("fiction"))
@@ -35,15 +34,15 @@ func TestBuilders(t *testing.T) {
 	e.SetFormat(api.FormatEbook)
 	s.SetByIsbn(lazetest.Must(m.Finish()))
 	s.SetShort(str("sf"))
-	if _, err := laze.Validate(new(laze.Arena), s.VALUE()); err != nil {
+	if err := laze.Validate(lazetest.Arena(), s.VALUE()); err != nil {
 		t.Fatal(err)
 	}
-	out, err := new(lazejson.Codec).MarshalAppend(nil, new(laze.Arena), s.VALUE())
+	out, err := lazetest.JSON(s.VALUE())
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := `{"name":"fiction","books":[{"title":"Dune","tags":["sf"],"format":"paper"},{"title":"","tags":[],"format":"paper"}],"byIsbn":{"9780441013593":{"title":"Dune","tags":[],"format":"ebook"}},"short":"sf"}`
-	if string(out) != want {
+	if out != want {
 		t.Errorf("got  %s\nwant %s", out, want)
 	}
 	if l := s.Books().At(1).Tags().L; l.Offset() != 0 || l.Len() != 0 {

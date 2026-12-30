@@ -11,6 +11,7 @@ import (
 
 	"laze.build/laze"
 	"laze.build/laze/internal/layout"
+	"laze.build/laze/internal/lazetest"
 	meta "laze.build/laze/internal/schema"
 	"laze.build/laze/lazejson"
 )
@@ -128,37 +129,34 @@ func TestNameHash(t *testing.T) {
 // typ returns type i of m.
 func typ(m *laze.Linked, i uint32) laze.Type { return laze.Type{Linked: m, Index: i} }
 
-// codec is the JSON codec of one type, as the tests call it, with working memory of its own.
+// codec is the JSON codec of one type, as the tests call it on a text in memory. It has a reader and an arena
+// of its own for the text.
 type codec struct {
 	t    laze.Type
-	c    *lazejson.Codec
-	work *laze.Arena
+	in   *bytes.Reader
+	text *laze.Arena
 }
 
-func newCodec(m *laze.Linked, ty uint32) codec {
-	return codec{typ(m, ty), new(lazejson.Codec), new(laze.Arena)}
-}
+func codecOf(t laze.Type) codec { return codec{t, new(bytes.Reader), lazetest.Arena()} }
+
+func newCodec(m *laze.Linked, ty uint32) codec { return codecOf(typ(m, ty)) }
 
 func (c codec) Unmarshal(in []byte, a *laze.Arena) (laze.Value, error) {
-	return c.c.Unmarshal(c.t, in, a)
+	c.in.Reset(in)
+	return lazejson.Unmarshal(a, c.t, c.in)
 }
 
-func (c codec) UnmarshalRead(r io.Reader, a *laze.Arena) (laze.Value, error) {
-	return c.c.UnmarshalRead(c.t, r, c.work, a)
+// Marshal returns the text of v, which the next call overwrites.
+func (c codec) Marshal(v laze.Value) ([]byte, error) {
+	c.text.Reset()
+	text, err := c.text.NewText(func(w io.Writer) error { return lazejson.Marshal(w, c.text, v) })
+	return text.Bytes(), err
 }
 
-func (c codec) MarshalWrite(w io.Writer, v laze.Value) error { return c.c.MarshalWrite(w, c.work, v) }
-
-func (c codec) Marshal(v laze.Value) ([]byte, error) { return c.c.MarshalAppend(nil, c.work, v) }
-
-func (c codec) MarshalAppend(dst []byte, v laze.Value) ([]byte, error) {
-	return c.c.MarshalAppend(dst, c.work, v)
-}
-
-// TestCodecConcurrent runs one schema on several goroutines, each with a Codec of its own.
-func TestCodecConcurrent(t *testing.T) {
-	c := codec{meta.TypeSchema, new(lazejson.Codec), new(laze.Arena)}
-	v, err := c.Unmarshal(schemaJSON(t), new(laze.Arena))
+// TestConcurrent runs one schema on several goroutines, each with an arena of its own.
+func TestConcurrent(t *testing.T) {
+	c := codecOf(meta.TypeSchema)
+	v, err := c.Unmarshal(schemaJSON(t), lazetest.Arena())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,9 +167,8 @@ func TestCodecConcurrent(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			c := codec{meta.TypeSchema, new(lazejson.Codec), new(laze.Arena)}
-			a := new(laze.Arena)
-			var out []byte
+			c := codecOf(meta.TypeSchema)
+			a := lazetest.Arena()
 			for range 20 {
 				a.Reset()
 				v, err := c.Unmarshal(schemaJSON(t), a)
@@ -179,7 +176,7 @@ func TestCodecConcurrent(t *testing.T) {
 					t.Error(err)
 					return
 				}
-				if out, err = c.MarshalAppend(out[:0], v); err != nil || !bytes.Equal(out, want) {
+				if out, err := c.Marshal(v); err != nil || !bytes.Equal(out, want) {
 					t.Errorf("encode: %v", err)
 					return
 				}

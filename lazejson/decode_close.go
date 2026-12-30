@@ -9,38 +9,52 @@ import (
 
 func (d *decoder) closeMap() fault {
 	fr := d.fr
-	n := fr.count
-	if d.a.TopLen() != fr.base+n*(fr.next+4) {
-		panic("laze: map staging out of step")
-	}
-	perm, e := d.push(4*n, fr.at)
+	pair, e := d.gather(fr.aux, fr.count, fr.op == opEntries)
 	if !e.Ok() {
 		return e
 	}
-	words := d.a.TopAt(perm)[:4*n]
-	for i := range n {
-		order.SetWord(words, i, fr.base+(i+1)*(fr.next+4))
-	}
-	if e := d.arrange(perm, n, fr.aux, fr.op == opEntries); !e.Ok() {
-		return e
-	}
-	pair, e := d.copyEntries(perm, n, fr.aux, fr.at)
-	if !e.Ok() {
-		return e
-	}
-	d.put(fr.slot(), pair, 8)
+	d.put(fr.off, pair, 8)
 	d.close(fr.base)
 	return fault{}
 }
 
-// arrange checks the staged entries of type e at the distances in the n words at perm for a
-// repeated key. Ascending keys, the common case, take one pass. Otherwise the words are sorted by
-// (key, distance), in place for a map, or in a copy when keep keeps input order. Distances grow
-// in input order, so the order is total.
+// gather checks the n entries of type e staged from the frame's base for a repeated key, and copies them
+// into one allocation, in key order, or with keep in input order. It returns the list or map's inline bits.
+func (d *decoder) gather(e, n uint32, keep bool) (uint64, fault) {
+	fr := &d.fr
+	size, align := d.node(e).size(), d.node(e).align()
+	if d.a.End() != fr.base-n*(size+4) {
+		panic("laze: entry staging out of step")
+	}
+	perm, err := d.push(4*n, fr.at)
+	if !err.Ok() {
+		return 0, err
+	}
+	words := d.buf[perm : perm+4*n]
+	for i := range n {
+		order.SetWord(words, i, fr.base-(i+1)*(size+4))
+	}
+	if err := d.arrange(perm, n, e, keep); !err.Ok() {
+		return 0, err
+	}
+	if uint64(n)*uint64(size) > arena.MaxListBytes {
+		return 0, fault{codeTooLarge, fr.at}
+	}
+	p, ok := d.a.Gather(perm, n, size, align)
+	if !ok {
+		return 0, fault{codeTooLarge, d.at(fr.at)}
+	}
+	return uint64(p) | uint64(n)<<32, fault{}
+}
+
+// arrange checks the staged entries of type e at the offsets in the n words at perm for a repeated key.
+// Ascending keys, the common case, take one pass. Otherwise the words are sorted by (key, offset), in
+// place for a map, or in a copy when keep keeps input order. A later entry has a lower offset, so the
+// order is total.
 func (d *decoder) arrange(perm, n, e uint32, keep bool) fault {
 	path := d.t.keyPath(e)
-	keyOf := func(w uint32) key { return path.key(d.a.Bytes(), d.a.TopAt(w)) }
-	words := d.a.TopAt(perm)[:4*n]
+	keyOf := func(w uint32) key { return path.key(d.buf, d.buf[w:]) }
+	words := d.buf[perm : perm+4*n]
 	ascending := true
 	for i := uint32(1); i < n && ascending; i++ {
 		ascending = order.Compare(keyOf(order.Word(words, i-1)), keyOf(order.Word(words, i))) < 0
@@ -54,45 +68,31 @@ func (d *decoder) arrange(perm, n, e uint32, keep bool) fault {
 		if !err.Ok() {
 			return err
 		}
-		copy(d.a.TopAt(s)[:4*n], d.a.TopAt(perm)[:4*n])
+		copy(d.buf[s:], words)
 		sorted = s
 	}
-	words = d.a.TopAt(sorted)[:4*n]
+	words = d.buf[sorted : sorted+4*n]
 	order.Sort(words, func(a, b uint32) bool {
 		c := order.Compare(keyOf(a), keyOf(b))
-		return c < 0 || c == 0 && a < b
+		return c < 0 || c == 0 && a > b
 	})
-	if w, ok := firstRepeat(words, keyOf); ok {
-		return fault{codeDuplicateKey, le32(d.mem(slot{spaceTop, w}.plus(d.node(e).size())))}
+	if w, ok := firstRepeat(words, keyOf, func(a, b uint32) bool { return a > b }); ok {
+		return fault{codeDuplicateKey, le32(d.buf[w+d.node(e).size():])}
 	}
-	d.a.TruncateTop(perm)
+	d.a.SetEnd(perm)
 	return fault{}
-}
-
-// copyEntries copies the entries of type e at the distances in the n words at perm, in that
-// order, into one allocation, returning the list or map's inline bits.
-func (d *decoder) copyEntries(perm, n, e, at uint32) (uint64, fault) {
-	size, align := d.node(e).size(), d.node(e).align()
-	if uint64(n)*uint64(size) > arena.MaxListBytes {
-		return 0, fault{codeTooLarge, at}
-	}
-	p, ok := d.a.Gather(perm, n, size, align)
-	if !ok {
-		return 0, fault{codeTooLarge, d.at(at)}
-	}
-	return uint64(p) | uint64(n)<<32, fault{}
 }
 
 // closeRecord finishes the rest field, which reports the first repeated key, or else reports a
 // repeated field. Then it visits only the unseen fields, a byte of the seen bitset at a time.
 func (d *decoder) closeRecord() fault {
 	fr := d.fr
-	bits := slot{spaceTop, fr.base}
+	bits := fr.base
 	n, ri := uint32(0), none
 	if fr.ty != none {
 		r := d.node(fr.ty)
 		n, ri = r.fieldCount(), r.rest()
-		if fr.op == opTagged && d.mem(bits)[n/8]>>(n%8)&1 == 0 {
+		if fr.op == opTagged && d.buf[bits+n/8]>>(n%8)&1 == 0 {
 			panic("laze: tag not seen")
 		}
 	}
@@ -106,7 +106,7 @@ func (d *decoder) closeRecord() fault {
 		return fault{codeDuplicateKey, fr.dup}
 	}
 	for i := uint32(0); i < n; {
-		b := d.mem(bits)[i/8]
+		b := d.buf[bits+i/8]
 		if i%8 == 0 && b == 0xff {
 			i += 8
 			continue
@@ -119,7 +119,11 @@ func (d *decoder) closeRecord() fault {
 		}
 		i++
 	}
-	d.close(fr.base - fr.bitsetLen(n))
+	d.close(fr.base + fr.bitsetLen(n))
+	if fr.kept {
+		// The stack goes on from before what the look ahead kept.
+		d.a.SetEnd(le32(d.buf[d.a.End():]))
+	}
 	return fault{}
 }
 
@@ -130,59 +134,34 @@ func (d *decoder) absent(r node, i uint32) fault {
 	if d.node(d.t.unboxed(f.ty)).kind() != meta.KindOption {
 		return fault{codeMissingField, fr.at}
 	}
-	_, s, e := d.unbox(f.ty, fr.slot().plus(f.offset), fr.at)
-	if e.Ok() && d.mem(s)[0] != 0 {
+	_, s, e := d.unbox(f.ty, fr.off+f.offset, fr.at)
+	if e.Ok() && d.buf[s] != 0 {
 		panic("laze: unseen option not zero")
 	}
 	return e
 }
 
-// finishRest gathers the staged entries of the rest field, checks them as a map or entries list,
-// and writes the field. It reports the first member that repeats a key, a field's or an entry's.
-// Each word pushed is below the last, so the gathered words are reversed into input order.
+// finishRest gathers the staged entries of the rest field as a map or entries list, and writes the field.
+// It reports the first member that repeats a key, a field's or an entry's.
 func (d *decoder) finishRest(f field) fault {
 	fr := d.fr
 	u := d.node(d.t.unboxed(f.ty))
 	e := d.t.elem(u)
-	size := d.node(e).size()
-	top := d.a.TopLen()
-	o, n := fr.base, uint32(0)
-	for o < top {
-		w, err := d.push(4, fr.at)
-		if !err.Ok() {
-			return err
-		}
-		d.put(slot{spaceTop, w}, uint64(o+4+size), 4)
-		n++
-		o += 4 + size
-	}
-	if o != top {
-		panic("laze: rest staging out of step")
-	}
-	perm := top + 4*n
-	words := d.a.TopAt(perm)[:4*n]
-	for i := range n / 2 {
-		order.SwapWords(words, i, n-1-i)
-	}
-	err := d.arrange(perm, n, e, u.kind() == meta.KindList)
-	if fr.dup != 0 {
-		if err.Code == codeDuplicateKey {
-			return fault{codeDuplicateKey, min(err.Offset, fr.dup)}
-		}
+	top := d.a.End()
+	pair, err := d.gather(e, (fr.base-top)/(d.node(e).size()+4), u.kind() == meta.KindList)
+	switch {
+	case fr.dup != 0 && err.Code == codeDuplicateKey:
+		return fault{codeDuplicateKey, min(err.Offset, fr.dup)}
+	case !err.Ok():
+		return err
+	case fr.dup != 0:
 		return fault{codeDuplicateKey, fr.dup}
 	}
-	if !err.Ok() {
-		return err
-	}
-	pair, err := d.copyEntries(perm, n, e, fr.at)
-	if !err.Ok() {
-		return err
-	}
-	_, s, err := d.unbox(f.ty, fr.slot().plus(f.offset), fr.at)
+	_, s, err := d.unbox(f.ty, fr.off+f.offset, fr.at)
 	if !err.Ok() {
 		return err
 	}
 	d.put(s, pair, 8)
-	d.a.TruncateTop(top)
+	d.a.SetEnd(top)
 	return fault{}
 }

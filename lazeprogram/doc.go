@@ -1,7 +1,6 @@
 // Package lazeprogram runs the programs of schemas and template sets natively (laze
 // spec/program.md). It checks values against their schemas' $rules and renders template sets, in a
-// work arena the caller owns. A check or render spends the same steps and bytes in Go, Rust and
-// TypeScript.
+// laze.Arena of the caller's. A check or render spends the same steps in Go, Rust and TypeScript.
 //
 // # Rules
 //
@@ -25,8 +24,8 @@
 //
 //	rules, err := lazeprogram.NewRules(userType)
 //	...
-//	var work laze.Arena
-//	for v, err := range rules.Check(&work, user) {
+//	a := laze.NewArena(make([]byte, 64<<10), 5<<20)
+//	for v, err := range rules.Check(a, user) {
 //		if err != nil {
 //			return err
 //		}
@@ -38,46 +37,44 @@
 // A set is compiled once, to a .laze file, by lazeschema.CompileSet. LoadSet loads the file with the
 // packages it names. Instantiate links the set to an implementation of each interface it imports,
 // host code or another set's export, and reads the values it uses. An Export of the instance is a
-// laze.Implementation, so the client that templates/go writes for its interface renders its funcs:
+// laze.Implementation, so the code that templates/go writes for its interface renders its funcs:
 //
-//	set, err := lazeprogram.LoadSet(file, shop)
+//	set, err := lazeprogram.LoadSet(file, &shop.Compiled)
 //	...
-//	in, err := lazeprogram.Instantiate(ctx, set, site)
+//	in, err := lazeprogram.Instantiate(ctx, a, set, site)
 //	...
 //	export, _ := in.Export("pages")
-//	pages, err := shop.NewPagesClient(export)
+//	pages, err := shop.NewPages(export)
 //	...
-//	var out laze.Arena
-//	call := &laze.Call{Out: &out} // one for each goroutine, reused
-//	err = pages.Order(ctx, order, w, call)
+//	err = pages.Order(ctx, a, order, w)
 //
-// Without generated code, Export.Render renders a func by its index, with its arguments as laze.Args.
+// Without generated code, laze.Call renders a func by its index, with its arguments as a []laze.Arg.
 //
 // A set compiled in lazeschema.HTML mode writes HTML, with each hole escaped for its context. Its
-// funcs take one more sink, a laze.ArgValues of a lazehtml.Report for each value that a filter
+// funcs take one more sink, a laze.Values of a lazehtml.Report for each value that a filter
 // replaced. laze's spec/template.md describes the language.
 //
 // Host code of an imported interface is a laze.Implementation. For a package's interfaces,
 // templates/go writes a Go interface and an ImplementX func that makes one of it.
 //
-// # Limits
+// # Memory and steps
 //
-// A check or render has limits on its steps and on the bytes it builds, laze.UntrustedLimits of the
-// size of its values unless its caller gives others. Past one it fails with a *CheckError, a
-// *RenderError or, for a client, a *laze.CallError. In each, errors.As finds the laze.Limit.
+// NewRules, LoadSet and Instantiate allocate their tables once, and Rules, Set and Instance are safe for
+// concurrent use, each goroutine with an arena of its own. Everything that a check or a render needs is taken from
+// its arena: it fails with laze.ErrTooLarge if the arena has no room, and with laze.ErrCostLimit if the arena has
+// no steps left. Host code gets the same arena, so it takes from the same memory and the same steps.
 //
-// # Memory
+// A record, a list or a map that a render passes to host code, gets from it, or writes as JSON, takes a step for each
+// byte of it. So in a loop, pass the item and not the whole order.
 //
-// NewRules, LoadSet and Instantiate allocate their tables once, and Rules, Set and Instance are
-// safe for concurrent use. A check or render runs in the free space of its work arena, which keeps
-// what the run needs from one run to the next, so one in an arena that has run as much allocates
-// nothing but an error. Use a work arena for each goroutine, apart from the arenas that hold
-// values. The bytes and the values that a sink gets are valid until it returns.
+// Reading a value takes no memory, and most checks and renders fit in 1 KiB. More is needed only for what they
+// build and hold: a string or a list that an expression makes, a result of host code, and the output of a call
+// that is a value, as in {% let card = shop.card(book) %}. A page may be longer than the arena, as its output
+// leaves in pieces.
 //
-// # Panics
+// A check or a render allocates nothing but an error. The arena itself allocates a little for the first of them,
+// and for the first call at each depth, and keeps it.
 //
-// Check and Render panic, as a programmer error, if a check or render runs in their work arena
-// already, as when a sink, or the body of a loop over violations, uses the arena of the run it is in.
-// A panic in an implementation, a sink or a loop body propagates unchanged and leaves the work arena
-// ready for the next run.
+// What a sink adds to the arena stays after the render, as does what a func without a result adds. The bytes and
+// the values that a sink gets are valid until it returns.
 package lazeprogram

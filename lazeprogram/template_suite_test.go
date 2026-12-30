@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -34,11 +32,12 @@ type templateCase struct {
 	Name, Set, Func string
 	Args            []json.RawMessage
 	Answers         map[string]json.RawMessage
-	Limits          map[string]uint64
+	Links           map[string]string
+	Limits          struct{ Steps *uint64 }
 	Filtered        []string
 	Output          *string
 	Error           *string
-	Steps, Bytes    *uint64
+	Steps           *uint64
 }
 
 // templateSet is a set of a suite file: its package's document, and its sources by label.
@@ -49,30 +48,20 @@ type templateSet struct {
 }
 
 // rendered is what a case gives, as the suite writes it: its output and filtered values, or its
-// error, and what the render spent if it reached the machine.
+// error, and the steps the render took if it reached the machine.
 type rendered struct {
 	Output   string
 	Filtered []string
 	Error    string
-	Spent    *laze.Spent
+	Steps    *uint64
 }
 
-// schemaDocs returns the schema documents in dir and the directories in it, by package name.
+// schemaDocs returns the schema documents in dir, by package name.
 func schemaDocs(t *testing.T, dir string) map[string][]byte {
 	docs := map[string][]byte{}
-	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || filepath.Ext(p) != ".json" {
-			return err
-		}
-		text, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
+	for _, p := range lazetest.Must(filepath.Glob(filepath.Join(dir, "*.json"))) {
+		text := lazetest.Must(os.ReadFile(p))
 		docs[packageOf(t, text)] = text
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 	return docs
 }
@@ -89,8 +78,8 @@ func packageOf(t *testing.T, doc []byte) string {
 
 // TestTemplateSuite runs laze/conformance/template. Each set compiles with
 // lazeschema.CompileSet, LoadSet loads it, Instantiate links it to a host that gives the case's
-// answers, and its export renders. The output, filtered values, error, steps and bytes must be the
-// case's.
+// answers or to the export of another set, and its export renders. The output, filtered values, error and
+// steps must be the case's.
 func TestTemplateSuite(t *testing.T) {
 	dir := filepath.Join(conformance, "template")
 	paths, err := filepath.Glob(filepath.Join(dir, "*.json"))
@@ -119,38 +108,44 @@ func TestTemplateSuite(t *testing.T) {
 			t.Fatalf("%s: %v", p, err)
 		}
 		sets := map[string]*compiled{}
+		compile := func(name string) *compiled {
+			if sets[name] == nil {
+				s := suite.Sets[name]
+				sets[name] = compileSet(t, docs, &s)
+			}
+			return sets[name]
+		}
 		for _, c := range suite.Cases {
 			n++
 			name := filepath.Base(p) + ": " + c.Name
-			want := rendered{Filtered: c.Filtered}
-			switch {
-			case c.Output != nil:
-				want.Output = *c.Output
-			case c.Error != nil:
-				want.Error = *c.Error
-			}
-			if c.Steps != nil {
-				want.Spent = &laze.Spent{Steps: *c.Steps, Bytes: *c.Bytes}
-			}
-			if sets[c.Set] == nil {
-				s := suite.Sets[c.Set]
-				sets[c.Set] = compileSet(t, docs, &s)
-			}
-			got := run(t, sets[c.Set], &c)
+			got, want := run(t, compile, &c), c.want()
 			if !reflect.DeepEqual(got, want) {
 				errs = append(errs, fmt.Sprintf("%s: got %s, want %s", name, show(got), show(want)))
 			}
 		}
 	}
+	t.Logf("%d cases", n)
 	if len(errs) > 0 {
 		t.Errorf("%d of %d cases fail:\n%s", len(errs), n, strings.Join(errs, "\n"))
 	}
 }
 
+// want returns what the render of c gives.
+func (c *templateCase) want() rendered {
+	r := rendered{Filtered: c.Filtered, Steps: c.Steps}
+	if c.Output != nil {
+		r.Output = *c.Output
+	}
+	if c.Error != nil {
+		r.Error = *c.Error
+	}
+	return r
+}
+
 func show(r rendered) string {
 	s := fmt.Sprintf("{output %q filtered %q error %q", r.Output, r.Filtered, r.Error)
-	if r.Spent != nil {
-		s += fmt.Sprintf(" spent %d steps %d bytes", r.Spent.Steps, r.Spent.Bytes)
+	if r.Steps != nil {
+		s += fmt.Sprintf(" %d steps", *r.Steps)
 	}
 	return s + "}"
 }
@@ -196,28 +191,45 @@ func compileSet(t *testing.T, docs map[string][]byte, s *templateSet) *compiled 
 	return &compiled{set: set}
 }
 
-// run runs case c of the set s compiled to.
-func run(t *testing.T, s *compiled, c *templateCase) rendered {
+// run runs case c, whose sets compile gives by name.
+func run(t *testing.T, compile func(name string) *compiled, c *templateCase) rendered {
 	failed := func(err error) rendered { return rendered{Error: err.Error()} }
-	if s.err != nil {
-		return failed(s.err)
-	}
-	set := s.set
-	var impls []laze.Implementation
-	for _, i := range set.Imports() {
-		impls = append(impls, &host{i, c.Answers})
-	}
 	ctx := context.Background()
-	in, err := lazeprogram.Instantiate(ctx, set, impls...)
+	// export links the set name to impls, and returns its export of iface.
+	export := func(name, iface string, impls ...laze.Implementation) (*lazeprogram.Export, error) {
+		s := compile(name)
+		if s.err != nil {
+			return nil, s.err
+		}
+		for _, i := range s.set.Imports() {
+			if !slices.ContainsFunc(impls, func(x laze.Implementation) bool { return x.Interface().Name() == i.Name() }) {
+				impls = append(impls, &host{i, c.Answers})
+			}
+		}
+		in, err := lazeprogram.Instantiate(ctx, lazetest.Arena(), s.set, impls...)
+		if err != nil {
+			return nil, err
+		}
+		x, ok := in.Export(iface)
+		if !ok {
+			t.Fatalf("no export %s", iface)
+		}
+		return x, nil
+	}
+	var impls []laze.Implementation
+	for iface, name := range c.Links {
+		x, err := export(name, iface)
+		if err != nil {
+			t.Fatal(err)
+		}
+		impls = append(impls, x)
+	}
+	iface, fn, _ := strings.Cut(c.Func, ".")
+	x, err := export(c.Set, iface, impls...)
 	if err != nil {
 		return failed(err)
 	}
-	iface, fn, _ := strings.Cut(c.Func, ".")
-	export, ok := in.Export(iface)
-	if !ok {
-		t.Fatalf("no export %s", iface)
-	}
-	i := export.Interface()
+	i := x.Interface()
 	member, ok := i.Member(fn)
 	if !ok {
 		return failed(errors.New(iface + " has no func " + fn))
@@ -226,154 +238,71 @@ func run(t *testing.T, s *compiled, c *templateCase) rendered {
 	if err != nil {
 		return failed(err)
 	}
-	var o lazeprogram.RenderOptions
-	if c.Limits != nil {
-		var n uint64
-		_, hasSteps := c.Limits["steps"]
-		_, hasBytes := c.Limits["bytes"]
-		if !hasSteps || !hasBytes {
-			for j, a := range args {
-				pt := i.ParamType(member, uint32(j))
-				n += 8 + size(t, a, pt)
-			}
-		}
-		l := laze.UntrustedLimits(n)
-		for k, v := range c.Limits {
-			switch k {
-			case "steps":
-				l.Steps = v
-			case "bytes":
-				l.Bytes = v
-			case "output":
-				l.Output = uint32(v)
-			case "depth":
-				l.Depth = uint32(v)
-			}
-		}
-		o.Limits = &l
+	limit := uint64(1 << 24)
+	if c.Limits.Steps != nil {
+		limit = *c.Limits.Steps
 	}
-	var spent laze.Spent
-	o.Spent = &spent
+	a := laze.NewArena(make([]byte, 1<<20), limit)
 	var got rendered
 	var out bytes.Buffer
-	var work laze.Arena
-	args = append(args, sinks(i, member, len(args), &out, func(v laze.View) error {
-		got.Filtered = append(got.Filtered, lazehtml.Report{VIEW: v}.String())
-		return nil
-	})...)
-	switch err := o.Render(ctx, export, &work, member, args); {
+	args = append(args, laze.Arg{Stream: &out})
+	if i.ParamType(member, i.Params(member)-1).Pass() == laze.PassValues {
+		args = append(args, laze.Arg{Stream: laze.ValuesFunc(func(v laze.View) error {
+			got.Filtered = append(got.Filtered, lazehtml.Report{VIEW: v}.String())
+			return nil
+		})})
+	}
+	_, err = laze.Call(ctx, a, x, member, args)
+	switch {
 	case errors.Is(err, laze.ErrTooLarge):
-		t.Fatal("the work arena is unbounded")
+		t.Fatal("the arena is too small")
 	case err != nil:
 		got = rendered{Error: err.Error()}
 	default:
 		got.Output = out.String()
 	}
-	got.Spent = &spent
+	steps := limit - a.Steps()
+	got.Steps = &steps
 	return got
-}
-
-// sinks returns the arguments of the sinks that member of i takes after the first n: one of its output,
-// out, and for a set that writes HTML one of its reports.
-func sinks(i laze.Interface, member uint32, n int, out io.Writer, reports laze.ValuesFunc) []laze.Arg {
-	args := []laze.Arg{{Kind: laze.ArgSink, Sink: out}}
-	if p := i.Params(member); p > 0 && i.ParamType(member, p-1).ArgKind() == laze.ArgValues {
-		args = append(args, laze.Arg{Kind: laze.ArgValues, Values: reports})
-	}
-	return args
-}
-
-// size returns the size of a past its 8, for the untrusted limits (spec/template.md Values).
-func size(t *testing.T, a laze.Arg, pt laze.Type) uint64 {
-	switch a.Kind {
-	case laze.ArgText, laze.ArgBytes:
-		return uint64(len(a.Bytes))
-	case laze.ArgValue, laze.ArgList, laze.ArgBox:
-		// The JSON decoder writes the value whole at Reserved, a list's header and a box's pointer too.
-		at := a.Value
-		if a.Kind == laze.ArgList {
-			at = a.List.View()
-		}
-		at.Offset = laze.Reserved
-		var work laze.Arena
-		n, err := laze.Validate(&work, laze.Value{Type: pt, View: at})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	return 0
 }
 
 // nodeOf returns the layout node of the data node of t.
 func nodeOf(t laze.Type) layout.Node { return meta.NodeOf(t.Deref()) }
 
-// decodeArgs returns the arguments of member of i that the JSON values args give. An argument past
-// the params is a scalar 0.
-func decodeArgs(i laze.Interface, member uint32, args []json.RawMessage) ([]laze.Arg, error) {
-	out := make([]laze.Arg, len(args))
+// decodeArgs returns the arguments of member of i that the JSON values args give.
+func decodeArgs(i laze.Interface, member uint32, args []json.RawMessage) (out []laze.Arg, err error) {
 	for j, v := range args {
-		if uint32(j) >= i.Params(member) {
-			continue
+		x, err := decodeArg(lazetest.Arena(), i.ParamType(member, uint32(j)), v)
+		if err != nil {
+			return nil, fmt.Errorf("argument %d: %w", j+1, err)
 		}
-		t := i.ParamType(member, uint32(j))
-		decode := func(a *laze.Arena) (laze.Value, error) {
-			x, err := new(lazejson.Codec).Unmarshal(t, v, a)
-			var je *lazejson.Error
-			if errors.As(err, &je) {
-				return x, fmt.Errorf("argument %d: %s at %s", j+1, je.Code, strconv.Quote(je.Pointer))
-			}
-			return x, err
-		}
-		a := laze.Arg{Kind: t.ArgKind()}
-		switch a.Kind {
-		case laze.ArgText:
-			var made string
-			if v[0] == '{' {
-				made = construct(t, v)
-			} else if err := json.Unmarshal(v, &made); err != nil {
-				return nil, err
-			}
-			a.Bytes = []byte(made)
-		case laze.ArgBytes:
-			var xs []uint8
-			if err := json.Unmarshal(v, &xs); err != nil {
-				return nil, err
-			}
-			a.Bytes = xs
-		case laze.ArgScalar:
-			var scratch laze.Arena
-			x, err := decode(&scratch)
-			if err != nil {
-				return nil, err
-			}
-			a.Bits = bitsAt(x)
-		default:
-			x, err := decode(new(laze.Arena))
-			if err != nil {
-				return nil, err
-			}
-			switch a.Kind {
-			case laze.ArgList:
-				a.List = x.View.List(0)
-			case laze.ArgBox:
-				a.Value = x.View.Deref()
-			default:
-				a.Value = x.View
-			}
-		}
-		out[j] = a
+		out = append(out, x)
 	}
 	return out, nil
 }
 
-// bitsAt returns the bits of the scalar x.
-func bitsAt(x laze.Value) uint64 {
-	var bits uint64
-	for q := range nodeOf(x.Type).Size() {
-		bits |= uint64(x.View.U8(q)) << (8 * q)
+// decodeArg returns the value of type t that the JSON v gives, in a.
+func decodeArg(a *laze.Arena, t laze.Type, v json.RawMessage) (laze.Arg, error) {
+	if nodeOf(t).Kind() == layout.NodeKindTrusted {
+		x, err := a.NewString(construct(t, v))
+		return x.Arg(), err
 	}
-	return bits
+	x, err := lazejson.Unmarshal(a, t, bytes.NewReader(v))
+	var je *lazejson.Error
+	if errors.As(err, &je) {
+		return laze.Arg{}, fmt.Errorf("%s at %s", je.Code, strconv.Quote(lazejson.Pointer(v, int(je.Offset))))
+	}
+	switch {
+	case err != nil:
+		return laze.Arg{}, err
+	case t.Pass() == laze.PassBits:
+		return laze.Arg{Bits: t.Bits(x.View)}, nil
+	case t.Pass() == laze.PassRange:
+		return x.View.List(0).Arg(), nil
+	case t.Kind() == "box":
+		return x.View.Deref().Arg(), nil
+	}
+	return x.View.Arg(), nil
 }
 
 // construct returns the text of trusted type t that the constructor v makes: {"known": s} of any,
@@ -383,19 +312,19 @@ func construct(t laze.Type, v json.RawMessage) string {
 	if err := json.Unmarshal(v, &m); err != nil || len(m) != 1 {
 		panic(fmt.Sprintf("a constructor: %s", v))
 	}
-	var a laze.Arena
+	a := lazetest.Arena()
 	for c, s := range m {
 		switch {
 		case c == "known":
 			return s
 		case c == "escape" && t.Deref() == lazehtml.TypeHtml:
-			h, err := lazehtml.EscapeHtml(&a, s)
+			h, err := lazehtml.EscapeHtml(a, s)
 			if err != nil {
 				panic(err)
 			}
 			return h.Str().String()
 		case c == "sanitize" && t.Deref() == lazehtml.TypeUrl:
-			u, err := lazehtml.SanitizeUrl(&a, s)
+			u, err := lazehtml.SanitizeUrl(a, s)
 			if err != nil {
 				panic(err)
 			}
@@ -405,7 +334,8 @@ func construct(t laze.Type, v json.RawMessage) string {
 	panic(fmt.Sprintf("no constructor %s", v))
 }
 
-// host answers the members of an interface with a case's answers, as JSON of each member's type.
+// host answers the members of an interface with a case's answers, as JSON of each member's type or as the bits
+// that the member returns.
 type host struct {
 	iface   laze.Interface
 	answers map[string]json.RawMessage
@@ -415,7 +345,7 @@ func (h *host) Interface() laze.Interface { return h.iface }
 
 func (h *host) Height() uint32 { return 0 }
 
-func (h *host) Call(_ context.Context, member uint32, _ []laze.Arg, call *laze.Call) (uint64, error) {
+func (h *host) Run(_ context.Context, a *laze.Arena, member uint32, _ []laze.Arg) (uint64, error) {
 	key := h.iface.Name() + "." + h.iface.MemberName(member)
 	v, ok := h.answers[key]
 	if !ok {
@@ -425,31 +355,13 @@ func (h *host) Call(_ context.Context, member uint32, _ []laze.Arg, call *laze.C
 	if !ok {
 		panic("no case answers for a func that renders")
 	}
-	call.Out.Reset()
-	if nodeOf(t).Kind() == layout.NodeKindTrusted {
-		text := construct(t, v)
-		h, err := call.Out.New(8, 4)
-		if err != nil {
-			return 0, err
-		}
-		s, err := call.Out.NewString(text)
-		if err != nil {
-			return 0, err
-		}
-		h.PutStr(0, s)
-		return 0, nil
+	var raw struct{ Bits *uint64 }
+	if json.Unmarshal(v, &raw) == nil && raw.Bits != nil {
+		return *raw.Bits, nil
 	}
-	x, err := new(lazejson.Codec).Unmarshal(t, v, call.Out)
+	x, err := decodeArg(a, t, v)
 	if err != nil {
-		var je *lazejson.Error
-		errors.As(err, &je)
-		return 0, &laze.CallError{Code: "call_failed", Message: je.Code + " at " + strconv.Quote(je.Pointer)}
+		return 0, &laze.CallError{Code: "call_failed", Message: err.Error()}
 	}
-	if x.View.Offset != laze.Reserved {
-		panic("a result not at Reserved")
-	}
-	if t.ArgKind() != laze.ArgScalar {
-		return 0, nil
-	}
-	return bitsAt(x), nil
+	return x.Bits, nil
 }

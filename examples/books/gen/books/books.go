@@ -21,7 +21,7 @@ var file []byte
 // Compiled is this package, compiled and linked to its imports.
 var Compiled = laze.Link(file, nil)
 
-// The declared types, as lazejson.Codec's Unmarshal(TypeX, in, a) takes them.
+// The declared types, as lazejson.Unmarshal(a, TypeX, r) takes them.
 var (
 	TypeAuthor = laze.Type{Linked: &Compiled, Index: 0}
 	TypeBook   = laze.Type{Linked: &Compiled, Index: 1}
@@ -97,8 +97,7 @@ func (x AuthorList) All() iter.Seq2[uint32, Author] {
 // BuildAuthorList starts a builder of a list of Author.
 func BuildAuthorList(a *laze.Arena) AuthorListBuilder { return AuthorListBuilder{a.Build(16, 4)} }
 
-// AuthorListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// AuthorListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type AuthorListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -111,7 +110,6 @@ func (b *AuthorListBuilder) Finish() (AuthorList, error) {
 	l, err := b.b.Finish()
 	return AuthorList{L: l}, err
 }
-func (b *AuthorListBuilder) Discard() { b.b.Discard() }
 
 // StringList is a list of laze.String: the handle of its elements, which a field of its type is set to.
 type StringList struct{ L laze.List }
@@ -141,8 +139,7 @@ func (x StringList) All() iter.Seq2[uint32, laze.String] {
 // BuildStringList starts a builder of a list of laze.String.
 func BuildStringList(a *laze.Arena) StringListBuilder { return StringListBuilder{a.Build(8, 4)} }
 
-// StringListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// StringListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type StringListBuilder struct{ b laze.Builder }
 
 // Append stages the element v.
@@ -159,4 +156,3 @@ func (b *StringListBuilder) Finish() (StringList, error) {
 	l, err := b.b.Finish()
 	return StringList{L: l}, err
 }
-func (b *StringListBuilder) Discard() { b.b.Discard() }

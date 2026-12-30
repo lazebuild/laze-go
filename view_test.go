@@ -2,6 +2,8 @@ package laze
 
 import (
 	"cmp"
+	"io"
+	"strings"
 	"testing"
 
 	"laze.build/laze/internal/arena"
@@ -24,7 +26,7 @@ func strs(l List) []string {
 }
 
 func TestNewList(t *testing.T) {
-	a := new(Arena)
+	a := testArena()
 	l := must(a.NewList(0, 8, 8))
 	if l.Offset() != 8 || l.Len() != 0 {
 		t.Errorf("empty list (%d, %d), want (8, 0)", l.Offset(), l.Len())
@@ -37,7 +39,7 @@ func TestNewList(t *testing.T) {
 }
 
 func TestFixedAndBox(t *testing.T) {
-	a := new(Arena)
+	a := testArena()
 	f := must(a.New(8, 2))
 	for i := range uint32(4) {
 		f.Fixed(i, 4, 2).PutU16(0, uint16(i+1))
@@ -61,7 +63,7 @@ func TestFixedAndBox(t *testing.T) {
 
 // A handle shares what it points to between fields, and only within its arena.
 func TestHandles(t *testing.T) {
-	a, b := new(Arena), new(Arena)
+	a, b := testArena(), testArena()
 	s := must(a.NewString("shared"))
 	x, y := must(a.New(16, 4)), must(a.New(8, 4))
 	x.PutStr(0, s)
@@ -74,11 +76,14 @@ func TestHandles(t *testing.T) {
 	mustPanic(t, "a string of another arena", func() { z.PutStr(0, s) })
 	mustPanic(t, "a list of another arena", func() { z.PutList(0, x.List(8)) })
 	mustPanic(t, "a box of another arena", func() { z.PutBox(0, x) })
-	mustPanic(t, "the zero String", func() { z.PutStr(0, String{}) })
+	none, _ := NewArena(make([]byte, Reserved), 0).NewString("no room")
+	if p, _ := panicValue(func() { z.PutStr(0, none) }).(string); !strings.Contains(p, "allocation that failed") {
+		t.Errorf("the string of an allocation that failed: panic %q", p)
+	}
 }
 
 func TestStrCompare(t *testing.T) {
-	a := new(Arena)
+	a := testArena()
 	order := []string{"", "a", "ab", "b", "", "�", "😀"}
 	for i, x := range order {
 		s := must(a.NewString(x))
@@ -97,7 +102,7 @@ func TestStrCompare(t *testing.T) {
 
 // A list of bytes reads and writes where it is, in a staged element as in a value, and no further.
 func TestBytesOfStaged(t *testing.T) {
-	a := new(Arena)
+	a := testArena()
 	b := a.Build(4, 1)
 	copy(must(b.Append()).Elements(4).Bytes(), "abcd")
 	copy(must(b.Append()).Elements(4).Bytes(), "efgh")
@@ -109,7 +114,7 @@ func TestBytesOfStaged(t *testing.T) {
 }
 
 func TestBytesCapacity(t *testing.T) {
-	a := new(Arena)
+	a := testArena()
 	x, y := must(a.NewString("ab")), must(a.NewString("cd"))
 	_ = append(x.Bytes(), "!!!!!!!!"...)
 	_ = append(a.Bytes(), "!!!!!!!!"...)
@@ -119,16 +124,21 @@ func TestBytesCapacity(t *testing.T) {
 }
 
 func TestNewString(t *testing.T) {
-	a := new(Arena)
+	a := testArena()
 	if s := must(a.NewString("")); s.Len() != 0 || s.Offset() != 1 {
 		t.Errorf("empty string (%d, %d), want (1, 0)", s.Offset(), s.Len())
 	}
-	mustPanic(t, "invalid UTF-8", func() { a.NewString("\xff") })
+	n := a.Len()
+	_, err := a.NewString("\xff")
+	_, text := a.NewText(func(w io.Writer) error { _, err := io.WriteString(w, "\xff"); return err })
+	if err != ErrInvalidUTF8 || text != ErrInvalidUTF8 || a.Len() != n {
+		t.Errorf("text that is not UTF-8: %v and %v, len %d", err, text, a.Len())
+	}
 	if _, err := a.NewString(string(make([]byte, arena.MaxListBytes+1))); err != ErrTooLarge {
 		t.Errorf("string over MaxListBytes: %v", err)
 	}
-	small := MakeArena(nil, 16)
-	if _, err := small.NewString("seventeen bytes!!"); err != ErrTooLarge || small.Len() != 0 {
+	small := NewArena(make([]byte, 16), 0)
+	if _, err := small.NewString("seventeen bytes!!"); err != ErrTooLarge || small.Len() != Reserved {
 		t.Errorf("string past the max: %v, len %d", err, small.Len())
 	}
 }
