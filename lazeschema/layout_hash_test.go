@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"laze.build/laze"
 	"laze.build/laze/internal/layout"
 	"laze.build/laze/internal/lazetest"
 	meta "laze.build/laze/internal/schema"
@@ -67,7 +66,7 @@ func TestNodeJSONSuite(t *testing.T) {
 		for _, n := range (layout.Layout{VIEW: lazetest.Must(lazetest.Build(c.Schema, lazetest.NoDocuments)).Layout}).Types().All() {
 			s := "null"
 			if x, ok := n.Json().Get(); ok {
-				s = lazetest.Must(lazetest.JSON(laze.Value{Type: layout.TypeNodeJson, View: x.VIEW}))
+				s = lazetest.Must(lazetest.JSON(layout.TypeNodeJson.At(x.VIEW)))
 			}
 			got = append(got, s)
 		}

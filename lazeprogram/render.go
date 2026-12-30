@@ -163,7 +163,7 @@ func (m *machine) report(filter lazehtml.Filter, at uint32) bool {
 	r.SetLine(line)
 	r.SetCol(col)
 	r.SetFilter(filter)
-	err = m.render.reports.Put(r.VIEW)
+	err = m.render.reports.Put(r.VIEW.Arg())
 	m.a.Truncate(top)
 	return m.wrote(err)
 }
@@ -309,8 +309,8 @@ func (m *machine) jsonValue(s slot) bool {
 // written when the object has paid, if the arena has room for that.
 func (m *machine) jsonObject(s slot) bool {
 	o, ty, a := &m.render, m.r.b.typeOf(s.a()), m.arenas[self]
-	v := laze.Value{Type: ty, View: laze.View{Arena: m.arenas[s.mem()], Offset: uint32(s.b)}}
-	size, _, err := ty.Measure(a, v.View.Arg())
+	v := ty.At(laze.View{Arena: m.arenas[s.mem()], Offset: uint32(s.b)})
+	size, _, err := ty.Measure(a, v.Arg)
 	if !m.fail(err == nil) {
 		return false
 	}

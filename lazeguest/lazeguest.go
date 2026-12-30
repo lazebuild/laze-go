@@ -38,13 +38,13 @@ func NewFuncInfo(a *laze.Arena) (FuncInfo, error) {
 	return FuncInfo{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x FuncInfo) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the FuncInfo at v.
-func (FuncInfo) WRAP(v laze.View) FuncInfo { return FuncInfo{VIEW: v} }
+// WRAP returns the FuncInfo that x holds.
+func (FuncInfo) WRAP(x laze.Arg) FuncInfo { return FuncInfo{VIEW: x.View()} }
 
 // Its export name, or for an import its module name, `#` and its field name, such as `example:shop/catalog@1.4.0#get-order` (`abi.md` Module).
 func (x FuncInfo) Name() laze.String { return x.VIEW.Str(0) }
@@ -70,13 +70,13 @@ func NewUint8List32(a *laze.Arena) (Uint8List32, error) {
 	return Uint8List32{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Uint8List32) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the Uint8List32 at v.
-func (Uint8List32) WRAP(v laze.View) Uint8List32 { return Uint8List32{VIEW: v} }
+// WRAP returns the Uint8List32 that x holds.
+func (Uint8List32) WRAP(x laze.Arg) Uint8List32 { return Uint8List32{VIEW: x.View()} }
 
 // Len returns the number of elements. At returns element i, and panics if i is out of range.
 func (x Uint8List32) Len() uint32           { return 32 }
@@ -96,6 +96,14 @@ func (x Uint8List32) All() iter.Seq2[uint32, uint8] {
 
 // FuncInfoList is a list of FuncInfo: the handle of its elements, which a field of its type is set to.
 type FuncInfoList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x FuncInfoList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 3}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the FuncInfoList that x holds.
+func (FuncInfoList) WRAP(x laze.Arg) FuncInfoList { return FuncInfoList{L: x.List()} }
 
 // NewFuncInfoList allocates a list of n zero elements.
 func NewFuncInfoList(a *laze.Arena, n uint32) (FuncInfoList, error) {

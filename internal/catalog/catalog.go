@@ -48,13 +48,13 @@ func NewBook(a *laze.Arena) (Book, error) {
 	return Book{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Book) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the Book at v.
-func (Book) WRAP(v laze.View) Book { return Book{VIEW: v} }
+// WRAP returns the Book that x holds.
+func (Book) WRAP(x laze.Arg) Book { return Book{VIEW: x.View()} }
 
 func (x Book) Title() laze.String     { return x.VIEW.Str(0) }
 func (x Book) SetTitle(v laze.String) { x.VIEW.PutStr(0, v) }
@@ -85,6 +85,14 @@ func (x Format) String() string {
 	return "Format(" + strconv.Itoa(int(x)) + ")"
 }
 
+// VALUE returns x with its type.
+func (x Format) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, Arg: laze.Arg{Bits: uint64(x)}}
+}
+
+// WRAP returns the Format that x holds.
+func (Format) WRAP(x laze.Arg) Format { return Format(x.Bits) }
+
 // Shelf is the flags "shelf".
 type Shelf uint8
 
@@ -93,8 +101,24 @@ const (
 	ShelfSale
 )
 
+// VALUE returns x with its type.
+func (x Shelf) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 3}, Arg: laze.Arg{Bits: uint64(x)}}
+}
+
+// WRAP returns the Shelf that x holds.
+func (Shelf) WRAP(x laze.Arg) Shelf { return Shelf(x.Bits) }
+
 // StringList is a list of laze.String: the handle of its elements, which a field of its type is set to.
 type StringList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x StringList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 4}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the StringList that x holds.
+func (StringList) WRAP(x laze.Arg) StringList { return StringList{L: x.List()} }
 
 // NewStringList allocates a list of n zero elements.
 func NewStringList(a *laze.Arena, n uint32) (StringList, error) {
@@ -141,6 +165,14 @@ func (b *StringListBuilder) Finish() (StringList, error) {
 
 // Uint8List is a list of uint8: the handle of its elements, which a field of its type is set to.
 type Uint8List struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x Uint8List) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 5}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the Uint8List that x holds.
+func (Uint8List) WRAP(x laze.Arg) Uint8List { return Uint8List{L: x.List()} }
 
 // NewUint8List allocates a list of n zero elements.
 func NewUint8List(a *laze.Arena, n uint32) (Uint8List, error) {

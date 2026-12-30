@@ -52,6 +52,14 @@ func (x Filter) String() string {
 	return "Filter(" + strconv.Itoa(int(x)) + ")"
 }
 
+// VALUE returns x with its type.
+func (x Filter) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, Arg: laze.Arg{Bits: uint64(x)}}
+}
+
+// WRAP returns the Filter that x holds.
+func (Filter) WRAP(x laze.Arg) Filter { return Filter(x.Bits) }
+
 // Report is a view of the record "report".
 //
 // A hole whose value a filter replaced. The render went on with the filter's placeholder in its place.
@@ -63,13 +71,13 @@ func NewReport(a *laze.Arena) (Report, error) {
 	return Report{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Report) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the Report at v.
-func (Report) WRAP(v laze.View) Report { return Report{VIEW: v} }
+// WRAP returns the Report that x holds.
+func (Report) WRAP(x laze.Arg) Report { return Report{VIEW: x.View()} }
 
 // The label of the hole's source.
 func (x Report) Label() laze.String { return x.VIEW.Str(0) }

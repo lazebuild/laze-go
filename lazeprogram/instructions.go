@@ -774,13 +774,20 @@ func opEnd(m *machine, _ uint32, sp, _ int) (int, int) {
 
 func opRule(m *machine, w uint32, sp, pc int) (int, int) {
 	top := m.topCheck()
-	if top.get(checkRead) == 0 {
-		v, ok := m.read(0, top.get(checkNode), top.get(checkOff), false)
+	if read := top.get(checkRead); read&isRead == 0 {
+		node, ok := top.get(checkNode), true
+		if read == isTarget {
+			node, ok = m.r.b.elem(node), m.pay(1)
+		}
+		var v slot
+		if ok {
+			v, ok = m.read(0, node, top.get(checkOff), false)
+		}
 		if !ok {
 			return sp, exitStop
 		}
 		m.set(m.locals, v)
-		top.put(checkRead, 1)
+		top.put(checkRead, read|isRead)
 	}
 	this := m.get(m.locals)
 	r, k := &m.r.p.rules[w>>8], top.get(checkK)
@@ -822,7 +829,10 @@ func opCheck(m *machine, w uint32, sp, pc int) (int, int) {
 		}
 		return m.replaceCheck(top, c, off+n.align, 1)
 	}
-	return m.replaceCheck(top, c, u32At(m.mems[0], off), 0)
+	if top.get(checkRead)&isTarget == 0 {
+		off = u32At(m.mems[0], off)
+	}
+	return m.replaceCheck(top, c, off, 0)
 }
 
 func opCheckCase(m *machine, w uint32, sp, pc int) (int, int) {
@@ -848,11 +858,18 @@ func opCheckCase(m *machine, w uint32, sp, pc int) (int, int) {
 // check returns to is that of the each.
 func opEach(m *machine, w uint32, sp, pc int) (int, int) {
 	top := m.topCheck()
-	ptr, count := span(&m.r.b.nodes[top.get(checkNode)], m.mems[0], top.get(checkOff))
+	var ptr, count uint32
+	if top.get(checkRead) != 0 {
+		this := m.get(m.locals)
+		ptr, count = m.start(this), this.a()
+	} else {
+		ptr, count = span(&m.r.b.nodes[top.get(checkNode)], m.mems[0], top.get(checkOff))
+	}
 	if count == 0 {
 		return sp, pc + 1
 	}
 	top.put(checkNext, 1)
+	top.put(checkCount, count)
 	step := [3]uint32{stepIndex, stepKey, stepSame}[m.word(pc)]
 	return m.enterCheck(&m.r.p.checks[w>>8], ptr, step, sp, pc-1)
 }

@@ -48,13 +48,13 @@ func NewHolder(a *laze.Arena) (Holder, error) {
 	return Holder{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Holder) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 1}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 1}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the Holder at v.
-func (Holder) WRAP(v laze.View) Holder { return Holder{VIEW: v} }
+// WRAP returns the Holder that x holds.
+func (Holder) WRAP(x laze.Arg) Holder { return Holder{VIEW: x.View()} }
 
 func (x Holder) Head() ApiBoxedOption { return ApiBoxedOption{VIEW: x.VIEW} }
 
@@ -67,13 +67,13 @@ func NewItem(a *laze.Arena) (Item, error) {
 	return Item{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Item) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the Item at v.
-func (Item) WRAP(v laze.View) Item { return Item{VIEW: v} }
+// WRAP returns the Item that x holds.
+func (Item) WRAP(x laze.Arg) Item { return Item{VIEW: x.View()} }
 
 // ItemCase is a case of Item.
 type ItemCase uint32
@@ -119,13 +119,13 @@ func NewParcel(a *laze.Arena) (Parcel, error) {
 	return Parcel{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Parcel) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 4}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 4}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the Parcel at v.
-func (Parcel) WRAP(v laze.View) Parcel { return Parcel{VIEW: v} }
+// WRAP returns the Parcel that x holds.
+func (Parcel) WRAP(x laze.Arg) Parcel { return Parcel{VIEW: x.View()} }
 
 func (x Parcel) Dims() api.Dims { return api.Dims{VIEW: x.VIEW} }
 
@@ -140,13 +140,13 @@ func NewShelf(a *laze.Arena) (Shelf, error) {
 	return Shelf{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Shelf) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 5}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 5}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the Shelf at v.
-func (Shelf) WRAP(v laze.View) Shelf { return Shelf{VIEW: v} }
+// WRAP returns the Shelf that x holds.
+func (Shelf) WRAP(x laze.Arg) Shelf { return Shelf{VIEW: x.View()} }
 
 func (x Shelf) Name() laze.String     { return x.VIEW.Str(0) }
 func (x Shelf) SetName(v laze.String) { x.VIEW.PutStr(0, v) }
@@ -171,13 +171,13 @@ func NewApiBoxedOption(a *laze.Arena) (ApiBoxedOption, error) {
 	return ApiBoxedOption{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x ApiBoxedOption) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 7}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 7}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the ApiBoxedOption at v.
-func (ApiBoxedOption) WRAP(v laze.View) ApiBoxedOption { return ApiBoxedOption{VIEW: v} }
+// WRAP returns the ApiBoxedOption that x holds.
+func (ApiBoxedOption) WRAP(x laze.Arg) ApiBoxedOption { return ApiBoxedOption{VIEW: x.View()} }
 
 // Get returns the value, if there is one.
 func (x ApiBoxedOption) Get() (api.Boxed, bool) {
@@ -202,19 +202,27 @@ func NewItemNote(a *laze.Arena) (ItemNote, error) {
 	return ItemNote{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x ItemNote) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 8}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 8}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the ItemNote at v.
-func (ItemNote) WRAP(v laze.View) ItemNote { return ItemNote{VIEW: v} }
+// WRAP returns the ItemNote that x holds.
+func (ItemNote) WRAP(x laze.Arg) ItemNote { return ItemNote{VIEW: x.View()} }
 
 func (x ItemNote) Text() laze.String     { return x.VIEW.Str(0) }
 func (x ItemNote) SetText(v laze.String) { x.VIEW.PutStr(0, v) }
 
 // ApiBookList is a list of api.Book: the handle of its elements, which a field of its type is set to.
 type ApiBookList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x ApiBookList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 9}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the ApiBookList that x holds.
+func (ApiBookList) WRAP(x laze.Arg) ApiBookList { return ApiBookList{L: x.List()} }
 
 // NewApiBookList allocates a list of n zero elements.
 func NewApiBookList(a *laze.Arena, n uint32) (ApiBookList, error) {
@@ -263,13 +271,13 @@ func NewApiBookOption(a *laze.Arena) (ApiBookOption, error) {
 	return ApiBookOption{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x ApiBookOption) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 10}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 10}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the ApiBookOption at v.
-func (ApiBookOption) WRAP(v laze.View) ApiBookOption { return ApiBookOption{VIEW: v} }
+// WRAP returns the ApiBookOption that x holds.
+func (ApiBookOption) WRAP(x laze.Arg) ApiBookOption { return ApiBookOption{VIEW: x.View()} }
 
 // Get returns the value, if there is one.
 func (x ApiBookOption) Get() (api.Book, bool) {
@@ -287,6 +295,14 @@ func (x ApiBookOption) Clear() { x.VIEW.Clear(0, 24) }
 
 // Uint64ApiBookMap is a map of uint64 to api.Book: the handle of its entries, which a field of its type is set to.
 type Uint64ApiBookMap struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x Uint64ApiBookMap) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 11}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the Uint64ApiBookMap that x holds.
+func (Uint64ApiBookMap) WRAP(x laze.Arg) Uint64ApiBookMap { return Uint64ApiBookMap{L: x.List()} }
 
 // Len returns the number of entries. At returns entry i, and panics if i is out of range.
 func (x Uint64ApiBookMap) Len() uint32 { return x.L.Len() }

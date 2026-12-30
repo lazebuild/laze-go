@@ -57,13 +57,13 @@ func TestBuildReadCopy(t *testing.T) {
 
 	dst := lazetest.Arena()
 	lazetest.Must(dst.New(100, 1))
-	c := Book{VIEW: lazetest.Must(lazetest.Copy(dst, b.VALUE())).View}
+	c := Book{VIEW: lazetest.Must(lazetest.Copy(dst, b.VALUE())).Arg.View()}
 	clear(a.Bytes())
 	if got := authors(c); !slices.Equal(got, want) || c.Isbn().At(0).String() != "978-0060853983" || c.Price() != 1099 {
 		t.Fatalf("copy: authors %q", got)
 	}
 
-	au := Author{VIEW: lazetest.Must(lazetest.Copy(lazetest.Arena(), c.Author().At(0).VALUE())).View}
+	au := Author{VIEW: lazetest.Must(lazetest.Copy(lazetest.Arena(), c.Author().At(0).VALUE())).Arg.View()}
 	if au.GivenName().String() != "Terry" {
 		t.Errorf("copied author %q", au.GivenName())
 	}
@@ -196,7 +196,7 @@ func TestContainers(t *testing.T) {
 	s.Next().Set(n)
 	n.Get().Label().Set(str(a, "next"))
 
-	c := Rack{VIEW: lazetest.Must(lazetest.Copy(lazetest.Arena(), s.VALUE())).View}
+	c := Rack{VIEW: lazetest.Must(lazetest.Copy(lazetest.Arena(), s.VALUE())).Arg.View()}
 	clear(a.Bytes())
 	if l, ok := c.Label().Get(); !ok || l.String() != "fiction" {
 		t.Errorf("label %v %q", ok, l)
@@ -246,7 +246,7 @@ func TestCopySameArena(t *testing.T) {
 	b := BuildStringUint32Map(a)
 	lazetest.Check(b.Set("pratchett", 41))
 	s.SetCounts(lazetest.Must(b.Finish()))
-	c := Rack{VIEW: lazetest.Must(lazetest.Copy(a, s.VALUE())).View}
+	c := Rack{VIEW: lazetest.Must(lazetest.Copy(a, s.VALUE())).Arg.View()}
 	for _, x := range []Rack{s, c} {
 		if err := laze.Validate(lazetest.Arena(), x); err != nil {
 			t.Fatal(err)

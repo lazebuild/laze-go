@@ -25,7 +25,7 @@ func TestJSONAllocs(t *testing.T) {
 		}
 	}
 	type input struct {
-		given laze.View
+		given laze.Arg
 		from  codec
 		to    codec
 		as    laze.Type
@@ -41,7 +41,7 @@ func TestJSONAllocs(t *testing.T) {
 		}
 		if c.in == nil {
 			mem := unhex(t, c.Arena)
-			ins[i].given = laze.View{Arena: laze.OpenArena(mem), Offset: *c.Root}
+			ins[i].given = ins[i].as.At(laze.View{Arena: laze.OpenArena(mem), Offset: *c.Root}).Arg
 		}
 	}
 	a := lazetest.Arena()
@@ -54,9 +54,9 @@ func TestJSONAllocs(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", c, err)
 			}
-			v = x.View
+			v = x.Arg
 		}
-		if _, err := ins[i].to.Marshal(laze.Value{Type: ins[i].as, View: v}); err != nil {
+		if _, err := ins[i].to.Marshal(laze.Value{Type: ins[i].as, Arg: v}); err != nil {
 			t.Fatalf("%s: %v", c, err)
 		}
 	}

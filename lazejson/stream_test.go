@@ -59,7 +59,7 @@ func TestCuts(t *testing.T) {
 			for i, r := range readers(c.in) {
 				b := laze.NewArena(other[:size], 0)
 				w, rerr := lazejson.Decode(b, cc.t, r)
-				if rcode, roff := codeAt(rerr); rcode != code || roff != off || w.View.Offset != v.View.Offset || !bytes.Equal(b.Bytes(), a.Bytes()) {
+				if rcode, roff := codeAt(rerr); rcode != code || roff != off || w.Arg.Bits != v.Arg.Bits || !bytes.Equal(b.Bytes(), a.Bytes()) {
 					t.Fatalf("%s in %d bytes: reader %d gives %v, not %v", c, size, i, rerr, err)
 				}
 			}

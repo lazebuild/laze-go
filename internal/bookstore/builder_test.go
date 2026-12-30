@@ -93,7 +93,7 @@ func TestBuilders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := lazetest.Must(lazetest.Copy(lazetest.Arena(), decoded)).View.Arena.Bytes()
+	want := lazetest.Must(lazetest.Copy(lazetest.Arena(), decoded)).Arg.Arena.Bytes()
 	for name, s := range map[string]Rack{
 		"built": builtRack(lazetest.Arena()),
 		"set":   setRack(lazetest.Arena()),
@@ -101,7 +101,7 @@ func TestBuilders(t *testing.T) {
 		if err := laze.Validate(lazetest.Arena(), s); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if got := lazetest.Must(lazetest.Copy(lazetest.Arena(), s.VALUE())).View.Arena.Bytes(); !bytes.Equal(got, want) {
+		if got := lazetest.Must(lazetest.Copy(lazetest.Arena(), s.VALUE())).Arg.Arena.Bytes(); !bytes.Equal(got, want) {
 			t.Errorf("%s: copy differs from decoding", name)
 		}
 		if out, err := lazetest.JSON(s.VALUE()); err != nil || out != rackText {
@@ -114,7 +114,7 @@ func TestBuilders(t *testing.T) {
 // with ErrTooLarge, and once the arena is large enough the shelf is whole.
 func TestBuildPastMaxSize(t *testing.T) {
 	want := builtRack(lazetest.Arena()).VALUE()
-	size := int(want.View.Arena.Len())
+	size := int(want.Arg.Arena.Len())
 	for name, build := range map[string]func(*laze.Arena) laze.Value{
 		"built": func(a *laze.Arena) laze.Value { return builtRack(a).VALUE() },
 		"set":   func(a *laze.Arena) laze.Value { return setRack(a).VALUE() },

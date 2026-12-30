@@ -113,12 +113,8 @@ func CompileSet(mode Mode, pkg *laze.Linked, sources []Source) ([]byte, []Diagno
 	if !ok {
 		return nil, nil, &SetError{found}
 	}
-	file := laze.NewArena(make([]byte, a.Len()), 0)
-	to, err := program.VALUE().Type.New(file)
-	if err == nil {
-		err = laze.CopyAt(program.WRAP(to), program)
-	}
-	if err != nil {
+	v, file := program.VALUE(), laze.NewArena(make([]byte, a.Len()), 0)
+	if _, err := v.Type.Copy(file, v.Arg); err != nil {
 		return nil, nil, err
 	}
 	copy(file.Bytes(), laze.ProgramHeader)

@@ -36,13 +36,13 @@ func NewAuthor(a *laze.Arena) (Author, error) {
 	return Author{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Author) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the Author at v.
-func (Author) WRAP(v laze.View) Author { return Author{VIEW: v} }
+// WRAP returns the Author that x holds.
+func (Author) WRAP(x laze.Arg) Author { return Author{VIEW: x.View()} }
 
 func (x Author) GivenName() laze.String     { return x.VIEW.Str(0) }
 func (x Author) SetGivenName(v laze.String) { x.VIEW.PutStr(0, v) }
@@ -59,13 +59,13 @@ func NewBook(a *laze.Arena) (Book, error) {
 	return Book{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Book) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 1}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 1}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the Book at v.
-func (Book) WRAP(v laze.View) Book { return Book{VIEW: v} }
+// WRAP returns the Book that x holds.
+func (Book) WRAP(x laze.Arg) Book { return Book{VIEW: x.View()} }
 
 func (x Book) Title() laze.String     { return x.VIEW.Str(0) }
 func (x Book) SetTitle(v laze.String) { x.VIEW.PutStr(0, v) }
@@ -78,6 +78,14 @@ func (x Book) SetTags(v StringList) { x.VIEW.PutList(16, v.L) }
 
 // AuthorList is a list of Author: the handle of its elements, which a field of its type is set to.
 type AuthorList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x AuthorList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the AuthorList that x holds.
+func (AuthorList) WRAP(x laze.Arg) AuthorList { return AuthorList{L: x.List()} }
 
 // NewAuthorList allocates a list of n zero elements.
 func NewAuthorList(a *laze.Arena, n uint32) (AuthorList, error) {
@@ -119,6 +127,14 @@ func (b *AuthorListBuilder) Finish() (AuthorList, error) {
 
 // StringList is a list of laze.String: the handle of its elements, which a field of its type is set to.
 type StringList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x StringList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 3}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the StringList that x holds.
+func (StringList) WRAP(x laze.Arg) StringList { return StringList{L: x.List()} }
 
 // NewStringList allocates a list of n zero elements.
 func NewStringList(a *laze.Arena, n uint32) (StringList, error) {

@@ -532,8 +532,8 @@ func (m *machine) encode(s slot, d uint32) (laze.View, string, string) {
 					break
 				}
 				for j := range count {
-					src := laze.Value{Type: b.typeOf(e), View: laze.View{Arena: m.arenas[v.mem()], Offset: start + j*en.size}}
-					if err := laze.CopyAt(src.WRAP(laze.View{Arena: m.arenas[self], Offset: at + j*en.size}), src); !m.fail(err == nil) {
+					src := b.typeOf(e).At(laze.View{Arena: m.arenas[v.mem()], Offset: start + j*en.size})
+					if err := src.Type.CopyAt(laze.View{Arena: m.arenas[self], Offset: at + j*en.size}, src.Arg); !m.fail(err == nil) {
 						return laze.View{}, "", ""
 					}
 				}
@@ -543,8 +543,8 @@ func (m *machine) encode(s slot, d uint32) (laze.View, string, string) {
 				return laze.View{}, "", ""
 			}
 		case v.kind() == kindObject && v.a() == d:
-			src := laze.Value{Type: b.typeOf(v.a()), View: laze.View{Arena: m.arenas[v.mem()], Offset: uint32(v.b)}}
-			if err := laze.CopyAt(src.WRAP(laze.View{Arena: m.arenas[self], Offset: off}), src); !m.fail(err == nil) {
+			src := b.typeOf(v.a()).At(laze.View{Arena: m.arenas[v.mem()], Offset: uint32(v.b)})
+			if err := src.Type.CopyAt(laze.View{Arena: m.arenas[self], Offset: off}, src.Arg); !m.fail(err == nil) {
 				return laze.View{}, "", ""
 			}
 		default:

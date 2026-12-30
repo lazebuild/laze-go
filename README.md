@@ -295,8 +295,8 @@ of your choice. [`examples/bookstore`](examples/bookstore) runs guests in Go and
 ## Schemas at run time
 
 Nothing needs generated code. `lazeschema.Build` compiles a schema while the program runs, and
-`lazejson.Decode` returns a value of one of its types as a `laze.Value`. Every package takes one where it
-takes a generated type:
+`lazejson.Decode` returns a value of one of its types as a `laze.Value`. `lazejson.Marshal`, `laze.Validate` and
+`Rules.Check` take one as they take a generated type, and its `Arg` is an argument of `laze.Call`:
 
 ```go
 doc, err := lazeschema.Parse(schemaJSON)

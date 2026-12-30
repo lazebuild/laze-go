@@ -127,8 +127,8 @@ func checkBuilt(t *testing.T, ops []op) {
 	if err := laze.Validate(lazetest.Arena(), built); err != nil {
 		t.Fatalf("built: %v", err)
 	}
-	want := lazetest.Must(lazetest.Copy(lazetest.Arena(), decoded)).View.Arena.Bytes()
-	if got := lazetest.Must(lazetest.Copy(lazetest.Arena(), built.VALUE())).View.Arena.Bytes(); !bytes.Equal(got, want) {
+	want := lazetest.Must(lazetest.Copy(lazetest.Arena(), decoded)).Arg.Arena.Bytes()
+	if got := lazetest.Must(lazetest.Copy(lazetest.Arena(), built.VALUE())).Arg.Arena.Bytes(); !bytes.Equal(got, want) {
 		t.Fatalf("ops %v: built differs from decoding %s", ops, doc.Bytes())
 	}
 }

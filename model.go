@@ -77,7 +77,7 @@ func (t Type) follow() Type {
 	}
 }
 
-// New allocates a zero value of t in a, as a generated NewX does.
+// New allocates a zero value of t in a, and returns its place. Once it is written, At returns the value.
 func (t Type) New(a *Arena) (View, error) {
 	n := t.Deref().node()
 	return a.New(n.Size(), n.Align())

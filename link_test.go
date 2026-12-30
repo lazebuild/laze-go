@@ -30,7 +30,7 @@ func TestBits(t *testing.T) {
 		v := view(b, 8)
 		for _, x := range all {
 			binary.LittleEndian.PutUint64(b[8:], uint64(x))
-			if bits := ty.Bits(v); !ty.ValidBits(bits) || bits != uint64(x) {
+			if bits := ty.At(v).Arg.Bits; !ty.ValidBits(bits) || bits != uint64(x) {
 				t.Errorf("%s: %d reads as %d", name, x, int64(bits))
 			}
 		}

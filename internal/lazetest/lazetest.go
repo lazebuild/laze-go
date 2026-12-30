@@ -91,46 +91,14 @@ func JSON(v laze.Value) (string, error) {
 	return text.String(), err
 }
 
-// ArgJSON returns the JSON text of x, an argument or a result of type t.
-func ArgJSON(t laze.Type, x laze.Arg) (string, error) {
-	a := Arena()
-	v, err := a.New(8, 8)
-	if t.Pass() == laze.PassBits {
-		v.PutU64(0, x.Bits)
-	} else if x, err = t.Copy(a, x); err != nil {
-		return "", err
-	}
-	switch {
-	case t.Pass() == laze.PassRange:
-		v.PutList(0, x.List())
-	case t.Kind() == "box":
-		v.PutBox(0, x.View())
-	case t.Pass() == laze.PassPlace:
-		v = x.View()
-	}
-	return JSON(laze.Value{Type: t, View: v})
-}
-
-// ArgOf returns v as an argument.
-func ArgOf(v laze.Value) laze.Arg {
-	switch {
-	case v.Type.Pass() == laze.PassBits:
-		return laze.Arg{Bits: v.Type.Bits(v.View)}
-	case v.Type.Pass() == laze.PassRange:
-		return v.View.List(0).Arg()
-	case v.Type.Kind() == "box":
-		return v.View.Deref().Arg()
-	}
-	return v.View.Arg()
-}
-
-// Copy adds a copy of v to a's values, and returns it.
+// Copy adds a copy of v to a's values, with a place of its own, and returns it.
 func Copy(a *laze.Arena, v laze.Value) (laze.Value, error) {
 	to, err := v.Type.New(a)
 	if err != nil {
 		return laze.Value{}, err
 	}
-	return v.WRAP(to), laze.CopyAt(v.WRAP(to), v)
+	err = v.Type.CopyAt(to, v.Arg)
+	return v.Type.At(to), err
 }
 
 // MustPanic fails unless f panics.

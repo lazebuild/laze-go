@@ -54,7 +54,7 @@ func everyOp(t *testing.T) []op {
 				name := strings.Repeat("aé<", int(args[0].Bits))
 				user, _ := iface.MemberType(member)
 				v, err := lazejson.Decode(a, user, strings.NewReader(`{"name":"`+name+`","tags":{"b":2,"a":1},"by":"`+name+`"}`))
-				return v.View.Arg().Bits, err
+				return v.Arg.Bits, err
 			case "text":
 				return text(a, string(args[0].List().Bytes())+"!")
 			case "same":
@@ -99,7 +99,7 @@ func everyOp(t *testing.T) []op {
 				reported.WriteString(r.String())
 				return nil
 			})
-			err := render(e, a, laze.Arg{Bits: 700}, x.View.Arg(), laze.Arg{Stream: sink}, laze.Arg{Stream: reports})
+			err := render(e, a, laze.Arg{Bits: 700}, x.Arg, laze.Arg{Stream: sink}, laze.Arg{Stream: reports})
 			return out.String() + reported.String(), err
 		}})
 	}
@@ -247,9 +247,9 @@ func TestLinearWork(t *testing.T) {
 				a = laze.NewArena(block, 1<<24)
 				count()
 				changed = 0
-				err := render(e, a, v.View.List(0).Arg(),
+				err := render(e, a, v.Arg,
 					laze.Arg{Stream: writerFunc(func(b []byte) (int, error) { count(); return len(b), nil })},
-					laze.Arg{Stream: laze.ValuesFunc(func(laze.View) error { count(); return nil })})
+					laze.Arg{Stream: laze.ValuesFunc(func(laze.Arg) error { count(); return nil })})
 				if err != nil {
 					t.Fatal(err)
 				}

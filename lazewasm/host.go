@@ -117,7 +117,7 @@ func (h *Host) run(ctx context.Context, x laze.Interface, member uint32, args []
 			h.params[n], h.params[n+1] = uint64(given[k].ptr), uint64(given[k].n)
 			n, k = n+2, k+1
 		default:
-			h.ports[open] = port{h: h, stream: arg.Stream}
+			h.ports[open] = port{h: h, stream: arg.Stream, of: t.Elem()}
 			h.params[n] = uint64(FirstPort + open)
 			n, open = n+1, open+1
 		}

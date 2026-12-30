@@ -33,37 +33,33 @@ type Type struct {
 	Index  uint32
 }
 
-// Value is a value of a type: its Type and the View of its bytes. The zero Value has neither, and every func
-// that takes a Value panics on it.
+// Value is a value of any type, as a call passes it, and its type. The zero Value is no value, and every func that
+// takes a Value panics on it.
 type Value struct {
 	Type Type
-	View View
+	Arg  Arg
 }
 
 // VALUE returns v.
 func (v Value) VALUE() Value { return v }
 
-// WRAP returns the value of v's type at p.
-func (v Value) WRAP(p View) Value { return Value{v.Type, p} }
-
-// Typed is a value that knows its type: a generated struct, option or fixed list, such as shop.Order, or a Value. A
-// Value serves for all other types, such as a list, and for those that only the running program knows.
+// Typed is a value that knows its type: one of a generated type, such as shop.Order or shop.Tags, or a Value. A Value
+// serves for a string or a number, and for a type that only the running program knows.
 //
-//	func save[T laze.Typed[T]](a *laze.Arena, v T) error
-type Typed[T any] interface {
-	// VALUE returns the value and its type.
+//	func save[T laze.Typed](a *laze.Arena, v T) error
+type Typed interface {
+	// VALUE returns the value with its type.
 	VALUE() Value
-	// WRAP returns the value of the same type at v. It does not use the view that it has.
-	WRAP(v View) T
 }
 
-// Generated is a Typed that is not a Value: a generated struct, option or fixed list. Its zero value has its type
-// too, so a func can take the type alone, as lazejson.Unmarshal does:
+// Generated is a Typed whose zero value has its type too, so that a func can take the type alone, as
+// lazejson.Unmarshal does:
 //
 //	func load[T laze.Generated[T]](a *laze.Arena, name string) (T, error)
 type Generated[T any] interface {
-	~struct{ VIEW View }
-	Typed[T]
+	Typed
+	// WRAP returns x, a value of the type, as a T. It does not use the value that it is called on.
+	WRAP(x Arg) T
 }
 
 // CompiledHeader and ProgramHeader are the first 8 bytes of a .laze file of a compiled schema, and

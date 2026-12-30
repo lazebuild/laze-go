@@ -148,8 +148,8 @@ func TestCodecViewsValidateCopy(t *testing.T) {
 	if again, _ := lazetest.JSON(moved); again != shelfJSON || moved.Type != TypeShelf {
 		t.Errorf("copy encodes as %s", again)
 	}
-	book := lazetest.Must(lazetest.Copy(lazetest.Arena(), laze.Value{Type: TypeBook, View: b.VIEW}))
-	if b := (Book{VIEW: book.View}); book.Type != TypeBook || b.Title().String() != "Dune" || b.Tags().At(0).String() != "sf" {
+	book := lazetest.Must(lazetest.Copy(lazetest.Arena(), TypeBook.At(b.VIEW)))
+	if b := (Book{VIEW: book.Arg.View()}); book.Type != TypeBook || b.Title().String() != "Dune" || b.Tags().At(0).String() != "sf" {
 		t.Errorf("copied linked book %q", b.Title().String())
 	}
 
@@ -177,7 +177,7 @@ func TestOptionOfImportedBox(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		box, ok := (Holder{VIEW: v.View}).Head().Get()
+		box, ok := (Holder{VIEW: v.Arg.View()}).Head().Get()
 		if ok != (in != "{}") || ok && box.Get().Format() != api.FormatEbook {
 			t.Errorf("%s: head %v", in, ok)
 		}
@@ -222,7 +222,7 @@ func TestRulesAcrossLinks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, err := violations(ty, laze.Value{Type: ty, View: v.View})
+		out, err := violations(ty, laze.Value{Type: ty, Arg: v.Arg})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -303,7 +303,7 @@ func TestValueTypes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, ty := range []laze.Type{TypeBook, TypeTagged, api.TypeBook} {
-		if out, err := lazetest.JSON(laze.Value{Type: ty, View: b.VIEW}); err != nil || out != in {
+		if out, err := lazetest.JSON(ty.At(b.VIEW)); err != nil || out != in {
 			t.Errorf("encodes as %s, %v", out, err)
 		}
 	}
@@ -317,7 +317,7 @@ func TestValueTypes(t *testing.T) {
 		t.Errorf("tagged: %v %v", vs, err)
 	}
 	for _, ty := range []laze.Type{TypeTagged, TypeShelf} {
-		lazetest.MustPanic(t, "a value of another type", func() { violations(TypeBook, laze.Value{Type: ty, View: b.VIEW}) })
+		lazetest.MustPanic(t, "a value of another type", func() { violations(TypeBook, ty.At(b.VIEW)) })
 	}
 }
 
@@ -344,7 +344,7 @@ func TestImportedFixedLists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parcel := Parcel{VIEW: v.View}
+	parcel := Parcel{VIEW: v.Arg.View()}
 	packed, err := p.Pack(t.Context(), lazetest.Arena(), parcel.Dims(), parcel.Labels())
 	if err != nil {
 		t.Fatal(err)

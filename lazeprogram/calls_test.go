@@ -60,7 +60,7 @@ func TestNestedSetsShareOneArena(t *testing.T) {
 		v := decode(t, list, `["`+strings.Repeat("x", n)+`"]`)
 		a.Reset()
 		var out bytes.Buffer
-		switch err := render(next, a, v.View.List(0).Arg(), laze.Arg{Stream: &out}); {
+		switch err := render(next, a, v.Arg, laze.Arg{Stream: &out}); {
 		case errors.Is(err, laze.ErrTooLarge):
 			return false
 		case err != nil:
@@ -588,7 +588,7 @@ func TestArgumentAfterACall(t *testing.T) {
 	work := lazetest.Arena()
 	for range 2 {
 		var out strings.Builder
-		err := render(e, work, v.View.List(0).Arg(), laze.Arg{Stream: &out})
+		err := render(e, work, v.Arg, laze.Arg{Stream: &out})
 		if err != nil || out.String() != want {
 			t.Errorf("%d bytes, want %d, %v", out.Len(), len(want), err)
 		}
@@ -952,13 +952,13 @@ func TestLongObjects(t *testing.T) {
 				}
 				return out.Write(b)
 			})
-			err := render(e, laze.NewArena(make([]byte, size), 1<<24), v.View.Arg(), laze.Arg{Stream: sink})
+			err := render(e, laze.NewArena(make([]byte, size), 1<<24), v.Arg, laze.Arg{Stream: sink})
 			if err != nil || out.String() != before+want.String()+after {
 				t.Errorf("%d pairs in %d bytes: %d bytes, want %d, %v", pairs, size, out.Len(), want.Len()+len(before)+len(after), err)
 			}
 			gone := errors.New("gone")
 			for n := range writes {
-				if err := render(e, laze.NewArena(make([]byte, size), 1<<24), v.View.Arg(), laze.Arg{Stream: &failing{n, gone}}); !errors.Is(err, gone) {
+				if err := render(e, laze.NewArena(make([]byte, size), 1<<24), v.Arg, laze.Arg{Stream: &failing{n, gone}}); !errors.Is(err, gone) {
 					t.Errorf("%d pairs in %d bytes, a sink that is gone after %d writes: %v", pairs, size, n, err)
 				}
 			}
@@ -967,10 +967,10 @@ func TestLongObjects(t *testing.T) {
 			continue
 		}
 		// The last key repeats the first one.
-		list := v.View.List(0)
-		list.Index(list.Len()-1, 16).PutStr(0, lazetest.Must(v.View.Arena.NewString("key 000000")))
+		list := v.Arg.View().List(0)
+		list.Index(list.Len()-1, 16).PutStr(0, lazetest.Must(v.Arg.Arena.NewString("key 000000")))
 		var out strings.Builder
-		err := render(e, lazetest.Arena(), v.View.Arg(), laze.Arg{Stream: &out})
+		err := render(e, lazetest.Arena(), v.Arg, laze.Arg{Stream: &out})
 		if err == nil || !strings.HasSuffix(err.Error(), "can't write JSON: duplicate_key") || out.Len() > 0 {
 			t.Errorf("%d pairs with a repeated key: %v, and %d bytes are written", pairs, err, out.Len())
 		}

@@ -35,13 +35,13 @@ func NewKeys(a *laze.Arena) (Keys, error) {
 	return Keys{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Keys) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the Keys at v.
-func (Keys) WRAP(v laze.View) Keys { return Keys{VIEW: v} }
+// WRAP returns the Keys that x holds.
+func (Keys) WRAP(x laze.Arg) Keys { return Keys{VIEW: x.View()} }
 
 func (x Keys) B() BoolUint8Map     { return BoolUint8Map{L: x.VIEW.List(0)} }
 func (x Keys) SetB(v BoolUint8Map) { x.VIEW.PutList(0, v.L) }
@@ -81,6 +81,14 @@ func (x Keys) SetR(v StringKeysRItem1Map) { x.VIEW.PutList(88, v.L) }
 
 // BoolUint8Map is a map of bool to uint8: the handle of its entries, which a field of its type is set to.
 type BoolUint8Map struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x BoolUint8Map) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 1}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the BoolUint8Map that x holds.
+func (BoolUint8Map) WRAP(x laze.Arg) BoolUint8Map { return BoolUint8Map{L: x.List()} }
 
 // Len returns the number of entries. At returns entry i, and panics if i is out of range.
 func (x BoolUint8Map) Len() uint32                { return x.L.Len() }
@@ -155,6 +163,14 @@ func (b *BoolUint8MapBuilder) Finish() (BoolUint8Map, error) {
 // Int8Uint8Map is a map of int8 to uint8: the handle of its entries, which a field of its type is set to.
 type Int8Uint8Map struct{ L laze.List }
 
+// VALUE returns x with its type.
+func (x Int8Uint8Map) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 3}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the Int8Uint8Map that x holds.
+func (Int8Uint8Map) WRAP(x laze.Arg) Int8Uint8Map { return Int8Uint8Map{L: x.List()} }
+
 // Len returns the number of entries. At returns entry i, and panics if i is out of range.
 func (x Int8Uint8Map) Len() uint32                { return x.L.Len() }
 func (x Int8Uint8Map) At(i uint32) Int8Uint8Entry { return Int8Uint8Entry{VIEW: x.L.Index(i, 2)} }
@@ -227,6 +243,14 @@ func (b *Int8Uint8MapBuilder) Finish() (Int8Uint8Map, error) {
 
 // Uint8Uint8Map is a map of uint8 to uint8: the handle of its entries, which a field of its type is set to.
 type Uint8Uint8Map struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x Uint8Uint8Map) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 5}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the Uint8Uint8Map that x holds.
+func (Uint8Uint8Map) WRAP(x laze.Arg) Uint8Uint8Map { return Uint8Uint8Map{L: x.List()} }
 
 // Len returns the number of entries. At returns entry i, and panics if i is out of range.
 func (x Uint8Uint8Map) Len() uint32                 { return x.L.Len() }
@@ -303,6 +327,14 @@ func (b *Uint8Uint8MapBuilder) Finish() (Uint8Uint8Map, error) {
 // Int16Uint8Map is a map of int16 to uint8: the handle of its entries, which a field of its type is set to.
 type Int16Uint8Map struct{ L laze.List }
 
+// VALUE returns x with its type.
+func (x Int16Uint8Map) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 7}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the Int16Uint8Map that x holds.
+func (Int16Uint8Map) WRAP(x laze.Arg) Int16Uint8Map { return Int16Uint8Map{L: x.List()} }
+
 // Len returns the number of entries. At returns entry i, and panics if i is out of range.
 func (x Int16Uint8Map) Len() uint32                 { return x.L.Len() }
 func (x Int16Uint8Map) At(i uint32) Int16Uint8Entry { return Int16Uint8Entry{VIEW: x.L.Index(i, 4)} }
@@ -377,6 +409,14 @@ func (b *Int16Uint8MapBuilder) Finish() (Int16Uint8Map, error) {
 
 // Uint16Uint8Map is a map of uint16 to uint8: the handle of its entries, which a field of its type is set to.
 type Uint16Uint8Map struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x Uint16Uint8Map) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 9}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the Uint16Uint8Map that x holds.
+func (Uint16Uint8Map) WRAP(x laze.Arg) Uint16Uint8Map { return Uint16Uint8Map{L: x.List()} }
 
 // Len returns the number of entries. At returns entry i, and panics if i is out of range.
 func (x Uint16Uint8Map) Len() uint32                  { return x.L.Len() }
@@ -453,6 +493,14 @@ func (b *Uint16Uint8MapBuilder) Finish() (Uint16Uint8Map, error) {
 // Int32Uint8Map is a map of int32 to uint8: the handle of its entries, which a field of its type is set to.
 type Int32Uint8Map struct{ L laze.List }
 
+// VALUE returns x with its type.
+func (x Int32Uint8Map) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 11}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the Int32Uint8Map that x holds.
+func (Int32Uint8Map) WRAP(x laze.Arg) Int32Uint8Map { return Int32Uint8Map{L: x.List()} }
+
 // Len returns the number of entries. At returns entry i, and panics if i is out of range.
 func (x Int32Uint8Map) Len() uint32                 { return x.L.Len() }
 func (x Int32Uint8Map) At(i uint32) Int32Uint8Entry { return Int32Uint8Entry{VIEW: x.L.Index(i, 8)} }
@@ -527,6 +575,14 @@ func (b *Int32Uint8MapBuilder) Finish() (Int32Uint8Map, error) {
 
 // Uint32Uint8Map is a map of uint32 to uint8: the handle of its entries, which a field of its type is set to.
 type Uint32Uint8Map struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x Uint32Uint8Map) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 13}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the Uint32Uint8Map that x holds.
+func (Uint32Uint8Map) WRAP(x laze.Arg) Uint32Uint8Map { return Uint32Uint8Map{L: x.List()} }
 
 // Len returns the number of entries. At returns entry i, and panics if i is out of range.
 func (x Uint32Uint8Map) Len() uint32                  { return x.L.Len() }
@@ -603,6 +659,14 @@ func (b *Uint32Uint8MapBuilder) Finish() (Uint32Uint8Map, error) {
 // Int64Uint8Map is a map of int64 to uint8: the handle of its entries, which a field of its type is set to.
 type Int64Uint8Map struct{ L laze.List }
 
+// VALUE returns x with its type.
+func (x Int64Uint8Map) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 15}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the Int64Uint8Map that x holds.
+func (Int64Uint8Map) WRAP(x laze.Arg) Int64Uint8Map { return Int64Uint8Map{L: x.List()} }
+
 // Len returns the number of entries. At returns entry i, and panics if i is out of range.
 func (x Int64Uint8Map) Len() uint32                 { return x.L.Len() }
 func (x Int64Uint8Map) At(i uint32) Int64Uint8Entry { return Int64Uint8Entry{VIEW: x.L.Index(i, 16)} }
@@ -677,6 +741,14 @@ func (b *Int64Uint8MapBuilder) Finish() (Int64Uint8Map, error) {
 
 // Uint64Uint8Map is a map of uint64 to uint8: the handle of its entries, which a field of its type is set to.
 type Uint64Uint8Map struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x Uint64Uint8Map) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 17}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the Uint64Uint8Map that x holds.
+func (Uint64Uint8Map) WRAP(x laze.Arg) Uint64Uint8Map { return Uint64Uint8Map{L: x.List()} }
 
 // Len returns the number of entries. At returns entry i, and panics if i is out of range.
 func (x Uint64Uint8Map) Len() uint32 { return x.L.Len() }
@@ -755,6 +827,14 @@ func (b *Uint64Uint8MapBuilder) Finish() (Uint64Uint8Map, error) {
 // RuneUint8Map is a map of rune to uint8: the handle of its entries, which a field of its type is set to.
 type RuneUint8Map struct{ L laze.List }
 
+// VALUE returns x with its type.
+func (x RuneUint8Map) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 19}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the RuneUint8Map that x holds.
+func (RuneUint8Map) WRAP(x laze.Arg) RuneUint8Map { return RuneUint8Map{L: x.List()} }
+
 // Len returns the number of entries. At returns entry i, and panics if i is out of range.
 func (x RuneUint8Map) Len() uint32                { return x.L.Len() }
 func (x RuneUint8Map) At(i uint32) RuneUint8Entry { return RuneUint8Entry{VIEW: x.L.Index(i, 8)} }
@@ -827,6 +907,14 @@ func (b *RuneUint8MapBuilder) Finish() (RuneUint8Map, error) {
 
 // StringUint8Map is a map of laze.String to uint8: the handle of its entries, which a field of its type is set to.
 type StringUint8Map struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x StringUint8Map) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 21}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the StringUint8Map that x holds.
+func (StringUint8Map) WRAP(x laze.Arg) StringUint8Map { return StringUint8Map{L: x.List()} }
 
 // Len returns the number of entries. At returns entry i, and panics if i is out of range.
 func (x StringUint8Map) Len() uint32 { return x.L.Len() }
@@ -908,6 +996,16 @@ func (b *StringUint8MapBuilder) Finish() (StringUint8Map, error) {
 
 // StringKeysRItem1Map is a map of laze.String to KeysRItem1: the handle of its entries, which a field of its type is set to.
 type StringKeysRItem1Map struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x StringKeysRItem1Map) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 23}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the StringKeysRItem1Map that x holds.
+func (StringKeysRItem1Map) WRAP(x laze.Arg) StringKeysRItem1Map {
+	return StringKeysRItem1Map{L: x.List()}
+}
 
 // Len returns the number of entries. At returns entry i, and panics if i is out of range.
 func (x StringKeysRItem1Map) Len() uint32 { return x.L.Len() }
@@ -995,13 +1093,13 @@ func NewKeysRItem1(a *laze.Arena) (KeysRItem1, error) {
 	return KeysRItem1{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x KeysRItem1) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 25}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 25}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the KeysRItem1 at v.
-func (KeysRItem1) WRAP(v laze.View) KeysRItem1 { return KeysRItem1{VIEW: v} }
+// WRAP returns the KeysRItem1 that x holds.
+func (KeysRItem1) WRAP(x laze.Arg) KeysRItem1 { return KeysRItem1{VIEW: x.View()} }
 
 func (x KeysRItem1) N() uint8     { return x.VIEW.U8(0) }
 func (x KeysRItem1) SetN(v uint8) { x.VIEW.PutU8(0, v) }

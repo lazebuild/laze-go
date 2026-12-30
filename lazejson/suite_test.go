@@ -148,7 +148,7 @@ func failure(err error, text []byte) string {
 
 // decode decodes in as ty into a, checking that a decoded value is valid, a failed decode leaves the
 // arena as it was, and one from a reader that gives the text in parts does the same.
-func (r *suiteRun) decode(ty uint32, in []byte, a *laze.Arena) (uint32, string) {
+func (r *suiteRun) decode(ty uint32, in []byte, a *laze.Arena) (laze.Arg, string) {
 	c := newCodec(r.m, ty)
 	before := bytes.Clone(a.Bytes())
 	v, err := c.Decode(in, a)
@@ -162,23 +162,23 @@ func (r *suiteRun) decode(ty uint32, in []byte, a *laze.Arena) (uint32, string) 
 		b := laze.NewArena(r.block[:size], 0)
 		lazetest.Must(b.NewBytes(before[laze.Reserved:]))
 		w, rerr := lazejson.Decode(b, c.t, part)
-		if rcode, roff := codeAt(rerr); rcode != code || roff != off || w.View.Offset != v.View.Offset || !bytes.Equal(b.Bytes(), a.Bytes()) {
-			return 0, fmt.Sprintf("reader %d: %v, not %v", i, rerr, err)
+		if rcode, roff := codeAt(rerr); rcode != code || roff != off || w.Arg.Bits != v.Arg.Bits || !bytes.Equal(b.Bytes(), a.Bytes()) {
+			return laze.Arg{}, fmt.Sprintf("reader %d: %v, not %v", i, rerr, err)
 		}
 	}
 	if err != nil {
 		if !bytes.Equal(a.Bytes(), before) {
-			return 0, "arena changed by failed decode: " + err.Error()
+			return laze.Arg{}, "arena changed by failed decode: " + err.Error()
 		}
-		return 0, failure(err, in)
+		return laze.Arg{}, failure(err, in)
 	}
 	if v.Type != typ(r.m, ty) {
-		return 0, "decoded value's type isn't the codec's"
+		return laze.Arg{}, "decoded value's type isn't the codec's"
 	}
 	if err := laze.Validate(lazetest.Arena(), v); err != nil {
-		return 0, "invalid value: " + err.Error()
+		return laze.Arg{}, "invalid value: " + err.Error()
 	}
-	return v.View.Offset, ""
+	return v.Arg, ""
 }
 
 // refusing is a sink that takes n writes, and refuses the next.
@@ -199,8 +199,8 @@ func (r *refusing) Write(b []byte) (int, error) {
 // encode encodes a value, checking that it adds nothing to the arena that it works in, writes the same text in
 // smaller pieces, on failure has written the text up to the offset of the error, and fails with the refusal of each
 // write.
-func (r *suiteRun) encode(ty uint32, mem []byte, off uint32) string {
-	v := laze.Value{Type: typ(r.m, ty), View: laze.View{Arena: laze.OpenArena(mem), Offset: off}}
+func (r *suiteRun) encode(ty uint32, x laze.Arg) string {
+	v := laze.Value{Type: typ(r.m, ty), Arg: x}
 	a := lazetest.Arena()
 	lazetest.Must(a.NewString("prefix"))
 	n := a.Len()
@@ -244,7 +244,7 @@ func (r *suiteRun) run(c *suiteCase) string {
 	}
 	if c.in == nil {
 		mem := unhex(r.t, c.Arena)
-		err := laze.Validate(lazetest.Arena(), laze.Value{Type: typ(c.m, ty), View: laze.View{Arena: laze.OpenArena(mem), Offset: *c.Root}})
+		v, err := typ(c.m, ty).Open(lazetest.Arena(), laze.View{Arena: laze.OpenArena(mem), Offset: *c.Root})
 		if c.Invalid != nil {
 			if e, ok := err.(*laze.ValidateError); !ok || *e != (laze.ValidateError{Code: c.Invalid.Code, Offset: c.Invalid.Off}) {
 				return fmt.Sprintf("validate: got %v, want %v", err, c.Invalid)
@@ -254,7 +254,7 @@ func (r *suiteRun) run(c *suiteCase) string {
 		if err != nil {
 			return "invalid value: " + err.Error()
 		}
-		if got := r.encode(ty, mem, *c.Root); got != c.want() {
+		if got := r.encode(ty, v.Arg); got != c.want() {
 			return fmt.Sprintf("got %q, want %q", got, c.want())
 		}
 		return r.reencodes(ty, c.want())
@@ -264,13 +264,13 @@ func (r *suiteRun) run(c *suiteCase) string {
 		// Its items are 128 MiB.
 		a = laze.NewArena(make([]byte, 1<<28+1<<20), 0)
 	}
-	off, fail := r.decode(ty, c.in, a)
+	x, fail := r.decode(ty, c.in, a)
 	got := fail
 	switch {
 	case fail != "" && c.EncodeAs != "":
 		return "decode: " + fail
 	case fail == "":
-		got = r.encode(to, a.Bytes(), off)
+		got = r.encode(to, x)
 	}
 	if got != c.want() {
 		return fmt.Sprintf("got %q, want %q", got, c.want())
@@ -301,14 +301,14 @@ func (r *suiteRun) layout(c *suiteCase, ty uint32) string {
 	if c.ArenaBefore != "" {
 		lazetest.Must(a.NewBytes(unhex(r.t, c.ArenaBefore)[laze.Reserved:]))
 	}
-	off, fail := r.decode(ty, c.in, a)
+	x, fail := r.decode(ty, c.in, a)
 	switch {
 	case fail != "":
 		return "decode after arenaBefore: " + fail
-	case !bytes.Equal(a.Bytes(), unhex(r.t, c.Arena)) || off != *c.Root:
-		return fmt.Sprintf("arena %x root %d", a.Bytes(), off)
+	case !bytes.Equal(a.Bytes(), unhex(r.t, c.Arena)) || x != typ(r.m, ty).At(laze.View{Arena: a, Offset: *c.Root}).Arg:
+		return fmt.Sprintf("arena %x value %x", a.Bytes(), x.Bits)
 	}
-	if got := r.encode(ty, a.Bytes(), off); got != c.want() {
+	if got := r.encode(ty, x); got != c.want() {
 		return fmt.Sprintf("after arenaBefore got %q, want %q", got, c.want())
 	}
 	return ""
@@ -321,9 +321,9 @@ func (r *suiteRun) reencodes(ty uint32, got string) string {
 		return ""
 	}
 	a := lazetest.Arena()
-	off, fail := r.decode(ty, []byte(out), a)
+	x, fail := r.decode(ty, []byte(out), a)
 	if fail == "" {
-		fail = r.encode(ty, a.Bytes(), off)
+		fail = r.encode(ty, x)
 	}
 	if fail != got {
 		return fmt.Sprintf("output re-encodes as %q", fail)

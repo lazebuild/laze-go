@@ -64,13 +64,13 @@ func NewEmbed(a *laze.Arena) (Embed, error) {
 	return Embed{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Embed) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the Embed at v.
-func (Embed) WRAP(v laze.View) Embed { return Embed{VIEW: v} }
+// WRAP returns the Embed that x holds.
+func (Embed) WRAP(x laze.Arg) Embed { return Embed{VIEW: x.View()} }
 
 // The package's hash.
 func (x Embed) Hash() laze.String { return x.VIEW.Str(0) }
@@ -89,13 +89,13 @@ func NewImported(a *laze.Arena) (Imported, error) {
 	return Imported{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Imported) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the Imported at v.
-func (Imported) WRAP(v laze.View) Imported { return Imported{VIEW: v} }
+// WRAP returns the Imported that x holds.
+func (Imported) WRAP(x laze.Arg) Imported { return Imported{VIEW: x.View()} }
 
 // The place in `links` of a package the package uses whose generated code embeds this schema too.
 func (x Imported) Link() uint32 { return x.VIEW.U32(0) }
@@ -126,13 +126,13 @@ func NewInline(a *laze.Arena) (Inline, error) {
 	return Inline{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Inline) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 3}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 3}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the Inline at v.
-func (Inline) WRAP(v laze.View) Inline { return Inline{VIEW: v} }
+// WRAP returns the Inline that x holds.
+func (Inline) WRAP(x laze.Arg) Inline { return Inline{VIEW: x.View()} }
 
 // The package's hash.
 func (x Inline) Hash() laze.String { return x.VIEW.Str(0) }
@@ -157,13 +157,13 @@ func NewLink(a *laze.Arena) (Link, error) {
 	return Link{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Link) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 5}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 5}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the Link at v.
-func (Link) WRAP(v laze.View) Link { return Link{VIEW: v} }
+// WRAP returns the Link that x holds.
+func (Link) WRAP(x laze.Arg) Link { return Link{VIEW: x.View()} }
 
 func (x Link) Alias() laze.String     { return x.VIEW.Str(0) }
 func (x Link) SetAlias(v laze.String) { x.VIEW.PutStr(0, v) }
@@ -188,6 +188,14 @@ func (x Link) SetAt(v uint32) { x.VIEW.PutU32(32, v) }
 
 // Links is a list "links" of Link: the handle of its elements, which a field of its type is set to.
 type Links struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x Links) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 6}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the Links that x holds.
+func (Links) WRAP(x laze.Arg) Links { return Links{L: x.List()} }
 
 // NewLinks allocates a list of n zero elements.
 func NewLinks(a *laze.Arena, n uint32) (Links, error) {
@@ -236,13 +244,13 @@ func NewNode(a *laze.Arena) (Node, error) {
 	return Node{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Node) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 7}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 7}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the Node at v.
-func (Node) WRAP(v laze.View) Node { return Node{VIEW: v} }
+// WRAP returns the Node that x holds.
+func (Node) WRAP(x laze.Arg) Node { return Node{VIEW: x.View()} }
 
 // The node's index in the layout's `types`.
 func (x Node) Index() uint32 { return x.VIEW.U32(0) }
@@ -313,6 +321,14 @@ func (x Node) SetLen(v uint32) { x.VIEW.PutU32(64, v) }
 // Nodes is a list "nodes" of Node: the handle of its elements, which a field of its type is set to.
 type Nodes struct{ L laze.List }
 
+// VALUE returns x with its type.
+func (x Nodes) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 8}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the Nodes that x holds.
+func (Nodes) WRAP(x laze.Arg) Nodes { return Nodes{L: x.List()} }
+
 // NewNodes allocates a list of n zero elements.
 func NewNodes(a *laze.Arena, n uint32) (Nodes, error) {
 	l, err := a.NewList(n, 68, 4)
@@ -353,6 +369,14 @@ func (b *NodesBuilder) Finish() (Nodes, error) {
 
 // Schemas is a list "schemas" of Imported: the handle of its elements, which a field of its type is set to.
 type Schemas struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x Schemas) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 9}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the Schemas that x holds.
+func (Schemas) WRAP(x laze.Arg) Schemas { return Schemas{L: x.List()} }
 
 // NewSchemas allocates a list of n zero elements.
 func NewSchemas(a *laze.Arena, n uint32) (Schemas, error) {
@@ -403,13 +427,13 @@ func NewWasmFunc(a *laze.Arena) (WasmFunc, error) {
 	return WasmFunc{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x WasmFunc) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 10}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 10}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the WasmFunc at v.
-func (WasmFunc) WRAP(v laze.View) WasmFunc { return WasmFunc{VIEW: v} }
+// WRAP returns the WasmFunc that x holds.
+func (WasmFunc) WRAP(x laze.Arg) WasmFunc { return WasmFunc{VIEW: x.View()} }
 
 // The member's name.
 func (x WasmFunc) Name() laze.String { return x.VIEW.Str(0) }
@@ -449,13 +473,13 @@ func NewWasmInterface(a *laze.Arena) (WasmInterface, error) {
 	return WasmInterface{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x WasmInterface) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 11}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 11}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the WasmInterface at v.
-func (WasmInterface) WRAP(v laze.View) WasmInterface { return WasmInterface{VIEW: v} }
+// WRAP returns the WasmInterface that x holds.
+func (WasmInterface) WRAP(x laze.Arg) WasmInterface { return WasmInterface{VIEW: x.View()} }
 
 // 0 if the package declares it. Otherwise 1 plus the index in `links` of the package that does.
 func (x WasmInterface) Schema() uint32 { return x.VIEW.U32(0) }
@@ -490,13 +514,13 @@ func NewWasmWorld(a *laze.Arena) (WasmWorld, error) {
 	return WasmWorld{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x WasmWorld) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 12}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 12}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the WasmWorld at v.
-func (WasmWorld) WRAP(v laze.View) WasmWorld { return WasmWorld{VIEW: v} }
+// WRAP returns the WasmWorld that x holds.
+func (WasmWorld) WRAP(x laze.Arg) WasmWorld { return WasmWorld{VIEW: x.View()} }
 
 // The world's declaration name.
 func (x WasmWorld) Name() laze.String { return x.VIEW.Str(0) }
@@ -518,6 +542,14 @@ func (x WasmWorld) SetExports(v WasmInterfaceList) { x.VIEW.PutList(16, v.L) }
 
 // Worlds is a list "worlds" of WasmWorld: the handle of its elements, which a field of its type is set to.
 type Worlds struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x Worlds) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 13}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the Worlds that x holds.
+func (Worlds) WRAP(x laze.Arg) Worlds { return Worlds{L: x.List()} }
 
 // NewWorlds allocates a list of n zero elements.
 func NewWorlds(a *laze.Arena, n uint32) (Worlds, error) {
@@ -559,6 +591,14 @@ func (b *WorldsBuilder) Finish() (Worlds, error) {
 
 // Uint32List is a list of uint32: the handle of its elements, which a field of its type is set to.
 type Uint32List struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x Uint32List) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 16}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the Uint32List that x holds.
+func (Uint32List) WRAP(x laze.Arg) Uint32List { return Uint32List{L: x.List()} }
 
 // NewUint32List allocates a list of n zero elements.
 func NewUint32List(a *laze.Arena, n uint32) (Uint32List, error) {
@@ -605,6 +645,14 @@ func (b *Uint32ListBuilder) Finish() (Uint32List, error) {
 
 // StringList is a list of laze.String: the handle of its elements, which a field of its type is set to.
 type StringList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x StringList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 17}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the StringList that x holds.
+func (StringList) WRAP(x laze.Arg) StringList { return StringList{L: x.List()} }
 
 // NewStringList allocates a list of n zero elements.
 func NewStringList(a *laze.Arena, n uint32) (StringList, error) {
@@ -658,13 +706,13 @@ func NewStringOption(a *laze.Arena) (StringOption, error) {
 	return StringOption{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x StringOption) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 20}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 20}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the StringOption at v.
-func (StringOption) WRAP(v laze.View) StringOption { return StringOption{VIEW: v} }
+// WRAP returns the StringOption that x holds.
+func (StringOption) WRAP(x laze.Arg) StringOption { return StringOption{VIEW: x.View()} }
 
 // Get returns the value, if there is one.
 func (x StringOption) Get() (laze.String, bool) {
@@ -682,6 +730,14 @@ func (x StringOption) Clear() { x.VIEW.Clear(0, 12) }
 
 // WasmFuncList is a list of WasmFunc: the handle of its elements, which a field of its type is set to.
 type WasmFuncList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x WasmFuncList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 21}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the WasmFuncList that x holds.
+func (WasmFuncList) WRAP(x laze.Arg) WasmFuncList { return WasmFuncList{L: x.List()} }
 
 // NewWasmFuncList allocates a list of n zero elements.
 func NewWasmFuncList(a *laze.Arena, n uint32) (WasmFuncList, error) {
@@ -723,6 +779,14 @@ func (b *WasmFuncListBuilder) Finish() (WasmFuncList, error) {
 
 // WasmInterfaceList is a list of WasmInterface: the handle of its elements, which a field of its type is set to.
 type WasmInterfaceList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x WasmInterfaceList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 22}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the WasmInterfaceList that x holds.
+func (WasmInterfaceList) WRAP(x laze.Arg) WasmInterfaceList { return WasmInterfaceList{L: x.List()} }
 
 // NewWasmInterfaceList allocates a list of n zero elements.
 func NewWasmInterfaceList(a *laze.Arena, n uint32) (WasmInterfaceList, error) {

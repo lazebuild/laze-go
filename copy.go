@@ -8,19 +8,46 @@ import (
 )
 
 // CopyAt copies the valid value v into dst, a new value of the same type, such as shop.NewOrder or the Init of an
-// option returns, or an element of a new list. The arena of dst may be v's. It copies v's inline bytes to dst, whose
+// option returns, or an element of a new list. Of a box, it copies the value in v to that in dst, a box that
+// shop.NewCover returns. The arena of dst may be v's. It copies v's inline bytes to dst, whose
 // bytes are still zero, and allocates each region that they point to, in depth-first order. Empty
 // lists and strings get a non-null pointer at their alignment, and padding and unused payload bytes are 0.
 // So a copy into an empty arena is v's canonical bytes (laze spec/layout.md). The copy is valid, and its
 // maps sorted, when v is. If dst's arena has no room, it fails with ErrTooLarge and adds nothing there, and dst
 // is part of a value to discard.
-func CopyAt[T Typed[T]](dst, v T) error { return copyAt(dst.VALUE().View, v.VALUE()) }
+func CopyAt[T interface {
+	~struct{ VIEW View }
+	Typed
+}](dst, v T) error {
+	x := v.VALUE()
+	if x.Type.Kind() == "box" {
+		// The view of a box is that of the value in it.
+		x = x.Type.Elem().At(x.Arg.View())
+	}
+	return x.Type.CopyAt(dst.VALUE().Arg.View(), x.Arg)
+}
 
-func copyAt(dst View, v Value) error {
-	c := copier{dst: dst.Arena.in(), src: v.View.Arena.in().Buf()}
-	start := c.dst.Len()
-	c.value(v.Type.Deref(), v.View.Offset, dst.Offset)
-	return c.end(start)
+// CopyAt copies x, a valid value of type t, into dst, the place of a new one, as the func CopyAt does.
+func (t Type) CopyAt(dst View, x Arg) error {
+	t = t.Deref()
+	n, pass := t.node(), t.Pass()
+	if pass == PassPlace && n.Kind() != offsets.KindBox {
+		c := copier{dst: dst.Arena.in(), src: x.Arena.in().Buf()}
+		start := c.dst.Len()
+		c.value(t, uint32(x.Bits), dst.Offset)
+		return c.end(start)
+	}
+	if pass != PassBits {
+		var err error
+		if x, err = t.Copy(dst.Arena, x); err != nil {
+			return err
+		}
+	}
+	// What is left is a scalar, or the pointer of a box, or that and the length of a range.
+	var b [8]byte
+	binary.LittleEndian.PutUint64(b[:], x.Bits)
+	copy(dst.bytes(0), b[:n.Size()])
+	return nil
 }
 
 // Copy adds a copy of x, a valid value of type t in memory, to a's values, as CopyAt copies one, and returns

@@ -144,8 +144,8 @@ func BenchmarkJSON(b *testing.B) {
 			b.SetBytes(w.bytes())
 			b.ReportAllocs()
 			for b.Loop() {
-				for i, v := range w.values {
-					if err := lazejson.Marshal(io.Discard, work, laze.Value{Type: v.ty, View: vs[i].View}); err != nil {
+				for i := range vs {
+					if err := lazejson.Marshal(io.Discard, work, vs[i]); err != nil {
 						b.Fatal(err)
 					}
 				}

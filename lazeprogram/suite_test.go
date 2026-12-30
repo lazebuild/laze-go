@@ -147,7 +147,7 @@ func runCase(t *testing.T, l *laze.Linked, c *programCase) string {
 		t.Fatalf("no type %s", c.Type)
 	}
 	raw := lazetest.Unhex(t, c.Arena)
-	v := laze.Value{Type: ty, View: laze.View{Arena: laze.OpenArena(raw), Offset: c.Root}}
+	v := ty.At(laze.View{Arena: laze.OpenArena(raw), Offset: c.Root})
 	memory := make([]byte, 1<<20)
 	r, err := NewRules(ty)
 	if err != nil {

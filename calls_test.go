@@ -134,7 +134,7 @@ func (c *calls) do(a *laze.Arena, s streams, o op) error {
 		_, err := s.from.Read(make([]byte, 1))
 		return refused(err)
 	case o.Put != nil:
-		return refused(s.names.Put(c.value(o.Put).View))
+		return refused(s.names.Put(c.value(o.Put).Arg))
 	case o.Call != nil:
 		had, depth := s, max(o.Depth, 1)
 		var run body
@@ -162,7 +162,7 @@ func (c *calls) do(a *laze.Arena, s streams, o op) error {
 		if !o.Check {
 			v[8] = 0
 		}
-		for _, err := range c.rules.Check(a, laze.Value{Type: c.one, View: laze.View{Arena: laze.OpenArena(v), Offset: laze.Reserved}}) {
+		for _, err := range c.rules.Check(a, c.one.At(laze.View{Arena: laze.OpenArena(v), Offset: laze.Reserved})) {
 			if err == nil {
 				err = c.run(a, s, o.Violations)
 			}
@@ -176,7 +176,7 @@ func (c *calls) do(a *laze.Arena, s streams, o op) error {
 		}
 	case o.Encode != nil:
 		return refused(lazejson.Marshal(serve(o.Encode, nil).(io.Writer), a,
-			laze.Value{Type: c.one, View: laze.View{Arena: laze.OpenArena([]byte{8: 1}), Offset: laze.Reserved}}))
+			c.one.At(laze.View{Arena: laze.OpenArena([]byte{8: 1}), Offset: laze.Reserved})))
 	case o.Decode != nil:
 		text := strings.NewReader("1")
 		_, err := lazejson.Decode(a, c.one, reader(func(b []byte) (int, error) {
@@ -187,10 +187,10 @@ func (c *calls) do(a *laze.Arena, s streams, o op) error {
 		}))
 		return refused(err)
 	case o.Copy != nil:
-		_, err := c.names.Copy(a, c.value(o.Copy).View.Arg())
+		_, err := c.names.Copy(a, c.value(o.Copy).Arg)
 		return err
 	case o.Take != nil:
-		return call("take", []laze.Arg{c.value(o.Take).View.Arg()}, func(a *laze.Arena, _ uint32, _ []laze.Arg) (uint64, error) {
+		return call("take", []laze.Arg{c.value(o.Take).Arg}, func(a *laze.Arena, _ uint32, _ []laze.Arg) (uint64, error) {
 			_, err := a.NewString("ran")
 			return 0, err
 		})
@@ -216,7 +216,7 @@ func (c *calls) do(a *laze.Arena, s streams, o op) error {
 
 // value returns the value that v is.
 func (c *calls) value(v *given) laze.Value {
-	return laze.Value{Type: c.names, View: laze.View{Arena: laze.OpenArena(lazetest.Unhex(c.t, v.Arena)), Offset: v.Root}}
+	return c.names.At(laze.View{Arena: laze.OpenArena(lazetest.Unhex(c.t, v.Arena)), Offset: v.Root})
 }
 
 // refused returns the error of a use of a stream, of an encode or of a decode, which give that of the stream as it is.
@@ -282,7 +282,7 @@ type stream func() error
 
 func (s stream) Write(b []byte) (int, error) { return len(b), s() }
 func (s stream) Read([]byte) (int, error)    { return 1, s() }
-func (s stream) Put(laze.View) error         { return s() }
+func (s stream) Put(laze.Arg) error          { return s() }
 
 type reader func(b []byte) (int, error)
 
@@ -334,7 +334,7 @@ func TestCallsSuite(t *testing.T) {
 			}
 			a := laze.NewArena(make([]byte, size), steps)
 			r := &calls{t: t, host: host, one: one, names: names, rules: rules, set: set, kept: map[laze.String]string{}}
-			outer := streams{io.Discard, io.Discard, strings.NewReader(""), laze.ValuesFunc(func(laze.View) error { return nil })}
+			outer := streams{io.Discard, io.Discard, strings.NewReader(""), laze.ValuesFunc(func(laze.Arg) error { return nil })}
 			if err := r.run(a, outer, c.Run); err != nil {
 				t.Fatal(err)
 			}

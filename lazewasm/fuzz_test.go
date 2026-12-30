@@ -35,7 +35,7 @@ func FuzzGuest(f *testing.F) {
 	// lower returns the bytes that the value of type t with a JSON text crosses as.
 	lower := func(t laze.Type, text string) []byte {
 		v := lazetest.Must(lazejson.Decode(lazetest.Arena(), t, strings.NewReader(text)))
-		return lazetest.Must(abi.Lower(t, lazetest.Arena(), lazetest.ArgOf(v)))
+		return lazetest.Must(abi.Lower(t, lazetest.Arena(), v.Arg))
 	}
 	record := lower(exports.ParamType(0, 0), `{"s":"abc","l":[{"n":1,"s":"one"},{"n":2,"s":"two"}],"m":{"a":1,"b":2},"b":{"n":3,"s":"three"}}`)
 	put := lower(named, `{"n":4,"s":"four"}`)
@@ -115,7 +115,7 @@ func FuzzGuest(f *testing.F) {
 			disturb(a)
 			if len(args) == 5 && r.IntN(2) == 0 {
 				args[2].Stream.(io.Writer).Write([]byte("hello"))
-				args[3].Stream.(laze.Values).Put(lazetest.Must(named.New(lazetest.Arena())))
+				args[3].Stream.(laze.Values).Put(lazetest.Must(named.New(lazetest.Arena())).Arg())
 				args[4].Stream.(io.Reader).Read(make([]byte, 8))
 			}
 			disturb(a)
@@ -166,7 +166,7 @@ func FuzzGuest(f *testing.F) {
 		var args []laze.Arg
 		switch member {
 		case 0:
-			args = []laze.Arg{v.Arg(), lazetest.Must(in.NewString("abc")).Arg(), {Stream: writer(fails)}, {Stream: laze.ValuesFunc(func(laze.View) error { return fails() })}, {Stream: source}}
+			args = []laze.Arg{v.Arg(), lazetest.Must(in.NewString("abc")).Arg(), {Stream: writer(fails)}, {Stream: laze.ValuesFunc(func(laze.Arg) error { return fails() })}, {Stream: source}}
 		case 2:
 			args = []laze.Arg{v.Arg()}
 		}

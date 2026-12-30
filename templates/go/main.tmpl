@@ -108,6 +108,7 @@ func (x {{ n }}) String() string {
 	}
 	return "{{ n }}(" + strconv.Itoa(int(x)) + ")"
 }
+{{ common(n, i) }}
         {% elif isbits(i) != "" %}
 
 // {{ n }} is the flags {{ strings.quote(path) }}.{{ more(g.doc) }}
@@ -118,6 +119,7 @@ const (
 	{{ n }}{{ gname(f) }}{{ j == 0 ? " " + n + " = 1 << iota" : "" }}
             {% end %}
 )
+{{ common(n, i) }}
         {% elif isstruct(i) != "" %}
 
 // {{ n }} is a view of the {{ t.kind }} {{ strings.quote(path) }}.{{ more(g.doc) }}
@@ -211,6 +213,7 @@ func (x {{ n }}) {{ setname(c) }}() {
 
 // {{ n }} is {{ what }}: the handle of its {{ ew }}{{ t.kind == "map" ? "ies" : "s" }}, which a field of its type is set to.{{ dd }}
 type {{ n }} struct{ L laze.List }
+{{ common(n, i) }}
                 {% if t.kind == "list" %}
 
 // New{{ n }} allocates a list of n zero elements.
@@ -388,6 +391,7 @@ func New{{ n }}(a *laze.Arena) ({{ n }}, error) {
 	v, err := a.New({{ e.size }}, {{ e.align }})
 	return {{ n }}{VIEW: v}, err
 }
+{{ common(n, i) }}
 
 // Get returns the boxed value.
 func (x {{ n }}) Get() {{ et }} { return {{ rv(ei, ep, "x.VIEW", 0u) }} }

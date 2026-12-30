@@ -215,11 +215,11 @@ type values struct {
 
 func (s *values) Given() any { return s.to }
 
-// Put checks v before the caller has it, as a call checks an argument. One that is not valid fails only the call that
+// Put checks x before the caller has it, as a call checks an argument. One that is not valid fails only the call that
 // puts it.
-func (s *values) Put(v View) error {
+func (s *values) Put(x Arg) error {
 	return s.Use(func(a *arena.Arena) error {
-		if err := Validate((*Arena)(a), Value{s.of, v}); err != nil {
+		if err := Validate((*Arena)(a), Value{s.of, x}); err != nil {
 			a.Call().Err = callFailed("a value that is not valid", ": ", err)
 			return nil
 		}
@@ -227,7 +227,7 @@ func (s *values) Put(v View) error {
 			if s.to == nil {
 				return nil
 			}
-			return s.to.Put(v)
+			return s.to.Put(x)
 		})
 	})
 }
@@ -416,7 +416,8 @@ func (t Type) Pass() Pass {
 // MaxParams is the most params of a func.
 const MaxParams = 16
 
-// Arg is an argument of a call. The type of its param says how it passes.
+// Arg is a value as a call passes it: an argument, what a sink takes, or the value of a Value. Its type says how it
+// passes.
 type Arg struct {
 	// Arena is what a value in memory is in.
 	Arena *Arena
@@ -439,14 +440,20 @@ type Arg struct {
 	Stream any
 }
 
-// Arg returns the value at v as an argument.
+// WRAP returns x. With it, the func of ValuesFunc can take an Arg.
+func (Arg) WRAP(x Arg) Arg { return x }
+
+// Arg returns v, the place of a value that is a PassPlace, as a call passes it.
 func (v View) Arg() Arg { return Arg{Arena: v.Arena, Bits: uint64(v.Offset)} }
 
-// Arg returns the list or map l as an argument.
+// Arg returns the list or map l as a call passes it.
 func (l List) Arg() Arg { return Arg{Arena: l.arena, Bits: uint64(l.ptr) | uint64(l.n)<<32} }
 
-// Arg returns the string s as an argument.
+// Arg returns the string s as a call passes it.
 func (s String) Arg() Arg { return List(s).Arg() }
+
+// WRAP returns the string x. With it, the func of ValuesFunc can take a String.
+func (String) WRAP(x Arg) String { return String(x.List()) }
 
 // View returns the place of x, a PassPlace.
 func (x Arg) View() View { return View{x.Arena, uint32(x.Bits)} }
@@ -464,35 +471,41 @@ func Bool(v bool) uint64 {
 
 // Values is a sink of values, where a func writes values of a data type.
 type Values interface {
-	// Put takes one whole value. The view is valid until Put returns. An error refuses the value, and the call
+	// Put takes one whole value, which is valid until Put returns. An error refuses the value, and the call
 	// then fails, as Arg.Stream says. So does a call that puts a value that is not valid.
-	Put(v View) error
+	Put(x Arg) error
 }
 
-// ValuesFunc returns f as a sink of values, which calls f with each. T is the generated struct, option or fixed list
-// of the values, or View for any other type, such as a string, which is v.Str(0). Nothing checks that T is their type.
+// ValuesFunc returns f as a sink of values, which calls f with each. T is the generated type of the values, String for
+// strings, or Arg for any type. Nothing checks that T is their type.
 //
 //	reports := laze.ValuesFunc(func(r lazehtml.Report) error {
 //		log.Print(r)
 //		return nil
 //	})
-func ValuesFunc[T interface {
-	View | ~struct{ VIEW View }
-	WRAP(View) T
-}](f func(v T) error) Values {
-	return valuesFunc[T](f)
-}
+func ValuesFunc[T interface{ WRAP(Arg) T }](f func(v T) error) Values { return valuesFunc[T](f) }
 
-type valuesFunc[T interface{ WRAP(View) T }] func(v T) error
+type valuesFunc[T interface{ WRAP(Arg) T }] func(v T) error
 
-func (f valuesFunc[T]) Put(v View) error {
+func (f valuesFunc[T]) Put(x Arg) error {
 	var t T
-	return f(t.WRAP(v))
+	return f(t.WRAP(x))
 }
 
-// Bits returns the scalar of type t at v, as an Arg's Bits hold it.
-func (t Type) Bits(v View) uint64 {
-	n := t.Deref().node()
+// At returns the value of type t at v, the place of a field, an element or a payload in a valid value. Open is At for
+// bytes that nothing has checked.
+func (t Type) At(v View) Value {
+	d := t.Deref()
+	n := d.node()
+	switch d.Pass() {
+	case PassPlace:
+		if n.Kind() == offsets.KindBox {
+			v = v.Deref()
+		}
+		return Value{t, v.Arg()}
+	case PassRange:
+		return Value{t, v.List(0).Arg()}
+	}
 	var bits uint64
 	switch n.Size() {
 	case 1:
@@ -508,25 +521,27 @@ func (t Type) Bits(v View) uint64 {
 		shift := 64 - 8*n.Size()
 		bits = uint64(int64(bits<<shift) >> shift)
 	}
-	return bits
+	return Value{t, Arg{Bits: bits}}
 }
 
 // ValidBits reports whether bits, an argument or a result of the scalar type t as an Arg's Bits hold one, are a
 // value of t: 0 or 1 for a bool, a Unicode scalar value for a char, the index of a case for an enum, and no bit
 // past the last flag for flags. An integer takes the low bits, and any bits are a float.
-func (t Type) ValidBits(bits uint64) bool {
-	n := t.Deref().node()
-	switch n.Kind() {
-	case offsets.KindBool:
-		return bits <= 1
-	case offsets.KindChar:
-		return bits <= unicode.MaxRune && (bits < 0xd800 || bits > 0xdfff)
-	case offsets.KindEnum:
-		return bits < uint64(n.Labels())
-	case offsets.KindFlags:
-		return bits>>n.Labels() == 0
+func (t Type) ValidBits(bits uint64) bool { return badBits(t.Deref().node(), bits) == "" }
+
+// badBits returns the code of a ValidateError for bits, or "" if they are a value of the scalar type of n.
+func badBits(n *offsets.Node, bits uint64) string {
+	switch k := n.Kind(); {
+	case k == offsets.KindBool && bits > 1:
+		return "bad_bool"
+	case k == offsets.KindChar && (bits > unicode.MaxRune || bits >= 0xd800 && bits <= 0xdfff):
+		return "bad_char"
+	case k == offsets.KindEnum && bits >= uint64(n.Labels()):
+		return "bad_discriminant"
+	case k == offsets.KindFlags && bits>>n.Labels() != 0:
+		return "bad_flags"
 	}
-	return true
+	return ""
 }
 
 // CallError is why a call failed, if not for want of memory or steps, which are ErrTooLarge and ErrCostLimit.

@@ -152,14 +152,14 @@ func given(t laze.Type, v json.RawMessage) (laze.Arg, func() any) {
 	}
 	switch {
 	case object.Value != nil:
-		return lazetest.ArgOf(must(lazejson.Decode(lazetest.Arena(), t, bytes.NewReader(object.Value)))), nil
+		return must(lazejson.Decode(lazetest.Arena(), t, bytes.NewReader(object.Value))).Arg, nil
 	case object.Sink != nil:
 		w := &writer{refuse: !*object.Sink}
 		return laze.Arg{Stream: w}, func() any { return w.String() }
 	case object.Values != nil:
 		took := []any{}
-		put := func(v laze.View) error {
-			took = append(took, must(lazetest.JSON(laze.Value{Type: t.Elem(), View: v})))
+		put := func(x laze.Arg) error {
+			took = append(took, must(lazetest.JSON(laze.Value{Type: t.Elem(), Arg: x})))
 			return nil
 		}
 		return laze.Arg{Stream: laze.ValuesFunc(put)}, func() any { return took }
@@ -227,7 +227,7 @@ func TestSuites(t *testing.T) {
 					case err != nil:
 						t.Fatal(err)
 					case call.Result != "":
-						if got := must(lazetest.ArgJSON(ty, laze.Arg{Arena: a, Bits: bits})); !returns || got != call.Result {
+						if got := must(lazetest.JSON(laze.Value{Type: ty, Arg: laze.Arg{Arena: a, Bits: bits}})); !returns || got != call.Result {
 							t.Errorf("%s, want %s", got, call.Result)
 						}
 					}

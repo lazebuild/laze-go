@@ -35,15 +35,10 @@ func Parse(text []byte) (Document, error) {
 	if err != nil {
 		return Document{}, err
 	}
-	doc := schema.WRAP(laze.View{Arena: laze.OpenArena(bytes.Clone(a.Bytes())), Offset: schema.VIEW.Offset})
+	doc := meta.Schema{VIEW: laze.View{Arena: laze.OpenArena(bytes.Clone(a.Bytes())), Offset: schema.VIEW.Offset}}
 	// In a list, the document is a level deeper, as it is in the file.
 	list := lib.InterfaceSchemas.ParamType(0, 0)
-	in, err := list.New(a)
-	if err != nil {
-		return Document{}, err
-	}
-	in.PutList(0, schema.VIEW.Elements(1))
-	if err := laze.Validate(a, laze.Value{Type: list, View: in}); err != nil {
+	if err := laze.Validate(a, laze.Value{Type: list, Arg: schema.VIEW.Elements(1).Arg()}); err != nil {
 		a.Reset()
 		_, err := lazejson.Decode(a, list, io.MultiReader(strings.NewReader("["), bytes.NewReader(text), strings.NewReader("]")))
 		var e *lazejson.Error

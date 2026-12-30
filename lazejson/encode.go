@@ -57,9 +57,12 @@ func marshal(w io.Writer, a *laze.Arena, v laze.Value, html bool) error {
 	in := (*arena.Arena)(a)
 	mark := in.Mark()
 	defer in.Release(&mark)
-	e := encoder{mem: (*arena.Arena)(v.View.Arena).Buf(), html: html}
+	e := encoder{html: html}
+	if v.Arg.Arena != nil {
+		e.mem = (*arena.Arena)(v.Arg.Arena).Buf()
+	}
 	e.start(in, w)
-	c := e.run(e.node(e.t.reset(v.Type)), v.View.Offset)
+	c := e.run(v)
 	if e.err == nil && len(e.out) > 0 {
 		e.give(e.out)
 	}
@@ -73,11 +76,11 @@ func marshal(w io.Writer, a *laze.Arena, v laze.Value, html bool) error {
 	return nil
 }
 
-func (e *encoder) run(n node, off uint32) code {
+func (e *encoder) run(v laze.Value) code {
 	if e.err != nil {
 		return 0
 	}
-	c := e.begin(n, off)
+	c := e.root(e.node(e.t.reset(v.Type)), v.Arg)
 	for ; c == 0 && e.err == nil && e.depth > 0; e.t.truncate(uint32(e.fr.floor)) {
 		e.room()
 		switch e.fr.op {
@@ -94,6 +97,30 @@ func (e *encoder) run(n node, off uint32) code {
 		}
 	}
 	return c
+}
+
+// root is begin for the value x of node n, which has a place only if it passes by one.
+func (e *encoder) root(n node, x laze.Arg) code {
+	ptr, length := x.List().Offset(), x.List().Len()
+	switch k := n.Kind(); {
+	case k == offsets.KindString:
+		e.string(e.mem[ptr:][:length])
+		return 0
+	case isLeaf(k), k == offsets.KindFlags:
+		// A scalar is in no arena, and has its place on the stack.
+		at, ok := e.a.Push(8, 1)
+		if !ok {
+			return codeTooLarge
+		}
+		e.mem = e.a.Buf()
+		binary.LittleEndian.PutUint64(e.mem[at:], x.Bits)
+		return e.value(n, at)
+	case k == offsets.KindMap, k == offsets.KindList && n.Len() == 0:
+		return e.items(n, ptr, length)
+	case k == offsets.KindBox:
+		n = e.node(e.t.elem(n))
+	}
+	return e.begin(n, ptr)
 }
 
 func (e *encoder) node(t uint32) node { return e.t.at(t) }
@@ -212,22 +239,14 @@ func (e *encoder) value(n node, off uint32) code {
 		e.leaf(n, off)
 		return 0
 	}
-	switch k := n.Kind(); k {
+	switch n.Kind() {
 	case offsets.KindFlags:
 		return e.flags(n, off)
 	case offsets.KindList, offsets.KindMap:
-		if k == offsets.KindMap || n.entries() {
-			return e.openMap(n, t, off)
+		if length := n.Len(); length > 0 {
+			return e.items(n, off, length)
 		}
-		ptr, length := off, n.Len()
-		if length == 0 {
-			ptr, length = e.u32(off), e.u32(off+4)
-		}
-		if alphabet, ok := n.base64(); ok {
-			e.base64(alphabet, e.mem[ptr:ptr+length])
-			return 0
-		}
-		e.push('[', encFrame{op: encList, ty: t, off: ptr, n: length, aux: e.t.elem(n), skip: e.node(e.t.elem(n)).Size()})
+		return e.items(n, e.u32(off), e.u32(off+4))
 	case offsets.KindRecord:
 		e.push('{', encFrame{op: encRecord, ty: t, off: off, n: n.FieldCount(), aux: none, skip: none, rest: n.rest()})
 	case offsets.KindTuple:
@@ -357,13 +376,20 @@ func (e *encoder) casedStep() code {
 	return 0
 }
 
-func (e *encoder) openMap(n node, t, off uint32) code {
+// items writes the list or map of node n whose length elements are at ptr, or opens it.
+func (e *encoder) items(n node, ptr, length uint32) code {
 	el := e.t.elem(n)
 	size := e.node(el).Size()
-	ptr, length := e.u32(off), e.u32(off+4)
-	e.push('{', encFrame{op: encMap, ty: t, off: ptr, n: length, aux: el, skip: size})
-	if n.Kind() == offsets.KindList {
-		return e.entriesUnique(el, ptr, length, size)
+	switch alphabet, ok := n.base64(); {
+	case ok:
+		e.base64(alphabet, e.mem[ptr:ptr+length])
+	case n.Kind() == offsets.KindMap || n.entries():
+		e.push('{', encFrame{op: encMap, ty: n.ty, off: ptr, n: length, aux: el, skip: size})
+		if n.entries() {
+			return e.entriesUnique(el, ptr, length, size)
+		}
+	default:
+		e.push('[', encFrame{op: encList, ty: n.ty, off: ptr, n: length, aux: el, skip: size})
 	}
 	return 0
 }

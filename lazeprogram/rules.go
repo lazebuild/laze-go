@@ -100,9 +100,12 @@ func (e *CheckError) Unwrap() error { return laze.ErrCostLimit }
 //
 // The loop may use a too. What it adds stays if the check ends without an error, or the loop breaks. Truncate and
 // Reset in it drop only that. A laze.Builder that was started before the loop can't be used in it: it panics, but
-// only once a value breaks a rule. Collect in a slice instead, and build after the loop. Check panics if v is
-// of any other type.
-func (r *Rules) Check[T laze.Typed[T]](a *laze.Arena, v T) iter.Seq2[Violation, error] {
+// only once a value breaks a rule. Collect in a slice instead, and build after the loop.
+//
+// Check panics if v is of any other type. Lists of one structure that no declaration names share a Go type, which
+// has the type and the rules of one of them, and so do maps, options and boxes. So declare a list to check it on its
+// own. The check of the value that it is in needs no declaration.
+func (r *Rules) Check[T laze.Typed](a *laze.Arena, v T) iter.Seq2[Violation, error] {
 	return func(yield func(Violation, error) bool) { r.check(a, v.VALUE(), yield) }
 }
 
@@ -117,24 +120,36 @@ func (r *Rules) check(a *laze.Arena, v laze.Value, yield func(Violation, error) 
 	}
 	err := laze.Validate(a, v)
 	if err == nil {
-		err = r.run(a, v.View, yield)
+		err = r.run(a, v, yield)
 	}
 	if err != nil {
 		yield(Violation{}, err)
 	}
 }
 
-// run runs the check of the value at v in a, until it ends or yield returns false.
-func (r *Rules) run(a *laze.Arena, v laze.View, yield func(Violation, error) bool) error {
+// run runs the check of v in a, until it ends or yield returns false.
+func (r *Rules) run(a *laze.Arena, v laze.Value, yield func(Violation, error) bool) error {
 	in := (*arena.Arena)(a)
 	mark := in.Mark()
 	defer in.Release(&mark)
+	if v.Type.Pass() == laze.PassBits {
+		// A scalar is in no arena, and has its place on the stack.
+		at, ok := in.Push(8, 8)
+		if !ok {
+			return laze.ErrTooLarge
+		}
+		x := laze.View{Arena: a, Offset: at}
+		x.PutU64(0, v.Arg.Bits)
+		v.Arg = x.Arg()
+	}
 	m := begin(a)
 	defer m.end(a)
 	m.r = run{b: r.b}
-	m.setMem(0, v.Arena)
+	if v.Arg.Arena != nil {
+		m.setMem(0, v.Arg.Arena)
+	}
 	if m.ready(a, r.b.sizes, 0) {
-		r.exec(m, v.Offset, yield)
+		r.exec(m, v, yield)
 	}
 	switch m.stop {
 	case stopArena:
@@ -149,9 +164,9 @@ func (r *Rules) run(a *laze.Arena, v laze.View, yield func(Violation, error) boo
 	return nil
 }
 
-// exec runs the check of the value at off in m, until it ends, or m.stop says why it stopped, with the
+// exec runs the check of v in m, until it ends, or m.stop says why it stopped, with the
 // frames those of the rule's path. That is stopRefused if yield returned false, or if the loop failed with m.err.
-func (r *Rules) exec(m *machine, off uint32, yield func(Violation, error) bool) {
+func (r *Rules) exec(m *machine, v laze.Value, yield func(Violation, error) bool) {
 	if r.root == nil {
 		return
 	}
@@ -163,9 +178,19 @@ func (r *Rules) exec(m *machine, off uint32, yield func(Violation, error) bool) 
 	clear(c[:])
 	c.put(checkK, r.root.k)
 	c.put(checkNode, r.root.node)
-	c.put(checkOff, off)
-	c.put(checkAt, off)
+	pass := v.Type.Pass()
+	switch {
+	case pass == laze.PassRange:
+		c.put(checkRead, isRead)
+	case r.b.nodes[r.root.node].kind == layout.NodeKindBox:
+		c.put(checkRead, isTarget)
+	}
+	c.put(checkOff, v.Arg.View().Offset)
 	sp, pc := m.enter(r.root.fn, 0)
+	if pass == laze.PassRange && pc >= 0 {
+		this, _, _ := m.passed(0, r.root.node, pass, v.Arg)
+		m.set(m.locals, this)
+	}
 	for pc >= 0 && m.exec(sp, pc) == exitRule {
 		q := &m.paused
 		x := &m.r.p.rules[q.rule]
@@ -201,12 +226,18 @@ const (
 	checkK    = 16 // the bundle
 	// checkNode and checkOff are the value's data node and offset. An option's payload or a box's
 	// target replaces them.
-	checkNode = 20
-	checkOff  = 24
-	checkStep = 28 // the step to the value, one of the steps below with an index in its low bits
-	checkAt   = 32 // the value's offset when the frame was made, where a key step reads its key
-	checkNext = 36 // the next element or entry that each checks, or in a rule's frame the rule
-	checkRead = 40 // 1 if local 0 holds the value, else 0
+	checkNode  = 20
+	checkOff   = 24
+	checkStep  = 28 // the step to the value, one of the steps below with an index in its low bits
+	checkAt    = 32 // the value's offset when the frame was made, where a key step reads its key
+	checkNext  = 36 // the next element or entry that each checks, or in a rule's frame the rule
+	checkRead  = 40 // the bits below
+	checkCount = 44 // how many elements or entries each checks
+)
+
+const (
+	isRead   = 1 << iota // Local 0 holds the value. One that passes by its handle has no other place.
+	isTarget             // checkOff is that of the target of the value, a box, which passes by that
 )
 
 func (f *checkFrame) get(at int) uint32    { return binary.LittleEndian.Uint32(f[at:]) }
@@ -266,7 +297,10 @@ func (m *machine) replaceCheck(f *checkFrame, c *check, off uint32, less uint16)
 	f.put(checkK, c.k)
 	f.put(checkNode, c.node)
 	f.put(checkOff, off)
-	if f.get(checkRead) != 0 {
+	if read := f.get(checkRead) & isRead; read == 0 {
+		f.put(checkRead, 0)
+	} else {
+		f.put(checkRead, read)
 		this := m.get(m.locals)
 		m.set(m.locals, this.withSomes(this.somes()-less))
 	}
@@ -295,13 +329,12 @@ func (m *machine) popCheck() { m.piece = m.piece[:len(m.piece)-16*checkCells] }
 // nextElement makes c, the frame of an element or entry of the list or map of f, the frame of the next
 // one, whose check is x. It reports false if there is none.
 func (m *machine) nextElement(f, c *checkFrame, x *check) bool {
-	ptr, count := span(&m.r.b.nodes[f.get(checkNode)], m.mems[0], f.get(checkOff))
 	i := f.get(checkNext)
-	if i == count {
+	if i == f.get(checkCount) {
 		return false
 	}
 	f.put(checkNext, i+1)
-	off := ptr + i*x.size
+	off := c.get(checkAt) + x.size
 	if step := c.get(checkStep); step&^stepIndexBits == stepIndex {
 		c.put(checkStep, stepIndex|i)
 	}

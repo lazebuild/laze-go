@@ -115,7 +115,7 @@ func result(t *testing.T, x laze.Interface, member uint32, pair uint64) string {
 		t.Errorf("the pair %d, %d of %d bytes at %d", at, n, len(h.b), h.at)
 	}
 	ty, _ := x.MemberType(member)
-	text := lazetest.Must(lazetest.ArgJSON(ty, lazetest.Must(abi.Arg(ty, h.b, new(laze.Arena)))))
+	text := lazetest.Must(lazetest.JSON(laze.Value{Type: ty, Arg: lazetest.Must(abi.Arg(ty, h.b, new(laze.Arena)))}))
 	Realloc(h.at, uint32(len(h.b)), 1, 0)
 	return text
 }
@@ -314,7 +314,7 @@ func TestImportArguments(t *testing.T) {
 	a := lazetest.Arena()
 	x := lazetest.Must(a.NewString("before the list"))
 	y := lazetest.Must(lazejson.Decode(a, names, strings.NewReader(`["a"`+strings.Repeat(`,"b"`, 9_999)+`]`)))
-	copied := lazetest.Must(lazetest.Copy(lazetest.Arena(), y)).View.Arena.Bytes()
+	copied := lazetest.Must(lazetest.Copy(lazetest.Arena(), y)).Arg.Arena.Bytes()
 	start, called := a.Len(), false
 	f := NewImport(probe, func(raw []uint64) uint64 {
 		called = true
@@ -326,7 +326,7 @@ func TestImportArguments(t *testing.T) {
 		}
 		return 0
 	})
-	if _, err := laze.Call(context.Background(), a, f, 0, []laze.Arg{x.Arg(), y.View.List(0).Arg()}); err != nil || !called || a.Len() != start {
+	if _, err := laze.Call(context.Background(), a, f, 0, []laze.Arg{x.Arg(), y.Arg}); err != nil || !called || a.Len() != start {
 		t.Errorf("called %v, %v, and %d bytes more in the arena", called, err, a.Len()-start)
 	}
 }

@@ -5,6 +5,7 @@ package abi
 import (
 	"laze.build/laze"
 	"laze.build/laze/internal/arena"
+	"laze.build/laze/internal/offsets"
 )
 
 const (
@@ -58,19 +59,21 @@ func Arg(t laze.Type, b []byte, in *laze.Arena) (laze.Arg, error) {
 	if Raw(t) {
 		return laze.Arg{Arena: in, Bits: uint64(len(b)) << 32}, nil
 	}
+	return Root(t, in)
+}
+
+// Root returns the value of type t that in, an arena that crossed, has at laze.Reserved. It checks no more than that
+// in has the place of the value, and fails with a *laze.ValidateError if not.
+func Root(t laze.Type, in *laze.Arena) (laze.Arg, error) {
+	t = t.Deref()
 	root := laze.View{Arena: in, Offset: laze.Reserved}
-	place := len(b) - laze.Reserved
-	switch list, box := t.Pass() == laze.PassRange, t.Kind() == "box"; {
-	case place < 0, list && place < 8, box && place < 4:
+	switch n := (*offsets.Nodes)(t.Linked.Nodes()).At(t.Index); {
+	case uint64(in.Len()) < laze.Reserved+uint64(n.Size()):
 		return laze.Arg{}, &laze.ValidateError{Code: "out_of_bounds", Offset: laze.Reserved}
-	case list:
-		return root.List(0).Arg(), nil
-	case box && root.U32(0) == 0:
+	case n.Kind() == offsets.KindBox && root.U32(0) == 0:
 		return laze.Arg{}, &laze.ValidateError{Code: "null_box", Offset: laze.Reserved}
-	case box:
-		return root.Deref().Arg(), nil
 	}
-	return root.Arg(), nil
+	return t.At(root).Arg, nil
 }
 
 // Lower returns the bytes that x, a valid value of type t in memory, crosses as. If they are not x's own, they are an
@@ -82,22 +85,12 @@ func Lower(t laze.Type, a *laze.Arena, x laze.Arg) ([]byte, error) {
 	}
 	in := (*arena.Arena)(a)
 	to := laze.Arena(arena.Make(in.Free(), 0))
-	var root laze.View
-	var err error
-	list, box := t.Pass() == laze.PassRange, t.Kind() == "box"
-	if list || box {
-		if root, err = t.New(&to); err != nil {
-			return nil, err
-		}
-	}
-	if x, err = t.Copy(&to, x); err != nil {
+	root, err := t.New(&to)
+	if err != nil {
 		return nil, err
 	}
-	switch {
-	case list:
-		root.PutList(0, x.List())
-	case box:
-		root.PutBox(0, x.View())
+	if err := t.CopyAt(root, x); err != nil {
+		return nil, err
 	}
 	b := to.Bytes()
 	if len(b) >= MaxLen {

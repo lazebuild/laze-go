@@ -170,12 +170,12 @@ func (p *port) Read(b []byte) (int, error) {
 	return n, nil
 }
 
-// Put writes an arena that holds a copy of v and nothing else, whose first 4 bytes hold its length.
-func (p *port) Put(v laze.View) error {
+// Put writes an arena that holds a copy of x and nothing else, whose first 4 bytes hold its length.
+func (p *port) Put(x laze.Arg) error {
 	p.value = laze.Arena(arena.Make((*arena.Arena)(&state.a).Free(), 0))
 	to, err := p.of.New(&p.value)
 	if err == nil {
-		err = laze.CopyAt(laze.Value{Type: p.of, View: to}, laze.Value{Type: p.of, View: v})
+		err = p.of.CopyAt(to, x)
 	}
 	if err != nil {
 		return err

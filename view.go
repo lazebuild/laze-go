@@ -16,9 +16,6 @@ type View struct {
 // At returns the view n bytes further on.
 func (v View) At(n uint32) View { return View{v.Arena, v.Offset + n} }
 
-// WRAP returns p. With it, the func of ValuesFunc can take a View.
-func (v View) WRAP(p View) View { return p }
-
 func (v View) bytes(n uint32) []byte { return v.Arena.in().Mem(v.Offset + n) }
 
 // U8 to F64 read, and PutU8 to PutF64 write, the little-endian value n bytes past v.

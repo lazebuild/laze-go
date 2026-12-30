@@ -55,7 +55,7 @@ func TestValues(t *testing.T) {
 			if err != nil {
 				return "", err
 			}
-			return lazetest.ArgJSON(ty, laze.Arg{Arena: a, Bits: bits})
+			return lazetest.JSON(laze.Value{Type: ty, Arg: laze.Arg{Arena: a, Bits: bits}})
 		}
 		check := func(got, want string, err error) {
 			if c.Error != "" && (err == nil || !strings.HasSuffix(err.Error(), ": "+c.Error)) || c.Error == "" && (err != nil || got != want) {
@@ -80,9 +80,11 @@ func TestValues(t *testing.T) {
 			}
 			continue
 		}
-		v := laze.Value{Type: ty, View: laze.View{Arena: laze.OpenArena(lazetest.Unhex(t, c.Bytes)), Offset: c.Off}}
+		var v laze.Value
 		if c.JSON != "" {
 			v = lazetest.Must(lazejson.Decode(lazetest.Arena(), ty, strings.NewReader(c.JSON)))
+		} else {
+			v = ty.At(laze.View{Arena: laze.OpenArena(lazetest.Unhex(t, c.Bytes)), Offset: c.Off})
 		}
 		g.run = func() (uint64, error) {
 			binary.LittleEndian.PutUint32(g.mem, uint32(g.core[0]))
@@ -90,7 +92,7 @@ func TestValues(t *testing.T) {
 			return 0, nil
 		}
 		a := lazetest.Arena()
-		got, err := call(a, same, lazetest.ArgOf(v))
+		got, err := call(a, same, v.Arg)
 		want := ""
 		if err == nil {
 			want = lazetest.Must(lazetest.JSON(v))
@@ -275,7 +277,7 @@ func TestCallAllocs(t *testing.T) {
 	names, _ := l.Lookup("names")
 	v := lazetest.Must(lazejson.Decode(lazetest.Arena(), names, strings.NewReader(`["a","b"]`)))
 	export := lazewasm.NewHost(new(still)).Export(x)
-	args := []laze.Arg{v.View.List(0).Arg()}
+	args := []laze.Arg{v.Arg}
 	a, size := laze.NewArena(make([]byte, 1<<10), 1<<20), uint64(0)
 	if n := testing.AllocsPerRun(10, func() {
 		var err error
@@ -309,9 +311,7 @@ func TestResults(t *testing.T) {
 		if err != nil {
 			return laze.Value{}, err
 		}
-		v := lazetest.Must(names.New(a))
-		v.PutList(0, laze.Arg{Arena: a, Bits: bits}.List())
-		return laze.Value{Type: names, View: v}, nil
+		return laze.Value{Type: names, Arg: laze.Arg{Arena: a, Bits: bits}}, nil
 	}
 	for _, size := range []int{1000, len(g.mem) - 100} {
 		if _, err := call(size); err != laze.ErrTooLarge || g.held != 0 {
@@ -535,10 +535,12 @@ func TestForwardedSink(t *testing.T) {
 		x, _ := l.Interface(c.name)
 		g := new(importing)
 		h := lazewasm.NewHost(g)
-		put := host{x, func(_ *laze.Arena, args []laze.Arg) (uint64, error) { return 0, args[0].Stream.(laze.Values).Put(c.v) }}
+		put := host{x, func(_ *laze.Arena, args []laze.Arg) (uint64, error) {
+			return 0, args[0].Stream.(laze.Values).Put(c.v.Arg())
+		}}
 		g.run = func() (uint64, error) { return h.Serve(t.Context(), put, 0, g.core) }
 		got := ""
-		sink := laze.ValuesFunc(func(v laze.View) error { got = v.Str(0).String() + " " + v.Str(8).String(); return nil })
+		sink := laze.ValuesFunc(func(x laze.Arg) error { v := x.View(); got = v.Str(0).String() + " " + v.Str(8).String(); return nil })
 		_, err := laze.Call(t.Context(), lazetest.Arena(), h.Export(e), 0, []laze.Arg{{Stream: sink}})
 		if got = fmt.Sprint(got, " ", err); got != c.want {
 			t.Errorf("%s: %s, want %s", c.name, got, c.want)
@@ -568,13 +570,13 @@ func TestImportUsesSink(t *testing.T) {
 	} {
 		put := host{x, func(a *laze.Arena, args []laze.Arg) (uint64, error) {
 			lazetest.Must(a.NewString("dropped"))
-			args[0].Stream.(laze.Values).Put(c.v)
+			args[0].Stream.(laze.Values).Put(c.v.Arg())
 			a.Reset()
 			return 0, nil
 		}}
 		g.run = func() (uint64, error) { return h.Serve(t.Context(), put, 0, g.core) }
 		a := lazetest.Arena()
-		sink := laze.ValuesFunc(func(laze.View) error { _, err := a.NewString("kept"); return err })
+		sink := laze.ValuesFunc(func(laze.Arg) error { _, err := a.NewString("kept"); return err })
 		_, err := laze.Call(t.Context(), a, h.Export(x), 0, []laze.Arg{{Stream: sink}})
 		if got := string(a.Bytes()[laze.Reserved:]); fmt.Sprint(err) != c.error || got != c.values {
 			t.Errorf("%v, and the values are %q", err, got)
@@ -596,17 +598,58 @@ func TestSinkOfFailedCall(t *testing.T) {
 	}
 	bad := laze.View{Arena: laze.OpenArena([]byte{laze.Reserved: 2}), Offset: laze.Reserved}
 	caller := host{x, func(a *laze.Arena, args []laze.Arg) (uint64, error) {
-		args[0].Stream.(laze.Values).Put(bad)
+		args[0].Stream.(laze.Values).Put(bad.Arg())
 		_, err := laze.Call(t.Context(), a, h.Export(x), 0, args)
 		return 0, err
 	}}
 	values := 0
-	sink := []laze.Arg{{Stream: laze.ValuesFunc(func(laze.View) error { values++; return nil })}}
+	sink := []laze.Arg{{Stream: laze.ValuesFunc(func(laze.Arg) error { values++; return nil })}}
 	if _, err := laze.Call(t.Context(), lazetest.Arena(), caller, 0, sink); err == nil || values != 0 {
 		t.Errorf("%v, and the sink got %d values", err, values)
 	}
 	if _, err := laze.Call(t.Context(), lazetest.Arena(), h.Export(x), 0, sink); err != nil || values != 1 {
 		t.Errorf("the next call: %v, and the sink got %d values", err, values)
+	}
+}
+
+// A guest writes a value of each kind to a sink of it, and the host gets it only if it is valid.
+func TestSinkOfEachKind(t *testing.T) {
+	const reserved = "0000000000000000"
+	for _, c := range []struct{ of, value, want string }{
+		{`"string"`, "1000000002000000" + "6869", `"hi"`},
+		{`{"$type":"list","of":"u16"}`, "1000000002000000" + "01000200", `[1,2]`},
+		{`{"$type":"box","of":"u8"}`, "0c000000" + "07", `7`},
+		{`"s16"`, "feff", `-2`},
+		{`{"$type":"enum","cases":["on","off"]}`, "01", `"off"`},
+		{`{"$type":"enum","cases":["on","off"]}`, "02", "bad_discriminant at offset 0"},
+		{`"string"`, "0000004000000000", "out_of_bounds at offset 1073741824"},
+		{`"string"`, "10000000", "out_of_bounds at offset 8"},
+		{`{"$type":"box","of":"u8"}`, "00000000", "null_box at offset 8"},
+	} {
+		l := link(t, `{"$schema":"laze:schema","$package":"example:case",
+			"t":`+c.of+`,"i":{"$type":"interface","f":{"$type":"func","params":{"to":{"$type":"sink","of":"t"}}}}}`)
+		x, _ := l.Interface("i")
+		of, _ := l.Lookup("t")
+		g := new(importing)
+		h := lazewasm.NewHost(g)
+		g.run = func() (uint64, error) {
+			// The iovec at 0 has the value at 12, whose first 4 bytes hold its length.
+			b := lazetest.Unhex(t, reserved+c.value)
+			binary.LittleEndian.PutUint32(b, uint32(len(b)))
+			g.mem = append(binary.LittleEndian.AppendUint32([]byte{12, 0, 0, 0}, uint32(len(b))), 0, 0, 0, 0)
+			g.mem = append(g.mem, b...)
+			_, err := h.FdWrite(g.mem, lazewasm.FirstPort, 0, 1, 8)
+			return 0, err
+		}
+		got := ""
+		sink := laze.ValuesFunc(func(x laze.Arg) error { got = lazetest.Must(lazetest.JSON(laze.Value{Type: of, Arg: x})); return nil })
+		_, err := laze.Call(t.Context(), lazetest.Arena(), h.Export(x), 0, []laze.Arg{{Stream: sink}})
+		if err != nil {
+			got = strings.TrimPrefix(err.Error(), "call_failed: a value that is not valid: ")
+		}
+		if got != c.want {
+			t.Errorf("%s of %s: %s, want %s", c.of, c.value, got, c.want)
+		}
 	}
 }
 
@@ -761,7 +804,7 @@ func TestSinksOfValues(t *testing.T) {
 	var got [2][]uint32
 	args := make([]laze.Arg, 2)
 	for i := range args {
-		args[i].Stream = laze.ValuesFunc(func(v laze.View) error { got[i] = append(got[i], v.U32(0)); return nil })
+		args[i].Stream = laze.ValuesFunc(func(x laze.Arg) error { got[i] = append(got[i], x.View().U32(0)); return nil })
 	}
 	a := laze.NewArena(make([]byte, 100), 0)
 	if _, err := laze.Call(t.Context(), a, h.Export(x), 0, args); err != nil {
@@ -778,7 +821,7 @@ func TestSinksOfValues(t *testing.T) {
 		}
 	}
 	own := &laze.CallError{Code: "call_failed", Message: "the sink's own"}
-	args[0].Stream = laze.ValuesFunc(func(laze.View) error { return own })
+	args[0].Stream = laze.ValuesFunc(func(laze.Arg) error { return own })
 	g.run = func() (uint64, error) {
 		g.mem[4] = byte(copy(g.mem[16:], written[:12]))
 		if errno, err := h.FdWrite(g.mem, lazewasm.FirstPort, 0, 1, 8); errno != 29 || err != nil {

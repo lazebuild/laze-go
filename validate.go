@@ -33,12 +33,26 @@ func (e *ValidateError) Error() string {
 // bits for each byte that it spans, without the free bytes of v's arena. A failure is a *ValidateError, or
 // ErrTooLarge if a has no room. It never panics on bad bytes. It trusts the type, as Linked says, and may panic if
 // a layout or a link there is wrong.
-func Validate[T Typed[T]](a *Arena, v T) error { return validate(a, v.VALUE()) }
+func Validate[T Typed](a *Arena, v T) error {
+	x := v.VALUE()
+	switch err := x.Type.check(a, x.Type.Pass(), x.Arg); err {
+	case errNotValue:
+		return verr(badBits(x.Type.Deref().node(), x.Arg.Bits), 0)
+	case errNotType:
+		panic(noArena)
+	default:
+		return err
+	}
+}
 
-func validate(a *Arena, v Value) error {
+// Open validates the value of type t at v, as Validate does, and returns it. It is for the bytes of a value that was
+// sent or kept, whose arena OpenArena makes.
+func (t Type) Open(a *Arena, v View) (Value, error) {
 	x := validator{a: a.in()}
-	x.place(v.Type, v.View)
-	return x.err
+	if x.place(t, v); x.err != nil {
+		return Value{}, x.err
+	}
+	return t.At(v), nil
 }
 
 type validator struct {
@@ -139,7 +153,8 @@ func (v *validator) arg(t Type, pass Pass, x Arg) {
 		v.place(t.child(n.Elem()), x.View())
 	case pass == PassPlace:
 		v.place(t, x.View())
-	case p.n == 0:
+	case x.Arena == nil:
+		// A handle of no arena is empty.
 	case isText(k) || k == offsets.KindList && t.child(n.Elem()).node().Kind() == offsets.KindU8:
 		// One region of bytes shares with none, and may start at 0, as text that passes to wasm does.
 		b, end := p.arena.in().Side(p.ptr), uint64(p.ptr)+uint64(p.n)

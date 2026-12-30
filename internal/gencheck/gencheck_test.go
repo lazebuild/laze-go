@@ -74,6 +74,7 @@ func TestGeneratedCurrent(t *testing.T) {
 		filepath.Join(gen, "catalog.json"))
 	run(t, filepath.Join(root, "internal/bookstore"), "-D", "importPath="+i, "-o", filepath.Join(tmp, "internal"), "schema.json")
 	run(t, filepath.Join(root, "internal/maps"), "-D", "importPath="+i, "-o", filepath.Join(tmp, "internal"), "schema.json")
+	run(t, filepath.Join(root, "internal/kinds"), "-D", "importPath="+i, "-o", filepath.Join(tmp, "internal"), "schema.json")
 	run(t, filepath.Join(root, "internal/linked/api"), "-D", "importPath="+i+"/linked", "-o", filepath.Join(tmp, "internal/linked"), "schema.json")
 	run(t, filepath.Join(root, "internal/linked/library"), "-D", "importPath="+i+"/linked", "-use", "../api/schema.json",
 		"-L", "example:api="+i+"/linked/api", "-o", filepath.Join(tmp, "internal/linked"), "schema.json")
@@ -144,7 +145,7 @@ func TestGeneratedViewsBuild(t *testing.T) {
 		t.Fatalf("go vet: %v\n%s", err, out)
 	}
 	checkDeps(t, dir, "./...")
-	checkDeps(t, root, "./internal/bookstore", "./internal/maps", "./internal/linked/...")
+	checkDeps(t, root, "./internal/bookstore", "./internal/kinds", "./internal/maps", "./internal/linked/...")
 }
 
 // checkDeps fails if generated packages depend on more of laze-go than its root package and what

@@ -100,7 +100,7 @@ scalars or handles, and `At(i)` returns a view of an element that is a struct.
 
 A map's entries are sorted by key, as validation requires. `Get` is a binary search, generated per
 map with the key's compare. A map comes sorted from its builder, from `lazejson` or from
-`laze.CopyAt` of a valid map. An entry's key has no write, so only a write through `x.VIEW` can
+a copy of a valid map. An entry's key has no write, so only a write through `x.VIEW` can
 unsort it.
 
 ## Builders
@@ -146,11 +146,19 @@ past 2^28 bytes of elements. `Finish` fails the same way, and ends the builder.
 
 ## Values
 
-Every struct, option and fixed list is a `laze.Typed`: its `VALUE()` is a `laze.Value`, its view and the
-type of its structure, and its `WRAP(v)` is the same Go type at another view. `lazejson.Marshal`,
-`laze.Validate`, `laze.CopyAt` and `Rules.Check` take one as it is, and so does the func that you give
-`laze.ValuesFunc`. `x.VIEW` is the view. The runtime's names, `VIEW`, `VALUE`, `WRAP` and `CASE`, are
-capitals, which no schema name makes, so they never meet a field's read.
+A struct, a list, a map, an option, a box, an enum and flags are each a `laze.Typed`. `lazejson.Unmarshal`
+returns one, `lazejson.Marshal`, `laze.Validate` and `Rules.Check` take one as it is, and so does the func
+that you give `laze.ValuesFunc`:
+
+```go
+tags, err := lazejson.Unmarshal[shop.Tags](a, r) // a list as the whole text
+err = lazejson.Marshal(w, a, order.Tags())       // and one from an order
+```
+
+`x.VALUE()` is the value as a `laze.Value`: the type of its structure, and a `laze.Arg`, the form in which a
+call passes any value. `WRAP` returns a `laze.Arg` as the Go type. `x.VIEW` is the view of a struct, an
+option, a fixed list or a box, and `x.L` the handle of a list or a map. The runtime's names, `VIEW`,
+`VALUE`, `WRAP` and `CASE`, are capitals, which no schema name makes, so they never meet a field's read.
 
 ```go
 const SchemaHash = "sha256:…"
@@ -188,15 +196,18 @@ err = laze.Validate(a, b)
 `r` is any `io.Reader` and `w` any `io.Writer`, and neither text is ever whole in the arena. JSON
 follows links, so a value of a type that links to another writes as its target does.
 
-Each declared name `book` has `TypeBook`, a `laze.Type`. `lazejson.Decode` takes one and returns a
-`laze.Value`, so it decodes any other type, such as a declared list, map, box or enum:
+Each declared name `book` has `TypeBook`, a `laze.Type`. A string or a number has no Go type of its own that
+could know it, so `lazejson.Decode` takes the `laze.Type` and returns a `laze.Value`, which each of these funcs
+takes too:
 
 ```go
-v, err := lazejson.Decode(a, shop.TypeTags, r)
-tags := shop.Tags{L: v.View.List(0)}
+v, err := lazejson.Decode(a, shop.TypeName, r)
+name := laze.String(v.Arg.List())
+err = lazejson.Marshal(w, a, laze.Value{Type: shop.TypeName, Arg: name.Arg()})
 ```
 
-A box's view is of the value in it: `shop.Boxed{VIEW: v.View.Deref()}`.
+The bytes of a value that was kept or sent are in an arena of `laze.OpenArena`. `shop.TypeOrder.Open(a, v)`
+checks the value at the view `v` there and returns it as a `laze.Value`.
 
 `lazeprogram.NewRules(bookstore.TypeBook)` loads the rules of a type. Its `Check` takes a value of that
 type, or of one that it is based on, and panics on any other.
@@ -205,10 +216,13 @@ A declaration that names another type, or refines it with rules, is an alias of 
 api.Book`. So the `VALUE()` of a `library.Tagged` has `api.TypeBook`. Only `library.TypeTagged` carries
 the rules of `tagged`, and `NewRules(library.TypeTagged)` checks a `library.Tagged` with them.
 
-An imported type renders as the import's view, `api.Book`. Containers that no declaration names share
-one Go type for each structure, so the `VALUE()` of one may carry another's type and rules. A container of
-an imported type is named by the import's alias and name: `ApiBookList`. An option of an import's
-box, `ApiBoxedOption`, has `Get() (api.Boxed, bool)`, `Set(v api.Boxed)` and `Clear`.
+Containers that no declaration names share one Go type for each structure. Their JSON is the same, but the
+`VALUE()` of one may carry another's type and rules. So declare a list, `shop.Tags`, to check it on its own.
+The check of the value that it is in needs no declaration.
+
+An imported type renders as the import's view, `api.Book`. A container of an imported type is named by the
+import's alias and name: `ApiBookList`. An option of an import's box, `ApiBoxedOption`, has
+`Get() (api.Boxed, bool)`, `Set(v api.Boxed)` and `Clear`.
 
 An import's alias names its package. An alias that is a Go keyword or predeclared name, `init`, or a
 name the file uses (`laze`, `context`, `iter`, `math`, `strconv`, `file`, and the generated methods'

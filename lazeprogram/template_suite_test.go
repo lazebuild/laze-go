@@ -185,7 +185,7 @@ func TestEscapeCorpus(t *testing.T) {
 			_, err := laze.Call(t.Context(), a, page, 0, []laze.Arg{
 				lazetest.Must(decodeArg(a, page.Interface().ParamType(0, 0), v)),
 				{Stream: &out},
-				{Stream: laze.ValuesFunc(func(laze.View) error { filtered = true; return nil })},
+				{Stream: laze.ValuesFunc(func(laze.Arg) error { filtered = true; return nil })},
 			}[:page.Interface().Params(0)])
 			var want string
 			lazetest.Check(json.Unmarshal(input[1], &want))
@@ -358,17 +358,7 @@ func decodeArg(a *laze.Arena, t laze.Type, v json.RawMessage) (laze.Arg, error) 
 	if errors.As(err, &je) {
 		return laze.Arg{}, fmt.Errorf("%s at %s", je.Code, strconv.Quote(lazejson.Pointer(v, int(je.Offset))))
 	}
-	switch {
-	case err != nil:
-		return laze.Arg{}, err
-	case t.Pass() == laze.PassBits:
-		return laze.Arg{Bits: t.Bits(x.View)}, nil
-	case t.Pass() == laze.PassRange:
-		return x.View.List(0).Arg(), nil
-	case t.Kind() == "box":
-		return x.View.Deref().Arg(), nil
-	}
-	return x.View.Arg(), nil
+	return x.Arg, err
 }
 
 // construct returns the text of trusted type t that the constructor v makes: {"known": s} of any,

@@ -26,6 +26,7 @@ const (
 type port struct {
 	h      *Host
 	stream any
+	of     laze.Type // of what it carries
 	// The guest wrote have bytes of the next value, which starts with head, its length n. Once that is known, the
 	// value is on the stack of the arena, at at.
 	have, n, at uint32
@@ -103,7 +104,12 @@ func (p *port) Write(b []byte) (int, error) {
 			}
 		default:
 			p.h.value = laze.Arena(*arena.Open(to))
-			if err := p.stream.(laze.Values).Put(laze.View{Arena: &p.h.value, Offset: laze.Reserved}); err != nil {
+			x, err := abi.Root(p.of, &p.h.value)
+			if err != nil {
+				c.Err = abi.Failed("a value that is not valid: " + err.Error())
+				return 0, c.Err
+			}
+			if err := p.stream.(laze.Values).Put(x); err != nil {
 				return 0, err
 			}
 			p.drop()

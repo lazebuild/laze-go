@@ -36,13 +36,13 @@ func NewReply(a *laze.Arena) (Reply, error) {
 	return Reply{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Reply) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the Reply at v.
-func (Reply) WRAP(v laze.View) Reply { return Reply{VIEW: v} }
+// WRAP returns the Reply that x holds.
+func (Reply) WRAP(x laze.Arg) Reply { return Reply{VIEW: x.View()} }
 
 func (x Reply) Greeting() laze.String     { return x.VIEW.Str(0) }
 func (x Reply) SetGreeting(v laze.String) { x.VIEW.PutStr(0, v) }
@@ -56,13 +56,13 @@ func NewUser(a *laze.Arena) (User, error) {
 	return User{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x User) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 3}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 3}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the User at v.
-func (User) WRAP(v laze.View) User { return User{VIEW: v} }
+// WRAP returns the User that x holds.
+func (User) WRAP(x laze.Arg) User { return User{VIEW: x.View()} }
 
 func (x User) Name() laze.String     { return x.VIEW.Str(0) }
 func (x User) SetName(v laze.String) { x.VIEW.PutStr(0, v) }

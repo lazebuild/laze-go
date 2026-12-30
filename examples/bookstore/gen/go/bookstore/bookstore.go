@@ -42,13 +42,13 @@ func NewAuthor(a *laze.Arena) (Author, error) {
 	return Author{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Author) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the Author at v.
-func (Author) WRAP(v laze.View) Author { return Author{VIEW: v} }
+// WRAP returns the Author that x holds.
+func (Author) WRAP(x laze.Arg) Author { return Author{VIEW: x.View()} }
 
 func (x Author) GivenName() laze.String     { return x.VIEW.Str(0) }
 func (x Author) SetGivenName(v laze.String) { x.VIEW.PutStr(0, v) }
@@ -67,13 +67,13 @@ func NewBook(a *laze.Arena) (Book, error) {
 	return Book{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Book) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 1}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 1}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the Book at v.
-func (Book) WRAP(v laze.View) Book { return Book{VIEW: v} }
+// WRAP returns the Book that x holds.
+func (Book) WRAP(x laze.Arg) Book { return Book{VIEW: x.View()} }
 
 // The resource name: `publishers/{publisher_id}/books/{book_id}`.
 func (x Book) Path() laze.String { return x.VIEW.Str(0) }
@@ -126,6 +126,14 @@ func (x Code) String() string {
 	return "Code(" + strconv.Itoa(int(x)) + ")"
 }
 
+// VALUE returns x with its type.
+func (x Code) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 3}, Arg: laze.Arg{Bits: uint64(x)}}
+}
+
+// WRAP returns the Code that x holds.
+func (Code) WRAP(x laze.Arg) Code { return Code(x.Bits) }
+
 // Error is a view of the record "error".
 type Error struct{ VIEW laze.View }
 
@@ -135,13 +143,13 @@ func NewError(a *laze.Arena) (Error, error) {
 	return Error{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Error) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 4}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 4}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the Error at v.
-func (Error) WRAP(v laze.View) Error { return Error{VIEW: v} }
+// WRAP returns the Error that x holds.
+func (Error) WRAP(x laze.Arg) Error { return Error{VIEW: x.View()} }
 
 func (x Error) Code() Code     { return Code(x.VIEW.U8(0)) }
 func (x Error) SetCode(v Code) { x.VIEW.PutU8(0, uint8(v)) }
@@ -163,13 +171,13 @@ func NewGetBookRequest(a *laze.Arena) (GetBookRequest, error) {
 	return GetBookRequest{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x GetBookRequest) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 5}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 5}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the GetBookRequest at v.
-func (GetBookRequest) WRAP(v laze.View) GetBookRequest { return GetBookRequest{VIEW: v} }
+// WRAP returns the GetBookRequest that x holds.
+func (GetBookRequest) WRAP(x laze.Arg) GetBookRequest { return GetBookRequest{VIEW: x.View()} }
 
 // The `path` of the book to get.
 func (x GetBookRequest) Path() laze.String { return x.VIEW.Str(0) }
@@ -186,13 +194,13 @@ func NewGetBookResult(a *laze.Arena) (GetBookResult, error) {
 	return GetBookResult{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x GetBookResult) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 6}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 6}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the GetBookResult at v.
-func (GetBookResult) WRAP(v laze.View) GetBookResult { return GetBookResult{VIEW: v} }
+// WRAP returns the GetBookResult that x holds.
+func (GetBookResult) WRAP(x laze.Arg) GetBookResult { return GetBookResult{VIEW: x.View()} }
 
 // Ok returns the payload, if the value is the "ok" case.
 func (x GetBookResult) Ok() (Book, bool) {
@@ -220,6 +228,14 @@ func (x GetBookResult) SetError() Error {
 
 // StringList is a list of laze.String: the handle of its elements, which a field of its type is set to.
 type StringList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x StringList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 9}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the StringList that x holds.
+func (StringList) WRAP(x laze.Arg) StringList { return StringList{L: x.List()} }
 
 // NewStringList allocates a list of n zero elements.
 func NewStringList(a *laze.Arena, n uint32) (StringList, error) {
@@ -266,6 +282,14 @@ func (b *StringListBuilder) Finish() (StringList, error) {
 
 // AuthorList is a list of Author: the handle of its elements, which a field of its type is set to.
 type AuthorList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x AuthorList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 11}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the AuthorList that x holds.
+func (AuthorList) WRAP(x laze.Arg) AuthorList { return AuthorList{L: x.List()} }
 
 // NewAuthorList allocates a list of n zero elements.
 func NewAuthorList(a *laze.Arena, n uint32) (AuthorList, error) {
@@ -314,13 +338,13 @@ func NewBookOption(a *laze.Arena) (BookOption, error) {
 	return BookOption{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x BookOption) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 13}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 13}, Arg: x.VIEW.Arg()}
 }
 
-// WRAP returns the BookOption at v.
-func (BookOption) WRAP(v laze.View) BookOption { return BookOption{VIEW: v} }
+// WRAP returns the BookOption that x holds.
+func (BookOption) WRAP(x laze.Arg) BookOption { return BookOption{VIEW: x.View()} }
 
 // Get returns the value, if there is one.
 func (x BookOption) Get() (Book, bool) {

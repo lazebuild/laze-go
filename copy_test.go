@@ -79,7 +79,7 @@ func TestCopyAtSlot(t *testing.T) {
 	same := func(what string, got laze.View) {
 		t.Helper()
 		again := lazetest.Arena()
-		lazetest.Must(lazetest.Copy(again, laze.Value{Type: from.Type, View: got}))
+		lazetest.Must(lazetest.Copy(again, from.Type.At(got)))
 		if !bytes.Equal(again.Bytes(), a.Bytes()) {
 			t.Errorf("%s: the value differs", what)
 		}
@@ -88,7 +88,7 @@ func TestCopyAtSlot(t *testing.T) {
 		dst := lazetest.Arena()
 		lazetest.Must(dst.NewString(before))
 		out := lazetest.Must(from.Type.New(dst))
-		if err := laze.CopyAt(from.WRAP(out), from); err != nil {
+		if err := from.Type.CopyAt(out, from.Arg); err != nil {
 			t.Fatal(err)
 		}
 		same("after "+before, out)
@@ -97,7 +97,7 @@ func TestCopyAtSlot(t *testing.T) {
 	dst := lazetest.Arena()
 	b := dst.Build(n.Size(), uint32(n.Align()))
 	for range 3 {
-		if err := laze.CopyAt(from.WRAP(lazetest.Must(b.Append())), from); err != nil {
+		if err := from.Type.CopyAt(lazetest.Must(b.Append()), from.Arg); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -108,7 +108,7 @@ func TestCopyAtSlot(t *testing.T) {
 
 	if n := testing.AllocsPerRun(10, func() {
 		dst.Reset()
-		if err := laze.CopyAt(from.WRAP(lazetest.Must(from.Type.New(dst))), from); err != nil {
+		if err := from.Type.CopyAt(lazetest.Must(from.Type.New(dst)), from.Arg); err != nil {
 			t.Error(err)
 		}
 	}); n != 0 {
@@ -116,7 +116,7 @@ func TestCopyAtSlot(t *testing.T) {
 	}
 	for size := laze.Reserved + n.Size(); size < a.Len(); size++ {
 		out := lazetest.Must(from.Type.New(laze.NewArena(make([]byte, size), 0)))
-		if err := laze.CopyAt(from.WRAP(out), from); err != laze.ErrTooLarge {
+		if err := from.Type.CopyAt(out, from.Arg); err != laze.ErrTooLarge {
 			t.Fatalf("in %d bytes: %v", size, err)
 		}
 	}
@@ -133,11 +133,11 @@ func TestCopyDeepLinkedList(t *testing.T) {
 		ws = append(ws, 1, 8+(i+1)*8)
 	}
 	src := words(append(ws, 0, 0)...)
-	if err := laze.Validate(lazetest.Arena(), laze.Value{Type: ty, View: view(src, 8)}); err != nil {
+	if err := laze.Validate(lazetest.Arena(), ty.At(view(src, 8))); err != nil {
 		t.Fatal(err)
 	}
 	dst := lazetest.Arena()
-	if off := lazetest.Must(lazetest.Copy(dst, laze.Value{Type: ty, View: view(src, 8)})).View.Offset; off != 8 || !bytes.Equal(dst.Bytes(), src) {
+	if off := lazetest.Must(lazetest.Copy(dst, ty.At(view(src, 8)))).Arg.View().Offset; off != 8 || !bytes.Equal(dst.Bytes(), src) {
 		t.Errorf("copy to %d differs", off)
 	}
 }
@@ -153,14 +153,14 @@ func TestCopyFull(t *testing.T) {
 		to, whole := v.Type.New(a)
 		n := a.Len()
 		if whole == nil {
-			whole = laze.CopyAt(v.WRAP(to), v)
+			whole = v.Type.CopyAt(to, v.Arg)
 		}
 		if whole != nil && a.Len() != n {
 			t.Fatalf("in %d bytes: %d bytes stay of a copy that failed", size, a.Len()-n)
 		}
 		a.Truncate(s.Offset() + s.Len())
 		n = a.Len()
-		x, box := lookup(t, m, "b").Copy(a, v.View.Deref().Arg())
+		x, box := lookup(t, m, "b").Copy(a, v.Arg.View().Deref().Arg())
 		if box != nil && a.Len() != n {
 			t.Fatalf("in %d bytes: %d bytes stay of a box that failed", size, a.Len()-n)
 		}
