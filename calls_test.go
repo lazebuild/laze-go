@@ -2,6 +2,7 @@ package laze_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"math"
@@ -10,7 +11,257 @@ import (
 
 	"laze.build/laze"
 	"laze.build/laze/internal/lazetest"
+	"laze.build/laze/lazejson"
+	"laze.build/laze/lazeprogram"
+	"laze.build/laze/lazeschema"
 )
+
+// op is an operation of laze/conformance/interfaces/calls.json, which its README.md describes.
+type op struct {
+	Add, Write, Log                                     *string
+	Times, Depth                                        int
+	Call, Text, Violations, Encode, Decode, Instantiate []op
+	Sink, Logs, Source, Puts, Reports, Part, After      []op
+	Fail, Reset, Check, Read, Stage                     bool
+	Truncate                                            *uint32
+	Put, Copy, Take, Give, CheckNames                   *given
+	Render, Output, Error                               string
+	Kept                                                *string
+}
+
+// given is a value of the type names, at root of an arena.
+type given struct {
+	Arena string
+	Root  uint32
+}
+
+// streams are what the operations of a list write to and read from.
+type streams struct {
+	to, log io.Writer
+	from    io.Reader
+	names   laze.Values
+}
+
+// calls runs the operations of a case of calls.json.
+type calls struct {
+	t          *testing.T
+	host       laze.Interface
+	one, names laze.Type
+	rules      *lazeprogram.Rules
+	set        *lazeprogram.Set
+	kept       map[laze.String]string // the strings that have to read the same at the end
+	part       body                   // the members of part, for the render that runs
+}
+
+// run runs ops in a, whose streams are s. It returns the error of the first that fails and is not expected to.
+func (c *calls) run(a *laze.Arena, s streams, ops []op) error {
+	for _, o := range ops {
+		err := c.do(a, s, o)
+		if o.Error == "" && err != nil {
+			return err
+		}
+		if o.Error != "" && !is(err, o.Error) {
+			c.t.Errorf("%v, want %s", err, o.Error)
+		}
+	}
+	return nil
+}
+
+// is reports whether err is the error want of an operation: its code, or for a value that is not valid the end of its
+// message.
+func is(err error, want string) bool {
+	if strings.Contains(want, " at offset ") {
+		return err != nil && strings.HasSuffix(err.Error(), want)
+	}
+	return err != nil && code(err) == want
+}
+
+// code returns the code of err. An error of the code that a call runs is a call_failed.
+func code(err error) string {
+	if e, ok := errors.AsType[*laze.CallError](err); ok {
+		return e.Code
+	}
+	for _, e := range []error{laze.ErrTooLarge, laze.ErrCostLimit} {
+		if errors.Is(err, e) {
+			return e.Error()
+		}
+	}
+	return "call_failed"
+}
+
+var errFail = errors.New("fails")
+
+func (c *calls) do(a *laze.Arena, s streams, o op) error {
+	ctx := c.t.Context()
+	call := func(member string, args []laze.Arg, run body) error {
+		i, _ := c.host.Member(member)
+		_, err := laze.Call(ctx, a, impl{c.host, run}, i, args[:c.host.Params(i)])
+		return err
+	}
+	// serve returns a stream that runs ops for each use, or if there are none, the one of s.
+	serve := func(ops []op, of any) any {
+		if ops == nil {
+			return of
+		}
+		return stream(func() error { return c.run(a, s, ops) })
+	}
+	text := func(x laze.String, err error) error {
+		if err == nil && o.Kept != nil {
+			c.kept[x] = *o.Kept
+		}
+		return err
+	}
+	switch {
+	case o.Add != nil:
+		return text(a.NewString(*o.Add))
+	case o.Text != nil:
+		had := s
+		err := text(a.NewText(func(w io.Writer) error {
+			had.to = w
+			return c.run(a, had, o.Text)
+		}))
+		if err != nil {
+			return err
+		}
+		return c.run(a, had, o.After)
+	case o.Write != nil:
+		_, err := io.WriteString(s.to, strings.Repeat(*o.Write, max(o.Times, 1)))
+		return refused(err)
+	case o.Log != nil:
+		_, err := io.WriteString(s.log, *o.Log)
+		return refused(err)
+	case o.Read:
+		_, err := s.from.Read(make([]byte, 1))
+		return refused(err)
+	case o.Put != nil:
+		return refused(s.names.Put(c.value(o.Put).View))
+	case o.Call != nil:
+		had, depth := s, max(o.Depth, 1)
+		var run body
+		run = func(a *laze.Arena, _ uint32, args []laze.Arg) (uint64, error) {
+			if depth--; depth > 0 {
+				return 0, call("run", args, run)
+			}
+			had = streams{args[0].Stream.(io.Writer), args[1].Stream.(io.Writer), args[2].Stream.(io.Reader), args[3].Stream.(laze.Values)}
+			return 0, c.run(a, had, o.Call)
+		}
+		err := call("run", []laze.Arg{{Stream: serve(o.Sink, s.to)}, {Stream: serve(o.Logs, s.log)},
+			{Stream: serve(o.Source, s.from)}, {Stream: serve(o.Puts, s.names)}}, run)
+		if err != nil {
+			return err
+		}
+		return c.run(a, had, o.After)
+	case o.Fail:
+		return errFail
+	case o.Reset:
+		a.Reset()
+	case o.Truncate != nil:
+		a.Truncate(*o.Truncate)
+	case o.Check, o.Violations != nil:
+		v := []byte{8: 1}
+		if !o.Check {
+			v[8] = 0
+		}
+		for _, err := range c.rules.Check(a, laze.Value{Type: c.one, View: laze.View{Arena: laze.OpenArena(v), Offset: laze.Reserved}}) {
+			if err == nil {
+				err = c.run(a, s, o.Violations)
+			}
+			if err != nil {
+				return err
+			}
+		}
+	case o.CheckNames != nil:
+		for _, err := range lazetest.Must(lazeprogram.NewRules(c.names)).Check(a, c.value(o.CheckNames)) {
+			return err
+		}
+	case o.Encode != nil:
+		return refused(lazejson.Marshal(serve(o.Encode, nil).(io.Writer), a,
+			laze.Value{Type: c.one, View: laze.View{Arena: laze.OpenArena([]byte{8: 1}), Offset: laze.Reserved}}))
+	case o.Decode != nil:
+		text := strings.NewReader("1")
+		_, err := lazejson.Unmarshal(a, c.one, reader(func(b []byte) (int, error) {
+			if err := c.run(a, s, o.Decode); err != nil {
+				return 0, err
+			}
+			return text.Read(b)
+		}))
+		return refused(err)
+	case o.Copy != nil:
+		_, err := c.names.Copy(a, c.value(o.Copy).View.Arg())
+		return err
+	case o.Take != nil:
+		return call("take", []laze.Arg{c.value(o.Take).View.Arg()}, func(a *laze.Arena, _ uint32, _ []laze.Arg) (uint64, error) {
+			_, err := a.NewString("ran")
+			return 0, err
+		})
+	case o.Give != nil:
+		return call("give", nil, func(a *laze.Arena, _ uint32, _ []laze.Arg) (uint64, error) {
+			_, err := a.NewBytes(lazetest.Unhex(c.t, o.Give.Arena)[laze.Reserved:])
+			return uint64(o.Give.Root), err
+		})
+	case o.Stage:
+		return call("give", nil, func(a *laze.Arena, _ uint32, _ []laze.Arg) (uint64, error) {
+			b := a.Build(16, 4)
+			v, err := b.Append()
+			return v.Arg().Bits, err
+		})
+	case o.Instantiate != nil:
+		_, err := c.instantiate(a, func(a *laze.Arena) error { return c.run(a, s, o.Instantiate) })
+		return err
+	case o.Render != "":
+		return c.render(a, s, o, serve)
+	}
+	return nil
+}
+
+// value returns the value that v is.
+func (c *calls) value(v *given) laze.Value {
+	return laze.Value{Type: c.names, View: laze.View{Arena: laze.OpenArena(lazetest.Unhex(c.t, v.Arena)), Offset: v.Root}}
+}
+
+// refused returns the error of a use of a stream, of an encode or of a decode, which give that of the stream as it is.
+func refused(err error) error {
+	if errors.Is(err, errFail) {
+		return &laze.CallError{Code: "refused", Err: err}
+	}
+	return err
+}
+
+// instantiate returns an instance of the set, whose value site.n runs n.
+func (c *calls) instantiate(a *laze.Arena, n func(a *laze.Arena) error) (*lazeprogram.Instance, error) {
+	var impls []laze.Implementation
+	for _, x := range c.set.Imports() {
+		if x.Name() == "site" {
+			impls = append(impls, impl{x, func(a *laze.Arena, _ uint32, _ []laze.Arg) (uint64, error) { return 1, n(a) }})
+		} else {
+			impls = append(impls, impl{x, func(a *laze.Arena, i uint32, args []laze.Arg) (uint64, error) { return c.part(a, i, args) }})
+		}
+	}
+	return lazeprogram.Instantiate(c.t.Context(), a, c.set, impls...)
+}
+
+// render renders the func that o names.
+func (c *calls) render(a *laze.Arena, s streams, o op, serve func([]op, any) any) error {
+	in := lazetest.Must(c.instantiate(lazetest.Arena(), func(*laze.Arena) error { return nil }))
+	page, _ := in.Export("page")
+	c.part = func(a *laze.Arena, i uint32, args []laze.Arg) (uint64, error) {
+		if len(args) == 0 {
+			t, err := a.NewString("t")
+			return t.Arg().Bits, err
+		}
+		s := s
+		s.to = args[0].Stream.(io.Writer)
+		return 0, c.run(a, s, o.Part)
+	}
+	var out strings.Builder
+	sink := serve(o.Sink, io.Discard).(io.Writer)
+	member, _ := page.Interface().Member(o.Render)
+	_, err := laze.Call(c.t.Context(), a, page, member, []laze.Arg{{Stream: io.MultiWriter(&out, sink)}, {Stream: serve(o.Reports, nil)}})
+	if err == nil && out.String() != o.Output {
+		c.t.Errorf("rendered %q, want %q", &out, o.Output)
+	}
+	return err
+}
 
 // body is the code of the members of an interface, and impl is the interface with it.
 type body func(a *laze.Arena, member uint32, args []laze.Arg) (uint64, error)
@@ -26,9 +277,81 @@ func (i impl) Run(_ context.Context, a *laze.Arena, member uint32, args []laze.A
 	return i.run(a, member, args)
 }
 
+// stream is a sink or a source that calls itself for each use. A read gives one byte.
+type stream func() error
+
+func (s stream) Write(b []byte) (int, error) { return len(b), s() }
+func (s stream) Read([]byte) (int, error)    { return 1, s() }
+func (s stream) Put(laze.View) error         { return s() }
+
 type reader func(b []byte) (int, error)
 
 func (r reader) Read(b []byte) (int, error) { return r(b) }
+
+// TestCallsSuite runs laze/conformance/interfaces/calls.json.
+func TestCallsSuite(t *testing.T) {
+	var suite struct {
+		Schema string
+		Set    *struct {
+			Package json.RawMessage
+			Sources map[string]string
+		}
+		Cases []struct {
+			Name        string
+			Steps, Left *uint64
+			Size        *uint32
+			Run         []op
+			Values      *string
+		}
+	}
+	lazetest.ReadSuite(t, "interfaces/calls.json", &suite)
+	l := lazetest.Must(lazetest.Build(suite.Schema, lazetest.NoDocuments))
+	host, _ := l.Interface("host")
+	one, _ := l.Lookup("one")
+	names, _ := l.Lookup("names")
+	rules := lazetest.Must(lazeprogram.NewRules(one))
+	var set *lazeprogram.Set
+	if suite.Set != nil {
+		var sources []lazeschema.Source
+		for label, text := range suite.Set.Sources {
+			sources = append(sources, lazeschema.Source{Label: label, Text: text})
+		}
+		pages := lazetest.Must(lazetest.Build(string(suite.Set.Package), lazetest.NoDocuments))
+		file, _, err := lazeschema.CompileSet(lazeschema.HTML, pages, sources)
+		if err != nil {
+			t.Fatal(err)
+		}
+		set = lazetest.Must(lazeprogram.LoadSet(file, pages))
+	}
+	for _, c := range suite.Cases {
+		t.Run(c.Name, func(t *testing.T) {
+			steps, size := uint64(1<<20), uint32(1<<16)
+			if c.Steps != nil {
+				steps = *c.Steps
+			}
+			if c.Size != nil {
+				size = *c.Size
+			}
+			a := laze.NewArena(make([]byte, size), steps)
+			r := &calls{t: t, host: host, one: one, names: names, rules: rules, set: set, kept: map[laze.String]string{}}
+			outer := streams{io.Discard, io.Discard, strings.NewReader(""), laze.ValuesFunc(func(laze.View) error { return nil })}
+			if err := r.run(a, outer, c.Run); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(a.Bytes()[laze.Reserved:]); c.Values != nil && got != *c.Values {
+				t.Errorf("values %q, want %q", got, *c.Values)
+			}
+			for s, want := range r.kept {
+				if s.String() != want {
+					t.Errorf("a string reads %q, want %q", s, want)
+				}
+			}
+			if c.Left != nil && a.Steps() != *c.Left {
+				t.Errorf("%d steps left, want %d", a.Steps(), *c.Left)
+			}
+		})
+	}
+}
 
 // An empty list or map is a valid argument, also the zero one, which has no arena. A func without a result gives 0,
 // whatever its code returns.
