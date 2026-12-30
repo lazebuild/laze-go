@@ -21,7 +21,7 @@ func minRoom(t *testing.T, m *laze.Linked, ty uint32, in string) uint32 {
 	c := newCodec(m, ty)
 	for room := range uint32(1024) {
 		a := laze.NewArena(make([]byte, laze.Reserved+room), 0)
-		if _, err := c.Unmarshal([]byte(in), a); err == nil {
+		if _, err := c.Decode([]byte(in), a); err == nil {
 			return room
 		} else if code, _ := codeAt(err); code != "too_large" || !errors.Is(err, laze.ErrTooLarge) {
 			t.Fatalf("%s: %v", in, err)
@@ -59,7 +59,7 @@ func TestTagRoom(t *testing.T) {
 		{`{"kind":[` + long + `]}`, "wrong_type", 8},
 		{`{"x":1,"kind":[` + long + `]}`, "wrong_type", 14},
 	} {
-		_, err := c.Unmarshal([]byte(x.in), laze.NewArena(make([]byte, 1<<10), 0))
+		_, err := c.Decode([]byte(x.in), laze.NewArena(make([]byte, 1<<10), 0))
 		if code, at := codeAt(err); code != x.code || at != x.at {
 			t.Errorf("%.15s: %v, want %q at %d", x.in, err, x.code, x.at)
 		}
@@ -74,7 +74,7 @@ func TestLongNumber(t *testing.T) {
 	for n, want := range map[int]string{16 << 10: "wrong_type", 16<<10 + 1: "too_large", 40 << 10: "too_large"} {
 		number := "1." + strings.Repeat("0", n-2)
 		for _, start := range []string{`{"kind":"a","x":`, `{"x":`} {
-			_, err := c.Unmarshal([]byte(start+number+`,"kind":"a"}`), lazetest.Arena())
+			_, err := c.Decode([]byte(start+number+`,"kind":"a"}`), lazetest.Arena())
 			if code, at := codeAt(err); code != want || at != int64(len(start)) {
 				t.Errorf("%s and a number of %d bytes: %v, want %s", start, n, err, want)
 			}
@@ -87,7 +87,7 @@ func TestLongZeros(t *testing.T) {
 	m := resolveModel(t, []byte(`{"$schema":"laze:schema","$package":"example:case","ns":{"$type":"list","of":"f64"}}`), lazetest.NoDocuments)
 	c := newCodec(m, lookup(t, m, "ns"))
 	for _, n := range []int{2, 16 << 10, 40 << 10} {
-		_, err := c.Unmarshal([]byte("["+strings.Repeat("0", n)+"]"), lazetest.Arena())
+		_, err := c.Decode([]byte("["+strings.Repeat("0", n)+"]"), lazetest.Arena())
 		if code, at := codeAt(err); code != "syntax" || at != 2 {
 			t.Errorf("%d zeros: %v, want syntax at 2", n, err)
 		}
@@ -99,7 +99,7 @@ func TestDeepWithoutRoom(t *testing.T) {
 	m := fileModel(t, filepath.Join(suiteDir, "schema.json"), suiteDir, nil)
 	const depth = 60
 	text := strings.Repeat("[", depth) + strings.Repeat("]", depth)
-	v := lazetest.Must(newCodec(m, lookup(t, m, "dList")).Unmarshal([]byte(text), lazetest.Arena()))
+	v := lazetest.Must(newCodec(m, lookup(t, m, "dList")).Decode([]byte(text), lazetest.Arena()))
 	for size := 300; size < 36*depth; size += 100 {
 		var out strings.Builder
 		err := lazejson.Marshal(&out, laze.NewArena(make([]byte, size), 0), v)
@@ -139,7 +139,7 @@ func TestLongTexts(t *testing.T) {
 		{`{`, ' ', math.MaxUint32 + 1, "too_large", math.MaxUint32},
 		{`{`, ' ', math.MaxUint32, "syntax", math.MaxUint32},
 	} {
-		_, err := lazejson.Unmarshal(a, laze.Value{Type: c.t}, io.LimitReader(io.MultiReader(strings.NewReader(x.start), endless(x.fill)), x.size))
+		_, err := lazejson.Decode(a, c.t, io.LimitReader(io.MultiReader(strings.NewReader(x.start), endless(x.fill)), x.size))
 		if code, at := codeAt(err); code != x.code || at != x.at {
 			t.Errorf("%s and %d bytes in all: %v, want %s at %d", x.start, x.size, err, x.code, x.at)
 		}
@@ -175,7 +175,7 @@ func TestManyImports(t *testing.T) {
 	} {
 		a := lazetest.Arena()
 		codec := newCodec(m, lookup(t, m, c.ty))
-		v, err := codec.Unmarshal([]byte(c.in), a)
+		v, err := codec.Decode([]byte(c.in), a)
 		if err != nil {
 			t.Fatalf("%s: %v", c.in, err)
 		}

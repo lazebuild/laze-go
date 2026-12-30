@@ -73,14 +73,14 @@ func (e *Error) Unwrap() error {
 	return nil
 }
 
-// Unmarshal decodes the JSON text that r reads, up to its end, as a value of t's type, and adds the value to a's
-// values. On failure a's values are as they were. An error of r is returned as it is.
+// Decode decodes the JSON text that r reads, up to its end, as a value of t, and adds the value to a's values. On
+// failure a's values are as they were. An error of r is returned as it is.
 //
-// Only the type of t is read, so pass the zero value of a generated type. For a type that is no laze.Typed, such as a
-// list, or that only the running program knows, pass a laze.Value:
+// Use Unmarshal for a generated struct, option or fixed list. Decode is for the other types, such as a list, and
+// for a type that only the running program knows. Marshal writes the value of either:
 //
-//	order, err := lazejson.Unmarshal(a, shop.Order{}, request.Body)
-//	orders, err := lazejson.Unmarshal(a, laze.Value{Type: shop.TypeOrders}, request.Body)
+//	v, err := lazejson.Decode(a, shop.TypeTags, request.Body)
+//	tags := shop.Tags{L: v.View.List(0)}
 //
 // It never has all of the text, which has at most 2^32 - 1 bytes. Beside the value, a holds what the decoder can't
 // place yet, such as the items of a list that is still open, and a window on the text of 16 KiB, or a quarter of
@@ -95,12 +95,7 @@ func (e *Error) Unwrap() error {
 //
 // What a has no room for fails with too_large. So the length of a bounds the memory of a decode, whatever the
 // length of the text. A short text can decode to a much larger value, as {} does to a record of many options.
-func Unmarshal[T laze.Typed[T]](a *laze.Arena, t T, r io.Reader) (T, error) {
-	v, err := unmarshal(a, t.VALUE().Type, r)
-	return t.WRAP(v), err
-}
-
-func unmarshal(a *laze.Arena, t laze.Type, r io.Reader) (laze.View, error) {
+func Decode(a *laze.Arena, t laze.Type, r io.Reader) (laze.Value, error) {
 	in := (*arena.Arena)(a)
 	mark := in.Mark()
 	defer in.Release(&mark)
@@ -109,12 +104,23 @@ func unmarshal(a *laze.Arena, t laze.Type, r io.Reader) (laze.View, error) {
 	off, f := d.decode(t)
 	switch {
 	case d.err != nil:
-		return laze.View{}, d.err
+		return laze.Value{}, d.err
 	case !f.Ok():
-		return laze.View{}, &Error{f.Code.String(), int64(f.Offset)}
+		return laze.Value{}, &Error{f.Code.String(), int64(f.Offset)}
 	}
 	mark.OK = true
-	return laze.View{Arena: a, Offset: off}, nil
+	return laze.Value{Type: t, View: laze.View{Arena: a, Offset: off}}, nil
+}
+
+// Unmarshal is Decode for a value of T, a generated struct, option or fixed list:
+//
+//	order, err := lazejson.Unmarshal[shop.Order](a, request.Body)
+//
+// Use Decode for a value of any other type, such as a list.
+func Unmarshal[T laze.Generated[T]](a *laze.Arena, r io.Reader) (T, error) {
+	var t T
+	v, err := Decode(a, t.VALUE().Type, r)
+	return t.WRAP(v.View), err
 }
 
 // Marshal writes v, a valid value, to w as compact JSON, in pieces of at most 4 KiB. A type reached through
@@ -165,7 +171,7 @@ type pointerLevel struct {
 }
 
 // Pointer returns the RFC 6901 pointer of the value at the Offset off of an *Error in text, such as
-// /items/3/name. text is what Unmarshal read or Marshal wrote, up to off at least. Neither keeps its text, so
+// /items/3/name. text is what Decode read or Marshal wrote, up to off at least. Neither keeps its text, so
 // the caller does.
 func Pointer(text []byte, off int) string {
 	text = text[:off]

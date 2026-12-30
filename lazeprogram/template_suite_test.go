@@ -353,7 +353,7 @@ func decodeArg(a *laze.Arena, t laze.Type, v json.RawMessage) (laze.Arg, error) 
 		x, err := a.NewString(construct(t, v))
 		return x.Arg(), err
 	}
-	x, err := lazejson.Unmarshal(a, laze.Value{Type: t}, bytes.NewReader(v))
+	x, err := lazejson.Decode(a, t, bytes.NewReader(v))
 	var je *lazejson.Error
 	if errors.As(err, &je) {
 		return laze.Arg{}, fmt.Errorf("%s at %s", je.Code, strconv.Quote(lazejson.Pointer(v, int(je.Offset))))

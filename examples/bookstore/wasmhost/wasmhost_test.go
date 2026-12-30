@@ -152,7 +152,7 @@ func given(t laze.Type, v json.RawMessage) (laze.Arg, func() any) {
 	}
 	switch {
 	case object.Value != nil:
-		return lazetest.ArgOf(must(lazejson.Unmarshal(lazetest.Arena(), laze.Value{Type: t}, bytes.NewReader(object.Value)))), nil
+		return lazetest.ArgOf(must(lazejson.Decode(lazetest.Arena(), t, bytes.NewReader(object.Value)))), nil
 	case object.Sink != nil:
 		w := &writer{refuse: !*object.Sink}
 		return laze.Arg{Stream: w}, func() any { return w.String() }

@@ -15,7 +15,7 @@ import (
 
 func ExampleUnmarshal() {
 	a := laze.NewArena(make([]byte, 4<<10), 0)
-	user, err := lazejson.Unmarshal(a, hello.User{}, strings.NewReader(`{ "name": "Ada" }`))
+	user, err := lazejson.Unmarshal[hello.User](a, strings.NewReader(`{ "name": "Ada" }`))
 	if err != nil {
 		panic(err)
 	}
@@ -49,7 +49,7 @@ func ExamplePointer() {
 	request := strings.NewReader("{\n  \"name\": 5\n}")
 	a := laze.NewArena(make([]byte, 4<<10), 0)
 	var text bytes.Buffer
-	_, err := lazejson.Unmarshal(a, hello.User{}, io.TeeReader(request, &text))
+	_, err := lazejson.Unmarshal[hello.User](a, io.TeeReader(request, &text))
 	if e, ok := errors.AsType[*lazejson.Error](err); ok {
 		line, col := lazejson.LineCol(text.Bytes(), int(e.Offset))
 		fmt.Printf("%d:%d: %s at %s\n", line, col, e.Code, lazejson.Pointer(text.Bytes(), int(e.Offset)))

@@ -26,15 +26,15 @@ type Nodes offsets.Nodes
 // Nodes returns the nodes of l's layout.
 func (l *Linked) Nodes() *Nodes { return (*Nodes)(&l.nodes) }
 
-// Type is layout type Index of Linked. Two Types are equal when both fields are.
+// Type is layout type Index of Linked. Two Types are equal when both fields are. The zero Type, which Lookup
+// returns for a missing name, is no type, and lazejson.Decode and lazeprogram.NewRules panic on it.
 type Type struct {
 	Linked *Linked
 	Index  uint32
 }
 
-// Value is a value of a type: its Type and the View of its bytes. With no View it stands for its type, as
-// lazejson.Unmarshal takes it. Every other func panics on a Value whose View.Arena is nil, and Unmarshal too on one
-// whose Type.Linked is nil.
+// Value is a value of a type: its Type and the View of its bytes. The zero Value has neither, and every func
+// that takes a Value panics on it.
 type Value struct {
 	Type Type
 	View View
@@ -51,10 +51,19 @@ func (v Value) WRAP(p View) Value { return Value{v.Type, p} }
 //
 //	func save[T laze.Typed[T]](a *laze.Arena, v T) error
 type Typed[T any] interface {
-	// VALUE returns the value and its type. shop.Order{} has its type too, so it can stand for the type.
+	// VALUE returns the value and its type.
 	VALUE() Value
 	// WRAP returns the value of the same type at v. It does not use the view that it has.
 	WRAP(v View) T
+}
+
+// Generated is a Typed that is not a Value: a generated struct, option or fixed list. Its zero value has its type
+// too, so a func can take the type alone, as lazejson.Unmarshal does:
+//
+//	func load[T laze.Generated[T]](a *laze.Arena, name string) (T, error)
+type Generated[T any] interface {
+	~struct{ VIEW View }
+	Typed[T]
 }
 
 // CompiledHeader and ProgramHeader are the first 8 bytes of a .laze file of a compiled schema, and

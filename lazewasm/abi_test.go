@@ -82,7 +82,7 @@ func TestValues(t *testing.T) {
 		}
 		v := laze.Value{Type: ty, View: laze.View{Arena: laze.OpenArena(lazetest.Unhex(t, c.Bytes)), Offset: c.Off}}
 		if c.JSON != "" {
-			v = lazetest.Must(lazejson.Unmarshal(lazetest.Arena(), laze.Value{Type: ty}, strings.NewReader(c.JSON)))
+			v = lazetest.Must(lazejson.Decode(lazetest.Arena(), ty, strings.NewReader(c.JSON)))
 		}
 		g.run = func() (uint64, error) {
 			binary.LittleEndian.PutUint32(g.mem, uint32(g.core[0]))
@@ -273,7 +273,7 @@ func TestCallAllocs(t *testing.T) {
 		"i":{"$type":"interface","f":{"$type":"func","params":{"x":"names"},"result":"u32"}}}`)
 	x, _ := l.Interface("i")
 	names, _ := l.Lookup("names")
-	v := lazetest.Must(lazejson.Unmarshal(lazetest.Arena(), laze.Value{Type: names}, strings.NewReader(`["a","b"]`)))
+	v := lazetest.Must(lazejson.Decode(lazetest.Arena(), names, strings.NewReader(`["a","b"]`)))
 	export := lazewasm.NewHost(new(still)).Export(x)
 	args := []laze.Arg{v.View.List(0).Arg()}
 	a, size := laze.NewArena(make([]byte, 1<<10), 1<<20), uint64(0)
@@ -296,7 +296,7 @@ func TestResults(t *testing.T) {
 	names, _ := l.Lookup("names")
 	from := lazetest.Arena()
 	want := `["` + strings.Repeat(`a name","`, 999) + `"]`
-	if _, err := lazejson.Unmarshal(from, laze.Value{Type: names}, strings.NewReader(want)); err != nil {
+	if _, err := lazejson.Decode(from, names, strings.NewReader(want)); err != nil {
 		t.Fatal(err)
 	}
 	// The value is at 16, and its pair at 8.

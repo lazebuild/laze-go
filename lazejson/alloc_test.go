@@ -9,7 +9,7 @@ import (
 )
 
 // TestJSONAllocs checks that the calls allocate nothing, for every suite case that succeeds,
-// unmarshalled or given as bytes, and marshalled. It is one AllocsPerRun over every case, since
+// decoded or given as bytes, and marshalled. It is one AllocsPerRun over every case, since
 // AllocsPerRun divides by its runs and would hide a fraction.
 func TestJSONAllocs(t *testing.T) {
 	if race {
@@ -50,7 +50,7 @@ func TestJSONAllocs(t *testing.T) {
 		a.Reset()
 		v := ins[i].given
 		if c.in != nil {
-			x, err := ins[i].from.Unmarshal(c.in, a)
+			x, err := ins[i].from.Decode(c.in, a)
 			if err != nil {
 				t.Fatalf("%s: %v", c, err)
 			}

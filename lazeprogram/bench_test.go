@@ -71,7 +71,7 @@ func build(tb testing.TB, doc string) *laze.Linked {
 
 // decode decodes the JSON in as a value of t, in an arena of its own.
 func decode(tb testing.TB, t laze.Type, in string) laze.Value {
-	v, err := lazejson.Unmarshal(lazetest.Arena(), laze.Value{Type: t}, strings.NewReader(in))
+	v, err := lazejson.Decode(lazetest.Arena(), t, strings.NewReader(in))
 	if err != nil {
 		tb.Fatal(err)
 	}

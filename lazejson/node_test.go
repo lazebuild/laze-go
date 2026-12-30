@@ -141,9 +141,9 @@ func codecOf(t laze.Type) codec { return codec{t, new(bytes.Reader), lazetest.Ar
 
 func newCodec(m *laze.Linked, ty uint32) codec { return codecOf(typ(m, ty)) }
 
-func (c codec) Unmarshal(in []byte, a *laze.Arena) (laze.Value, error) {
+func (c codec) Decode(in []byte, a *laze.Arena) (laze.Value, error) {
 	c.in.Reset(in)
-	return lazejson.Unmarshal(a, laze.Value{Type: c.t}, c.in)
+	return lazejson.Decode(a, c.t, c.in)
 }
 
 // Marshal returns the text of v, which the next call overwrites.
@@ -156,7 +156,7 @@ func (c codec) Marshal(v laze.Value) ([]byte, error) {
 // TestConcurrent runs one schema on several goroutines, each with an arena of its own.
 func TestConcurrent(t *testing.T) {
 	c := codecOf(meta.TypeSchema)
-	v, err := c.Unmarshal(schemaJSON(t), lazetest.Arena())
+	v, err := c.Decode(schemaJSON(t), lazetest.Arena())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestConcurrent(t *testing.T) {
 			a := lazetest.Arena()
 			for range 20 {
 				a.Reset()
-				v, err := c.Unmarshal(schemaJSON(t), a)
+				v, err := c.Decode(schemaJSON(t), a)
 				if err != nil {
 					t.Error(err)
 					return

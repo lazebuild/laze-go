@@ -122,7 +122,7 @@ func TestModelLinksAPI(t *testing.T) {
 
 func TestCodecViewsValidateCopy(t *testing.T) {
 	a := lazetest.Arena()
-	shelf, err := lazejson.Unmarshal(a, Shelf{}, strings.NewReader(shelfJSON))
+	shelf, err := lazejson.Unmarshal[Shelf](a, strings.NewReader(shelfJSON))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestCodecViewsValidateCopy(t *testing.T) {
 
 	const itemJSON = `{"kind":"book","title":"Dune","tags":[],"format":"paper"}`
 	a.Reset()
-	item, err := lazejson.Unmarshal(a, Item{}, strings.NewReader(itemJSON))
+	item, err := lazejson.Unmarshal[Item](a, strings.NewReader(itemJSON))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestOptionOfImportedBox(t *testing.T) {
 		t.Fatalf("head is %d bytes", n.Size())
 	}
 	for _, in := range []string{`{"head":{"title":"Ubik","tags":[],"format":"ebook"}}`, `{}`} {
-		v, err := lazejson.Unmarshal(lazetest.Arena(), laze.Value{Type: TypeHolder}, strings.NewReader(in))
+		v, err := lazejson.Decode(lazetest.Arena(), TypeHolder, strings.NewReader(in))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -218,7 +218,7 @@ func violations(t laze.Type, v laze.Value) ([]string, error) {
 func TestRulesAcrossLinks(t *testing.T) {
 	check := func(ty, as laze.Type, in string) []string {
 		t.Helper()
-		v, err := lazejson.Unmarshal(lazetest.Arena(), laze.Value{Type: as}, strings.NewReader(in))
+		v, err := lazejson.Decode(lazetest.Arena(), as, strings.NewReader(in))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -298,7 +298,7 @@ func TestResolveMatchesGenerated(t *testing.T) {
 // adds a rule, which no check of a value of TypeTagged skips.
 func TestValueTypes(t *testing.T) {
 	const in = `{"title":"Dune","tags":[],"format":"paper"}`
-	b, err := lazejson.Unmarshal(lazetest.Arena(), Tagged{}, strings.NewReader(in))
+	b, err := lazejson.Unmarshal[Tagged](lazetest.Arena(), strings.NewReader(in))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +336,7 @@ func (packer) Pack(_ context.Context, a *laze.Arena, dims api.Dims, labels api.L
 // TestImportedFixedLists passes imported lists of fixed length, which lie in place, as fields,
 // arguments and a result.
 func TestImportedFixedLists(t *testing.T) {
-	v, err := lazejson.Unmarshal(lazetest.Arena(), laze.Value{Type: TypeParcel}, strings.NewReader(`{"dims":[1,2,3],"labels":["box"]}`))
+	v, err := lazejson.Decode(lazetest.Arena(), TypeParcel, strings.NewReader(`{"dims":[1,2,3],"labels":["box"]}`))
 	if err != nil {
 		t.Fatal(err)
 	}

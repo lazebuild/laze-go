@@ -151,7 +151,7 @@ func failure(err error, text []byte) string {
 func (r *suiteRun) decode(ty uint32, in []byte, a *laze.Arena) (uint32, string) {
 	c := newCodec(r.m, ty)
 	before := bytes.Clone(a.Bytes())
-	v, err := c.Unmarshal(in, a)
+	v, err := c.Decode(in, a)
 	code, off := codeAt(err)
 	r.at = off
 	size := len((*arena.Arena)(a).Buf())
@@ -161,7 +161,7 @@ func (r *suiteRun) decode(ty uint32, in []byte, a *laze.Arena) (uint32, string) 
 	for i, part := range readers(in) {
 		b := laze.NewArena(r.block[:size], 0)
 		lazetest.Must(b.NewBytes(before[laze.Reserved:]))
-		w, rerr := lazejson.Unmarshal(b, laze.Value{Type: c.t}, part)
+		w, rerr := lazejson.Decode(b, c.t, part)
 		if rcode, roff := codeAt(rerr); rcode != code || roff != off || w.View.Offset != v.View.Offset || !bytes.Equal(b.Bytes(), a.Bytes()) {
 			return 0, fmt.Sprintf("reader %d: %v, not %v", i, rerr, err)
 		}
@@ -383,10 +383,10 @@ func FuzzJSON(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, i uint16, in []byte) {
 		cc := codecs[int(i)%len(cases)]
-		v, err := cc.Unmarshal(in, lazetest.Arena())
+		v, err := cc.Decode(in, lazetest.Arena())
 		code, off := codeAt(err)
 		for i, part := range readers(in) {
-			_, rerr := lazejson.Unmarshal(lazetest.Arena(), laze.Value{Type: cc.t}, part)
+			_, rerr := lazejson.Decode(lazetest.Arena(), cc.t, part)
 			if rcode, roff := codeAt(rerr); rcode != code || roff != off {
 				t.Fatalf("reader %d: %v, not %v", i, rerr, err)
 			}
@@ -402,7 +402,7 @@ func FuzzJSON(f *testing.F) {
 		if err != nil {
 			return
 		}
-		w, err := cc.Unmarshal(out, lazetest.Arena())
+		w, err := cc.Decode(out, lazetest.Arena())
 		if err != nil {
 			t.Fatalf("%s decodes as %s", out, err)
 		}

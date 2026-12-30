@@ -179,7 +179,7 @@ func (c *calls) do(a *laze.Arena, s streams, o op) error {
 			laze.Value{Type: c.one, View: laze.View{Arena: laze.OpenArena([]byte{8: 1}), Offset: laze.Reserved}}))
 	case o.Decode != nil:
 		text := strings.NewReader("1")
-		_, err := lazejson.Unmarshal(a, laze.Value{Type: c.one}, reader(func(b []byte) (int, error) {
+		_, err := lazejson.Decode(a, c.one, reader(func(b []byte) (int, error) {
 			if err := c.run(a, s, o.Decode); err != nil {
 				return 0, err
 			}

@@ -31,21 +31,21 @@ type Document struct {
 func Parse(text []byte) (Document, error) {
 	// A document takes less memory than 32 times its text.
 	a := laze.NewArena(make([]byte, 64<<10+32*len(text)), 0)
-	schema, err := lazejson.Unmarshal(a, meta.Schema{}, bytes.NewReader(text))
+	schema, err := lazejson.Unmarshal[meta.Schema](a, bytes.NewReader(text))
 	if err != nil {
 		return Document{}, err
 	}
 	doc := schema.WRAP(laze.View{Arena: laze.OpenArena(bytes.Clone(a.Bytes())), Offset: schema.VIEW.Offset})
 	// In a list, the document is a level deeper, as it is in the file.
-	list := laze.Value{Type: lib.InterfaceSchemas.ParamType(0, 0)}
-	in, err := list.Type.New(a)
+	list := lib.InterfaceSchemas.ParamType(0, 0)
+	in, err := list.New(a)
 	if err != nil {
 		return Document{}, err
 	}
 	in.PutList(0, schema.VIEW.Elements(1))
-	if err := laze.Validate(a, list.WRAP(in)); err != nil {
+	if err := laze.Validate(a, laze.Value{Type: list, View: in}); err != nil {
 		a.Reset()
-		_, err := lazejson.Unmarshal(a, list, io.MultiReader(strings.NewReader("["), bytes.NewReader(text), strings.NewReader("]")))
+		_, err := lazejson.Decode(a, list, io.MultiReader(strings.NewReader("["), bytes.NewReader(text), strings.NewReader("]")))
 		var e *lazejson.Error
 		if errors.As(err, &e) {
 			e.Offset--

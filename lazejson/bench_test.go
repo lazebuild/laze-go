@@ -108,7 +108,7 @@ func (w *workload) bytes() int64 {
 }
 
 // BenchmarkJSON runs each workload of conformance/bench/json. One op is one pass over its values,
-// unmarshalling into one arena, reset between values, or marshalling to nowhere. MB/s is input
+// decoding into one arena, reset between values, or marshalling to nowhere. MB/s is input
 // bytes per op in both directions.
 func BenchmarkJSON(b *testing.B) {
 	for _, w := range loadWorkloads(b) {
@@ -117,7 +117,7 @@ func BenchmarkJSON(b *testing.B) {
 			pass := func() {
 				for _, v := range w.values {
 					a.Reset()
-					if _, err := v.c.Unmarshal(v.in, a); err != nil {
+					if _, err := v.c.Decode(v.in, a); err != nil {
 						b.Fatal(err)
 					}
 				}
@@ -136,7 +136,7 @@ func BenchmarkJSON(b *testing.B) {
 			vs := make([]laze.Value, len(w.values))
 			for i, v := range w.values {
 				var err error
-				if vs[i], err = v.c.Unmarshal(v.in, lazetest.Arena()); err != nil {
+				if vs[i], err = v.c.Decode(v.in, lazetest.Arena()); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -165,7 +165,7 @@ func TestJSONRoundTrip(t *testing.T) {
 			var outs [2][]byte
 			in := v.in
 			for k := range outs {
-				x, err := v.c.Unmarshal(in, lazetest.Arena())
+				x, err := v.c.Decode(in, lazetest.Arena())
 				if err != nil {
 					t.Fatalf("%s %d: decode: %v", w.name, i, err)
 				}

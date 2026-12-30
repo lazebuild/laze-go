@@ -89,7 +89,7 @@ func greet(rules *lazeprogram.Rules, response io.Writer, request io.Reader) erro
 	arena := laze.NewArena(make([]byte, 64<<10), 5<<20)
 
 	// Decode the JSON into the arena, as it is read.
-	user, err := lazejson.Unmarshal(arena, hello.User{}, request)
+	user, err := lazejson.Unmarshal[hello.User](arena, request)
 	if err != nil {
 		return err
 	}
@@ -294,14 +294,15 @@ of your choice. [`examples/bookstore`](examples/bookstore) runs guests in Go and
 
 ## Schemas at run time
 
-Nothing needs generated code. `lazeschema.Build` compiles a schema while the program runs. A value of one
-of its types is a `laze.Value`, which every package takes where it takes a generated type:
+Nothing needs generated code. `lazeschema.Build` compiles a schema while the program runs, and
+`lazejson.Decode` returns a value of one of its types as a `laze.Value`. Every package takes one where it
+takes a generated type:
 
 ```go
 doc, err := lazeschema.Parse(schemaJSON)
 shop, err := lazeschema.Build(doc)
 itemType, _ := shop.Lookup("item")
-item, err := lazejson.Unmarshal(arena, laze.Value{Type: itemType}, request.Body)
+item, err := lazejson.Decode(arena, itemType, request.Body)
 ```
 
 `Uses` of a parsed document names the packages that it needs. Loading them is up to the program.

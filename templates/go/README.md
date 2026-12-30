@@ -147,7 +147,7 @@ past 2^28 bytes of elements. `Finish` fails the same way, and ends the builder.
 ## Values
 
 Every struct, option and fixed list is a `laze.Typed`: its `VALUE()` is a `laze.Value`, its view and the
-type of its structure, and its `WRAP(v)` is the same Go type at another view. `lazejson`,
+type of its structure, and its `WRAP(v)` is the same Go type at another view. `lazejson.Marshal`,
 `laze.Validate`, `laze.CopyAt` and `Rules.Check` take one as it is, and so does the func that you give
 `laze.ValuesFunc`. `x.VIEW` is the view. The runtime's names, `VIEW`, `VALUE`, `WRAP` and `CASE`, are
 capitals, which no schema name makes, so they never meet a field's read.
@@ -180,7 +180,7 @@ program builds at run time can use it.
 JSON reads and writes a value by its type's layout as it is, so nothing is built or kept:
 
 ```go
-b, err := lazejson.Unmarshal(a, bookstore.Book{}, r)
+b, err := lazejson.Unmarshal[bookstore.Book](a, r)
 err = lazejson.Marshal(w, a, b)
 err = laze.Validate(a, b)
 ```
@@ -188,13 +188,15 @@ err = laze.Validate(a, b)
 `r` is any `io.Reader` and `w` any `io.Writer`, and neither text is ever whole in the arena. JSON
 follows links, so a value of a type that links to another writes as its target does.
 
-Each declared name `book` has `TypeBook`, a `laze.Type`. With it, a `laze.Value` holds a value of any other
-type, such as a declared list, map, box or enum:
+Each declared name `book` has `TypeBook`, a `laze.Type`. `lazejson.Decode` takes one and returns a
+`laze.Value`, so it decodes any other type, such as a declared list, map, box or enum:
 
 ```go
-v, err := lazejson.Unmarshal(a, laze.Value{Type: shop.TypeTags}, r)
+v, err := lazejson.Decode(a, shop.TypeTags, r)
 tags := shop.Tags{L: v.View.List(0)}
 ```
+
+A box's view is of the value in it: `shop.Boxed{VIEW: v.View.Deref()}`.
 
 `lazeprogram.NewRules(bookstore.TypeBook)` loads the rules of a type. Its `Check` takes a value of that
 type, or of one that it is based on, and panics on any other.

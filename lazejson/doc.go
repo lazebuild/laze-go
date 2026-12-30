@@ -2,16 +2,17 @@
 // specifies. It reads each type's layout node, with its JSON names and options, in place, so a type needs
 // nothing built ahead.
 //
-// Unmarshal reads its text from an io.Reader and Marshal writes it to an io.Writer, a small piece at a time.
-// Neither has all of it. All the memory that they take is in the laze.Arena that they are given, so its length
-// bounds the memory of a request and of its response.
+// Unmarshal decodes a generated struct, option or fixed list, and Decode a value of any type. They read the text
+// from an io.Reader, and Marshal writes it to an io.Writer, a small piece at a time. None of them has all of it.
+// All the memory that they take is in the laze.Arena that they are given, so its length bounds the memory of a
+// request and of its response.
 //
 // The arena doesn't bound the length of a text, as spaces take no memory. For a sender that you don't trust, bound
 // it with http.MaxBytesReader, whose error Unmarshal returns, or with io.LimitReader, which ends the text there:
 //
-//	order, err := lazejson.Unmarshal(a, shop.Order{}, http.MaxBytesReader(w, r.Body, 1<<20))
+//	order, err := lazejson.Unmarshal[shop.Order](a, http.MaxBytesReader(w, r.Body, 1<<20))
 //
 // An *Error gives the offset of the value at fault. Pointer turns it into an RFC 6901 pointer, such as
 // /items/3/name, and LineCol into a line and column. Both need the text up to there, which an io.TeeReader keeps
-// while Unmarshal reads it, as the example of Pointer shows.
+// while it is read, as the example of Pointer shows.
 package lazejson

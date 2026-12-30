@@ -61,7 +61,7 @@ func main() {
 	in := bufio.NewScanner(os.Stdin)
 	for in.Scan() {
 		a.Reset()
-		request, err := lazejson.Unmarshal(a, bookstore.GetBookRequest{}, bytes.NewReader(in.Bytes()))
+		request, err := lazejson.Unmarshal[bookstore.GetBookRequest](a, bytes.NewReader(in.Bytes()))
 		if err != nil {
 			log.Fatalf("%s: %v", in.Bytes(), err)
 		}

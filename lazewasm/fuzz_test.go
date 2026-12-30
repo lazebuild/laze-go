@@ -34,7 +34,7 @@ func FuzzGuest(f *testing.F) {
 	named, _ := l.Lookup("named")
 	// lower returns the bytes that the value of type t with a JSON text crosses as.
 	lower := func(t laze.Type, text string) []byte {
-		v := lazetest.Must(lazejson.Unmarshal(lazetest.Arena(), laze.Value{Type: t}, strings.NewReader(text)))
+		v := lazetest.Must(lazejson.Decode(lazetest.Arena(), t, strings.NewReader(text)))
 		return lazetest.Must(abi.Lower(t, lazetest.Arena(), lazetest.ArgOf(v)))
 	}
 	record := lower(exports.ParamType(0, 0), `{"s":"abc","l":[{"n":1,"s":"one"},{"n":2,"s":"two"}],"m":{"a":1,"b":2},"b":{"n":3,"s":"three"}}`)

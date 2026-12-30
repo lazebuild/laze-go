@@ -75,7 +75,7 @@ func (d *decoder) popFrame() frame {
 	return frame{op(w), uint8(w >> 8), uint8(w >> 16), w>>24 != 0, b.Word(1), b.Word(2), b.Word(3), b.Word(4), b.Word(5), b.Word(6), b.Word(7), b.Word(8)}
 }
 
-// decoder is one Unmarshal call's state. What it stages, and the frames that the open one is in, are on
+// decoder is one Decode call's state. What it stages, and the frames that the open one is in, are on
 // the arena's stack.
 type decoder struct {
 	input

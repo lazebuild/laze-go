@@ -34,7 +34,7 @@ func greet(rules *lazeprogram.Rules, response io.Writer, request io.Reader) erro
 	arena := laze.NewArena(make([]byte, 64<<10), 5<<20)
 
 	// Decode the JSON into the arena, as it is read.
-	user, err := lazejson.Unmarshal(arena, hello.User{}, request)
+	user, err := lazejson.Unmarshal[hello.User](arena, request)
 	if err != nil {
 		return err
 	}

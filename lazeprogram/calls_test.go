@@ -244,7 +244,7 @@ func TestArenaIsAllTheMemory(t *testing.T) {
 		}},
 		{"read JSON", func(a *laze.Arena) error {
 			reader.Reset(json)
-			_, err := lazejson.Unmarshal(a, hello.User{}, reader)
+			_, err := lazejson.Unmarshal[hello.User](a, reader)
 			return err
 		}},
 	} {
@@ -580,7 +580,7 @@ func TestArgumentAfterACall(t *testing.T) {
 	}
 	e, _ := in.Export("page")
 	a := lazetest.Arena()
-	v, err := lazejson.Unmarshal(a, laze.Value{Type: strs}, strings.NewReader(`["`+strings.Repeat("x", 1000)+`"]`))
+	v, err := lazejson.Decode(a, strs, strings.NewReader(`["`+strings.Repeat("x", 1000)+`"]`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -928,7 +928,7 @@ func TestLongObjects(t *testing.T) {
 		for i := range pairs {
 			fmt.Fprintf(&in, `,"key %06d":"<b>é</b>"`, i)
 		}
-		v := lazetest.Must(lazejson.Unmarshal(lazetest.Arena(), laze.Value{Type: ty}, strings.NewReader(`{"pairs":{`+in.String()[1:]+`}}`)))
+		v := lazetest.Must(lazejson.Decode(lazetest.Arena(), ty, strings.NewReader(`{"pairs":{`+in.String()[1:]+`}}`)))
 		var want strings.Builder
 		lazetest.Check(lazejson.MarshalHTML(&want, lazetest.Arena(), v))
 		// The least one has room for the check of the argument, which takes 4 bytes for each pair.

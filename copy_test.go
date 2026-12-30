@@ -145,7 +145,7 @@ func TestCopyDeepLinkedList(t *testing.T) {
 // A copy that has no room for all that v points to writes nothing to the values before it, and adds none.
 func TestCopyFull(t *testing.T) {
 	m := model(t, doc(`"b":{"$type":"box","of":{"$type":"option","of":"string"}},"r":{"$type":"record","b":"b"}`))
-	v := lazetest.Must(lazejson.Unmarshal(lazetest.Arena(), laze.Value{Type: lookup(t, m, "r")}, strings.NewReader(`{"b":"text"}`)))
+	v := lazetest.Must(lazejson.Decode(lazetest.Arena(), lookup(t, m, "r"), strings.NewReader(`{"b":"text"}`)))
 	const before = "0123456789abcdef"
 	for size := laze.Reserved + len(before); ; size++ {
 		a := laze.NewArena(make([]byte, size), 0)
@@ -186,6 +186,6 @@ const richTypes = `"rich":{"$type":"record",
 // richValue returns a rich with a string behind every shape of pointer.
 func richValue(m *laze.Linked) laze.Value {
 	t, _ := m.Lookup("rich")
-	return lazetest.Must(lazejson.Unmarshal(lazetest.Arena(), laze.Value{Type: t},
+	return lazetest.Must(lazejson.Decode(lazetest.Arena(), t,
 		strings.NewReader(`{"m":{"key":1},"fx":["fixed0","fixed1"],"o":"option","r":{"ok":"result"},"tu":[1,"tuple"]}`)))
 }

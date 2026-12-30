@@ -84,7 +84,7 @@ func TestMapKeys(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		v, err := lazejson.Unmarshal(lazetest.Arena(), laze.Value{Type: TypeKeys}, strings.NewReader(out))
+		v, err := lazejson.Decode(lazetest.Arena(), TypeKeys, strings.NewReader(out))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -89,7 +89,7 @@ func setRack(a *laze.Arena) Rack {
 // TestBuilders builds a shelf with builders and checks it against the same shelf with its lists
 // made by NewXList and Set, and decoded.
 func TestBuilders(t *testing.T) {
-	decoded, err := lazejson.Unmarshal(lazetest.Arena(), laze.Value{Type: TypeRack}, strings.NewReader(rackText))
+	decoded, err := lazejson.Decode(lazetest.Arena(), TypeRack, strings.NewReader(rackText))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,13 +149,13 @@ func TestUnmarshalDuringBuild(t *testing.T) {
 	au := BuildAuthorList(a)
 	lazetest.Must(au.Append()).SetGivenName(str(a, "A"))
 	in := strings.NewReader(`{"path":"p","isbn":["x"],"price":1,"published":false,"edition":0,"author":[{"givenName":"g","familyName":"f"}]}`)
-	v, err := lazejson.Unmarshal(a, Book{}, in)
+	v, err := lazejson.Unmarshal[Book](a, in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	big := strings.NewReader(`{"path":"` + strings.Repeat("x", 1<<12) + `"}`)
 	var je *lazejson.Error
-	if _, err := lazejson.Unmarshal(a, Book{}, big); !errors.As(err, &je) || je.Code != "too_large" {
+	if _, err := lazejson.Unmarshal[Book](a, big); !errors.As(err, &je) || je.Code != "too_large" {
 		t.Fatalf("big: %v", err)
 	}
 	lazetest.Must(au.Append()).SetFamilyName(str(a, "B"))
