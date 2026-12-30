@@ -993,3 +993,27 @@ func TestLongestBuiltString(t *testing.T) {
 		}
 	}
 }
+
+// A list that a render writes as an argument has less than 2^28 bytes, however many elements a sender gives it.
+func TestLongestWrittenArgument(t *testing.T) {
+	doc := `{"$schema":"laze:schema","$package":"example:set",
+		"block":{"$type":"record","data":{"$type":"list","of":"u8","len":65536}},
+		"h":{"$type":"interface","count":{"$type":"func","params":{"bs":{"$type":"list","of":"block"}},"result":"u32"}},
+		"page":{"$type":"interface","main":{"$type":"func","params":{"xs":{"$type":"list","of":"u8"},"b":"block","out":{"$type":"sink","of":"u8"}}}},
+		"web":{"$type":"world","imports":["h"],"exports":["page"]}}`
+	pkg, set := loadSet(t, nil, doc, "{% define main %}{{ h.count(xs.map(x, b)) }}{% end %}")
+	h, _ := pkg.Interface("h")
+	e, _ := lazetest.Must(lazeprogram.Instantiate(context.Background(), new(laze.Arena), set, &fn{h, func(_ *laze.Arena, _ uint32, args []laze.Arg) (uint64, error) {
+		return uint64(args[0].List().Len()), nil
+	}})).Export("page")
+	values := lazetest.Arena()
+	b := lazetest.Must(values.New(1<<16, 1))
+	// Each number of elements times 2^16 bytes is 2^32 or just past it.
+	for _, n := range []int{1 << 16, 1<<16 + 1} {
+		xs := lazetest.Must(values.NewBytes(make([]byte, n)))
+		a := laze.NewArena(make([]byte, 4<<20), 1<<40)
+		if err := render(e, a, xs.Arg(), b.Arg(), laze.Arg{Stream: io.Discard}); !errors.Is(err, laze.ErrTooLarge) {
+			t.Errorf("a list of %d blocks: %v, want too large", n, err)
+		}
+	}
+}

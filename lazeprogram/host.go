@@ -514,8 +514,9 @@ func (m *machine) encode(s slot, d uint32) (laze.View, string, string) {
 			}
 			at := off
 			if n.length == 0 {
+				size := uint64(count) * uint64(en.size)
 				var ok bool
-				if at, ok = w.Alloc(count*en.size, en.align); !m.fail(ok) {
+				if at, ok = w.Alloc(uint32(size), en.align); !m.fail(ok && size <= arena.MaxListBytes) {
 					return laze.View{}, "", ""
 				}
 				if count == 0 {
