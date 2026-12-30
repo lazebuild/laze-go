@@ -3,6 +3,7 @@ package laze_test
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -105,5 +106,37 @@ func TestValidateTwoBitsAByte(t *testing.T) {
 	}
 	if size, span, err := v.Type.Measure(a, v.View.Arg()); err != nil || size != 40+5*64 || span != 9*64 {
 		t.Errorf("Measure = %d, %d, %v, want %d, %d", size, span, err, 40+5*64, 9*64)
+	}
+}
+
+// What a staged element points to is at the other end of its arena. The free bytes between are in no value, so
+// Validate and Measure take no more in a larger arena.
+func TestValidateStaged(t *testing.T) {
+	link := lookup(t, model(t, doc(linkTypes)), "link")
+	const size, name = 20, 4 // of a link, and the offset of its string
+	for _, n := range []uint32{1 << 10, 1 << 20} {
+		a := laze.NewArena(make([]byte, n), 0)
+		b := a.Build(size, 4)
+		staged := lazetest.Must(b.Append())
+		staged.PutStr(name, lazetest.Must(a.NewString("Ada")))
+		v := laze.Value{Type: link, View: staged}
+		if used, span, err := link.Measure(a, staged.Arg()); err != nil || used != size+3 || span != size+3 {
+			t.Errorf("Measure in %d bytes = %d, %d, %v, want %d twice", n, used, span, err, size+3)
+		}
+		work := laze.NewArena(make([]byte, 64), 0)
+		if err := laze.Validate(work, v); err != nil {
+			t.Errorf("Validate in 64 bytes, of a value in %d: %v", n, err)
+		}
+		if err := laze.Validate(a, v); err != nil {
+			t.Errorf("Validate in %d bytes: %v", n, err)
+		}
+		// A string that was dropped is in the free bytes.
+		dropped := lazetest.Must(a.NewString("Bob"))
+		a.Truncate(dropped.Offset())
+		staged.PutStr(name, dropped)
+		var bad *laze.ValidateError
+		if err := laze.Validate(a, v); !errors.As(err, &bad) || *bad != (laze.ValidateError{Code: "out_of_bounds", Offset: dropped.Offset()}) {
+			t.Errorf("Validate of a dropped string: %v, want out_of_bounds at %d", err, dropped.Offset())
+		}
 	}
 }

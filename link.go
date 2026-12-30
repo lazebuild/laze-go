@@ -109,8 +109,9 @@ func (x Interface) param(i, j uint32) View {
 	return paramsOf(x.member(i)).Index(j, offsets.SizeofParam)
 }
 
-// Measure returns the bytes of the regions of x, a valid argument of type t, and those that they span, which
-// for a scalar are its size. It works in a, and fails with ErrTooLarge if a has no room.
+// Measure returns the bytes of the regions of x, a valid argument of type t, and those that they span, without the
+// free bytes of its arena. For a scalar both are its size. It works in a, and fails with ErrTooLarge if a has no
+// room.
 func (t Type) Measure(a *Arena, x Arg) (size, span uint64, err error) {
 	t = t.Deref()
 	pass := t.Pass()
