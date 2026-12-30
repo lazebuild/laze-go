@@ -155,22 +155,6 @@ const (
 	exitRule             // it paused at a rule a value broke, as m.paused gives it
 )
 
-// extraWords returns how many words of code follow the word of an instruction op with a.
-func extraWords(op program.Opcode, a uint32) uint32 {
-	switch op {
-	case program.OpcodeCheckCase:
-		return a &^ flag
-	case program.OpcodeIterLists:
-		return 2
-	case program.OpcodeCheck, program.OpcodeEach, program.OpcodeBranch, program.OpcodeSel, program.OpcodeIndex,
-		program.OpcodeIterInit, program.OpcodeIterNext, program.OpcodeIterList, program.OpcodeAllJoin,
-		program.OpcodeExistsJoin, program.OpcodePushAcc, program.OpcodeExitIfError, program.OpcodeForNext,
-		program.OpcodeMapPutAt, program.OpcodeCallHost, program.OpcodeCallDefine:
-		return 1
-	}
-	return 0
-}
-
 // exec is the one loop that runs funcs: a check's, which ends at checkEnd, or a render's, which ends at
 // its first func's end. It goes on in the func that enter started, from pc with the stack pointer sp: at
 // its start, or where the run paused, past the result of a call. A render pauses at a host call,

@@ -13,7 +13,6 @@ import (
 	"laze.build/laze/internal/arena"
 	"laze.build/laze/internal/layout"
 	"laze.build/laze/internal/program"
-	"laze.build/laze/lazehtml"
 )
 
 // Set is a compiled template set, loaded with the packages its program names (laze
@@ -23,7 +22,6 @@ type Set struct {
 	b     *bundles
 	bound bound
 	links []*laze.Linked // the package of each of the program's links
-	holes []hole         // in order of at, their reports in an arena of their own
 }
 
 // LoadSet loads a set's .laze file, which holds its program, with packages that hold every package
@@ -60,9 +58,6 @@ func LoadSet(file []byte, packages ...*laze.Linked) (*Set, error) {
 		i := p.Imports().At(h.Import())
 		s.bound.hosts = append(s.bound.hosts, valueParams(s.interfaceOf(i.Link(), i.Interface()), h.Member()))
 	}
-	if err := s.report(); err != nil {
-		return nil, err
-	}
 	return s, nil
 }
 
@@ -75,44 +70,6 @@ func valueParams(x laze.Interface, i uint32) int {
 		}
 	}
 	return int(n)
-}
-
-// report builds the report of each hole whose filter may replace its value, so that a render puts a
-// report without building it.
-func (s *Set) report() error {
-	for k, f := range s.bound.funcs {
-		spans := s.p.Funcs().At(uint32(k)).Spans()
-		for pc := uint32(0); int(pc) < len(f.code); {
-			op, x := program.Opcode(f.code[pc]&0xff), f.code[pc]>>8
-			filter, reports := lazehtml.FilterUrl, op == program.OpcodeEmit
-			switch program.Escaper(x) {
-			case program.EscaperUrl:
-			case program.EscaperResourceComponent:
-				filter = lazehtml.FilterResourceComponent
-			default:
-				reports = false
-			}
-			if reports {
-				label, line, col := sourceAt(s.p, spanAt(spans, pc))
-				a := laze.NewArena(make([]byte, 32+label.Len()), 0)
-				r, err := lazehtml.NewReport(a)
-				if err != nil {
-					return err
-				}
-				l, err := a.NewString(label.String())
-				if err != nil {
-					return err
-				}
-				r.SetLabel(l)
-				r.SetLine(line)
-				r.SetCol(col)
-				r.SetFilter(filter)
-				s.holes = append(s.holes, hole{uint64(k)<<32 | uint64(pc), r.VIEW})
-			}
-			pc += 1 + extraWords(op, x)
-		}
-	}
-	return nil
 }
 
 // interfaceOf returns interface index of the package of link, as typeRef numbers links.
@@ -304,7 +261,7 @@ func (e *Export) run(ctx context.Context, a *laze.Arena, member uint32, args []l
 	defer m.end(a)
 	f := s.p.Exports().At(e.funcs[member]).Func()
 	values := s.bound.funcs[f].params
-	m.render = render{out: args[values].Stream.(io.Writer), holes: s.holes, text: &(*arena.Arena)(a).Call().Text}
+	m.render = render{out: args[values].Stream.(io.Writer), set: s.p, text: &(*arena.Arena)(a).Call().Text}
 	if n := values + 1; n < uint32(len(args)) && args[n].Stream.(arena.Given).Given() != nil {
 		m.render.reports = args[n].Stream.(laze.Values)
 	}
@@ -394,9 +351,9 @@ func (m *machine) stopped(in *Instance, ran bool) error {
 		if !ran {
 			return &RenderError{Message: message, Err: err}
 		}
-		at = m.stoppedAt(p)
+		at = m.spanAt(m.at[0], m.at[1])
 	case stopRender:
-		at, message = m.stoppedAt(p), m.msg
+		at, message = m.spanAt(m.at[0], m.at[1]), m.msg
 	default:
 		at, message, err = m.pos, m.code+": "+in.callees[m.host].name+": "+m.msg, m.err
 	}

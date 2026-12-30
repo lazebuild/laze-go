@@ -1,11 +1,9 @@
 package lazeprogram
 
 import (
-	"cmp"
 	"errors"
 	"io"
 	"math"
-	"slices"
 	"strconv"
 
 	"laze.build/laze"
@@ -13,6 +11,7 @@ import (
 	htmlescape "laze.build/laze/internal/escape"
 	"laze.build/laze/internal/jsonnum"
 	"laze.build/laze/internal/program"
+	"laze.build/laze/lazehtml"
 	"laze.build/laze/lazejson"
 )
 
@@ -24,18 +23,11 @@ const slack = 32
 
 // render is where a render writes.
 type render struct {
-	out     io.Writer   // its sink of output
-	reports laze.Values // its sink of reports, or nil if it has none
-	holes   []hole
-	held    uint32      // the calls open whose output is held as a value
-	text    *arena.Text // the output of the innermost of them
-}
-
-// hole is a hole that reports a value its filter replaces: its func and the pc of its emit, and its
-// report, a value of lazehtml.TypeReport.
-type hole struct {
-	at     uint64
-	report laze.View
+	out     io.Writer       // its sink of output
+	reports laze.Values     // its sink of reports, or nil if it has none
+	set     program.Program // the program of the set, which has the places of its instructions
+	held    uint32          // the calls open whose output is held as a value
+	text    *arena.Text     // the output of the innermost of them
 }
 
 // hold starts to hold the output as the value of a call. It returns the text before, for release.
@@ -142,21 +134,38 @@ func (m *machine) emit(esc program.Escaper, v slot, pc int) bool {
 		panic("lazeprogram: a hole of a value without text")
 	}
 	if r := htmlescape.Replacement(int(esc), s); r != "" {
-		if o := &m.render; o.reports != nil {
-			k, _ := slices.BinarySearchFunc(o.holes, uint64(m.fn)<<32|uint64(pc), func(h hole, at uint64) int { return cmp.Compare(h.at, at) })
-			if !m.report(o.holes[k].report) {
-				return false
-			}
+		filter := lazehtml.FilterUrl
+		if esc == program.EscaperResourceComponent {
+			filter = lazehtml.FilterResourceComponent
+		}
+		if m.render.reports != nil && !m.report(filter, m.spanAt(m.fn, uint32(pc))) {
+			return false
 		}
 		esc, s = program.EscaperVerbatim, append(digits[:0], r...)
 	}
 	return m.put(int(esc), s)
 }
 
-// report puts r to the sink of reports.
-func (m *machine) report(r laze.View) bool {
+// report puts a report of filter at source position at to the sink of reports.
+func (m *machine) report(filter lazehtml.Filter, at uint32) bool {
 	m.lend()
-	return m.wrote(m.render.reports.Put(r))
+	a, top := m.arenas[self], m.a.Len()
+	label, line, col := sourceAt(m.render.set, at)
+	r, err := lazehtml.NewReport(a)
+	if !m.fail(err == nil) {
+		return false
+	}
+	l, err := a.NewBytes(label.Bytes())
+	if !m.fail(err == nil) {
+		return false
+	}
+	r.SetLabel(laze.String(l))
+	r.SetLine(line)
+	r.SetCol(col)
+	r.SetFilter(filter)
+	err = m.render.reports.Put(r.VIEW)
+	m.a.Truncate(top)
+	return m.wrote(err)
 }
 
 // putString writes the string s as JSON through the script escapes, paying a step per 64 of its bytes.
@@ -342,14 +351,10 @@ func (m *machine) jsonObject(s slot) bool {
 	return true
 }
 
-// stoppedAt returns the position in set p's sources of the instruction a render stopped at, by
-// binary search of its func's spans.
-func (m *machine) stoppedAt(p program.Program) uint32 {
-	return spanAt(p.Funcs().At(m.at[0]).Spans(), m.at[1])
-}
-
-// spanAt returns the source position of the instruction at pc of a func whose spans are spans.
-func spanAt(spans program.Uint32List, pc uint32) uint32 {
+// spanAt returns the position in the set's sources of the instruction at pc of func fn, by binary search of the
+// func's spans.
+func (m *machine) spanAt(fn, pc uint32) uint32 {
+	spans := m.render.set.Funcs().At(fn).Spans()
 	k := last(spans.Len()/2, func(k uint32) bool { return spans.At(2*k) <= pc })
 	return spans.At(2*k + 1)
 }
