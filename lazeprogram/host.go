@@ -114,7 +114,7 @@ type callee struct {
 var errRefused = errors.New("lazeprogram: the render takes no more output")
 
 // through is the render's sink of output as a func that it calls in a hole writes to it, within the
-// bytes of output left.
+// bytes of output left and in writes of at most Chunk bytes.
 type through struct {
 	sink io.Writer
 	left uint64
@@ -127,10 +127,14 @@ func (t *through) Write(b []byte) (int, error) {
 		t.over = true
 		return 0, errRefused
 	}
-	n, err := t.sink.Write(b)
-	if err != nil {
-		t.err = err
-		return n, err
+	n := 0
+	for piece := range slices.Chunk(b, Chunk) {
+		k, err := t.sink.Write(piece)
+		n += k
+		if err != nil {
+			t.err = err
+			return n, err
+		}
 	}
 	t.left -= uint64(n)
 	return n, nil

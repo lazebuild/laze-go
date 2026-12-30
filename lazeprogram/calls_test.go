@@ -415,6 +415,29 @@ func TestSinkErrorEndsRender(t *testing.T) {
 	}
 }
 
+// longest is a sink that keeps the length of the longest write.
+type longest int
+
+func (l *longest) Write(b []byte) (int, error) {
+	*l = max(*l, longest(len(b)))
+	return len(b), nil
+}
+
+// What host code writes at once reaches the render's sink in writes of at most Chunk bytes.
+func TestCallWritesChunks(t *testing.T) {
+	var most longest
+	err := renderMain(t, `"h":{"$type":"interface","f":{"$type":"func","params":{"out":{"$type":"sink","of":"u8"}}}}`, "{{ h.f() }}", func(_ uint32, args []laze.Arg, _ *laze.Call) (uint64, error) {
+		n, err := args[0].Sink.Write(make([]byte, 100_000))
+		if n != 100_000 {
+			t.Errorf("wrote %d bytes", n)
+		}
+		return 0, err
+	}, new(laze.Arena), &most)
+	if err != nil || most != lazeprogram.Chunk {
+		t.Errorf("%v, a write of %d bytes", err, most)
+	}
+}
+
 // A call passes lists, maps and boxes by handle, whether they are in memory or built, and a list of u8
 // inside a built value.
 func TestArgumentsByHandle(t *testing.T) {
