@@ -22,18 +22,40 @@ type chunks struct {
 
 func (c chunks) Read(b []byte) (int, error) { return c.r.Read(b[:min(c.n, len(b))]) }
 
-// readers read a text in other parts than a read of all of it gives.
-func readers(in []byte) []io.Reader {
-	return []io.Reader{
+// fed decodes in with a Decoder that is given at most n bytes of it at a time, from outside its buffer.
+func fed(a *laze.Arena, t laze.Type, in []byte, n int) (laze.Value, error) {
+	var d lazejson.Decoder
+	d.Reset(a, t)
+	for len(in) > 0 {
+		k, err := d.Write(in[:min(n, len(in))])
+		if err != nil {
+			break
+		}
+		in = in[k:]
+	}
+	return d.Value()
+}
+
+// cuts are decodes of in that get it in other parts than a read of all of it gives: three through readers, and
+// two in pieces of 1 and 3 bytes that the decoder copies.
+func cuts(in []byte) []func(*laze.Arena, laze.Type) (laze.Value, error) {
+	var all []func(*laze.Arena, laze.Type) (laze.Value, error)
+	for _, r := range []io.Reader{
 		iotest.OneByteReader(bytes.NewReader(in)),
 		chunks{bytes.NewReader(in), 7},
 		iotest.DataErrReader(chunks{bytes.NewReader(in), 1000}),
+	} {
+		all = append(all, func(a *laze.Arena, t laze.Type) (laze.Value, error) { return lazejson.Decode(a, t, r) })
 	}
+	for _, n := range []int{1, 3} {
+		all = append(all, func(a *laze.Arena, t laze.Type) (laze.Value, error) { return fed(a, t, in, n) })
+	}
+	return all
 }
 
 // TestCuts decodes each input of the suite in arenas from the smallest up, and so through windows from no bytes
-// up. How the reader cuts the text changes nothing: not the value's bytes, nor the error, nor what fits. The error
-// is too_large, or the one of a large arena.
+// up. How the text is cut changes nothing: not the value's bytes, nor the error, nor what fits. The error is
+// too_large, or the one of a large arena.
 func TestCuts(t *testing.T) {
 	block, other := make([]byte, 1<<20), make([]byte, 1<<20)
 	cases := loadSuite(t)
@@ -56,11 +78,11 @@ func TestCuts(t *testing.T) {
 			if code != "too_large" && (code != want || off != at) {
 				t.Fatalf("%s in %d bytes: %v, want %s at %d", c, size, err, want, at)
 			}
-			for i, r := range readers(c.in) {
+			for i, cut := range cuts(c.in) {
 				b := laze.NewArena(other[:size], 0)
-				w, rerr := lazejson.Decode(b, cc.t, r)
+				w, rerr := cut(b, cc.t)
 				if rcode, roff := codeAt(rerr); rcode != code || roff != off || w.Arg.Bits != v.Arg.Bits || !bytes.Equal(b.Bytes(), a.Bytes()) {
-					t.Fatalf("%s in %d bytes: reader %d gives %v, not %v", c, size, i, rerr, err)
+					t.Fatalf("%s in %d bytes: cut %d gives %v, not %v", c, size, i, rerr, err)
 				}
 			}
 			if code != "too_large" && size > 8*len(c.in)+100 {
@@ -211,6 +233,56 @@ func TestGuests(t *testing.T) {
 		if got, want := g.added.String(), fmt.Sprintf("added %d", g.n-1); got != want {
 			t.Errorf("%s: what the writer added is %q, want %q", c.ty, got, want)
 		}
+	}
+}
+
+// TestSteps checks a Decoder and an Encoder after their ends. Each gave back what it took of the arena, and takes
+// nothing of it from a decode that started since, whose window is full of text. Each starts again as new.
+func TestSteps(t *testing.T) {
+	m := resolveModel(t, []byte(recordsSchema), lazetest.NoDocuments)
+	ty, a, text := typ(m, lookup(t, m, "rows")), lazetest.Arena(), records(1000)
+	var d, later lazejson.Decoder
+	v := lazetest.Must(fed(a, ty, []byte(text), 100))
+	d.Reset(a, ty)
+	lazetest.Must(d.Write([]byte(text)))
+	lazetest.Must(d.Value())
+	var e lazejson.Encoder
+	pull := func() (out []byte) {
+		e.Reset(a, v)
+		for range len(text) {
+			piece, err := e.Next()
+			if err != nil {
+				break
+			}
+			out = append(out, piece...)
+		}
+		return out
+	}
+	out := pull()
+	later.Reset(a, ty)
+	lazetest.Must(later.Write([]byte(text[:len(text)/2])))
+	again, err := d.Value()
+	if _, end := e.Next(); err != nil || end != io.EOF || string(out) != text || cap(d.AvailableBuffer()) != 0 {
+		t.Errorf("after the ends: %v, %v, %d bytes of %d", err, end, len(out), len(text))
+	}
+	lazetest.MustPanic(t, "Write after Value", func() { d.Write([]byte(" ")) })
+	lazetest.Must(later.Write([]byte(text[len(text)/2:])))
+	rest := lazetest.Must(later.Value())
+	// One that ended inside a string decodes the next text.
+	d.Reset(a, ty)
+	lazetest.Must(d.Write([]byte(`[{"name":"ab`)))
+	if _, err := d.Value(); err == nil {
+		t.Error("a text that ends in a string decodes")
+	}
+	d.Reset(a, ty)
+	lazetest.Must(d.Write([]byte(text)))
+	for _, w := range []laze.Value{again, rest, lazetest.Must(d.Value())} {
+		if got := lazetest.Must(lazetest.JSON(w)); got != lazetest.Must(lazetest.JSON(v)) {
+			t.Errorf("a decoder gives %s", got)
+		}
+	}
+	if string(pull()) != text {
+		t.Error("an encoder that starts again gives another text")
 	}
 }
 

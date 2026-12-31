@@ -96,21 +96,26 @@ func (e *Error) Unwrap() error {
 //
 // What a has no room for fails with too_large. So the length of a bounds the memory of a decode, whatever the
 // length of the text. A short text can decode to a much larger value, as {} does to a record of many options.
+//
+// Decode gives a Decoder what r reads until r ends. Use a Decoder where the text comes in pieces that the
+// program is handed, such as the frames of a connection.
 func Decode(a *laze.Arena, t laze.Type, r io.Reader) (laze.Value, error) {
 	in := (*arena.Arena)(a)
-	mark := in.Mark()
-	defer in.Release(&mark)
-	d := decoder{buf: in.Buf()}
-	d.start(in, r)
-	off, f := d.decode(t)
-	switch {
-	case d.err != nil:
-		return laze.Value{}, d.err
-	case !f.Ok():
-		return laze.Value{}, &Error{f.Code.String(), int64(f.Offset)}
+	var d Decoder
+	d.Reset(a, t)
+	defer in.Release(&d.mark) // also if r panics
+	for d.err == nil {
+		b := d.AvailableBuffer()
+		n, err := in.Read(r, b[:cap(b)])
+		d.Write(b[:n])
+		if err == io.EOF {
+			break
+		}
+		if err != nil && d.err == nil {
+			return laze.Value{}, err
+		}
 	}
-	mark.OK = true
-	return t.At(laze.View{Arena: a, Offset: off}), nil
+	return d.Value()
 }
 
 // Unmarshal is Decode for a value of T, a generated type of any kind:
@@ -147,6 +152,27 @@ func Marshal[T laze.Typed](w io.Writer, a *laze.Arena, v T) error {
 // means the same, so the text can't end a script, open a comment, or end a line in older JavaScript.
 func MarshalHTML[T laze.Typed](w io.Writer, a *laze.Arena, v T) error {
 	return marshal(w, a, v.VALUE(), true)
+}
+
+// marshal writes each piece of v's text to w, whose code runs as a call.
+func marshal(w io.Writer, a *laze.Arena, v laze.Value, html bool) error {
+	in := (*arena.Arena)(a)
+	var e Encoder
+	e.Reset(a, v)
+	e.HTML = html
+	defer in.SetEnd(e.end) // also if w panics
+	for {
+		piece, err := e.Next()
+		switch {
+		case err == io.EOF:
+			return nil
+		case err != nil:
+			return err
+		}
+		if _, err := in.Write(w, piece); err != nil {
+			return err
+		}
+	}
 }
 
 // segKind is what a pointer segment names.

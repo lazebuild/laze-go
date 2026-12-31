@@ -6,7 +6,7 @@ import (
 	"laze.build/laze/internal/order"
 )
 
-func (d *decoder) closeMap() fault {
+func (d *Decoder) closeMap() fault {
 	fr := d.fr
 	pair, e := d.gather(fr.aux, fr.count, fr.op == opEntries)
 	if !e.Ok() {
@@ -19,7 +19,7 @@ func (d *decoder) closeMap() fault {
 
 // gather checks the n entries of type e staged from the frame's base for a repeated key, and copies them
 // into one allocation, in key order, or with keep in input order. It returns the list or map's inline bits.
-func (d *decoder) gather(e, n uint32, keep bool) (uint64, fault) {
+func (d *Decoder) gather(e, n uint32, keep bool) (uint64, fault) {
 	fr := &d.fr
 	size, align := d.node(e).Size(), d.node(e).Align()
 	if d.a.End() != fr.base-n*(size+4) {
@@ -50,7 +50,7 @@ func (d *decoder) gather(e, n uint32, keep bool) (uint64, fault) {
 // Ascending keys, the common case, take one pass. Otherwise the words are sorted by (key, offset), in
 // place for a map, or in a copy when keep keeps input order. A later entry has a lower offset, so the
 // order is total.
-func (d *decoder) arrange(perm, n, e uint32, keep bool) fault {
+func (d *Decoder) arrange(perm, n, e uint32, keep bool) fault {
 	path := d.t.keyPath(e)
 	keyOf := func(w uint32) key { return path.key(d.buf, d.buf[w:]) }
 	words := d.buf[perm : perm+4*n]
@@ -84,7 +84,7 @@ func (d *decoder) arrange(perm, n, e uint32, keep bool) fault {
 
 // closeRecord finishes the rest field, which reports the first repeated key, or else reports a
 // repeated field. Then it visits only the unseen fields, a byte of the seen bitset at a time.
-func (d *decoder) closeRecord() fault {
+func (d *Decoder) closeRecord() fault {
 	fr := d.fr
 	bits := fr.base
 	n, ri := uint32(0), none
@@ -120,7 +120,7 @@ func (d *decoder) closeRecord() fault {
 }
 
 // absent finishes field i, which had no member. An option is none, and anything else is missing.
-func (d *decoder) absent(r node, i uint32) fault {
+func (d *Decoder) absent(r node, i uint32) fault {
 	fr := d.fr
 	f := d.t.field(r, i)
 	if d.node(d.t.unboxed(f.ty)).Kind() != offsets.KindOption {
@@ -135,7 +135,7 @@ func (d *decoder) absent(r node, i uint32) fault {
 
 // finishRest gathers the staged entries of the rest field as a map or entries list, and writes the field.
 // It reports the first member that repeats a key, a field's or an entry's.
-func (d *decoder) finishRest(f field) fault {
+func (d *Decoder) finishRest(f field) fault {
 	fr := d.fr
 	u := d.node(d.t.unboxed(f.ty))
 	e := d.t.elem(u)

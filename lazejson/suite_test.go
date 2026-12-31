@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -147,7 +148,7 @@ func failure(err error, text []byte) string {
 }
 
 // decode decodes in as ty into a, checking that a decoded value is valid, a failed decode leaves the
-// arena as it was, and one from a reader that gives the text in parts does the same.
+// arena as it was, and one that gets the text in parts does the same.
 func (r *suiteRun) decode(ty uint32, in []byte, a *laze.Arena) (laze.Arg, string) {
 	c := newCodec(r.m, ty)
 	before := bytes.Clone(a.Bytes())
@@ -158,12 +159,12 @@ func (r *suiteRun) decode(ty uint32, in []byte, a *laze.Arena) (laze.Arg, string
 	if len(r.block) < size {
 		r.block = make([]byte, size)
 	}
-	for i, part := range readers(in) {
+	for i, cut := range cuts(in) {
 		b := laze.NewArena(r.block[:size], 0)
 		lazetest.Must(b.NewBytes(before[laze.Reserved:]))
-		w, rerr := lazejson.Decode(b, c.t, part)
+		w, rerr := cut(b, c.t)
 		if rcode, roff := codeAt(rerr); rcode != code || roff != off || w.Arg.Bits != v.Arg.Bits || !bytes.Equal(b.Bytes(), a.Bytes()) {
-			return laze.Arg{}, fmt.Sprintf("reader %d: %v, not %v", i, rerr, err)
+			return laze.Arg{}, fmt.Sprintf("cut %d: %v, not %v", i, rerr, err)
 		}
 	}
 	if err != nil {
@@ -181,40 +182,26 @@ func (r *suiteRun) decode(ty uint32, in []byte, a *laze.Arena) (laze.Arg, string
 	return v.Arg, ""
 }
 
-// refusing is a sink that takes n writes, and refuses the next.
-type refusing struct {
-	bytes.Buffer
-	n int
-}
-
-var errRefused = errors.New("refused")
-
-func (r *refusing) Write(b []byte) (int, error) {
-	if r.n--; r.n < 0 {
-		return 0, errRefused
-	}
-	return r.Buffer.Write(b)
-}
-
-// encode encodes a value, checking that it adds nothing to the arena that it works in, writes the same text in
-// smaller pieces, on failure has written the text up to the offset of the error, and fails with the refusal of each
-// write.
+// encode encodes a value, checking that it adds nothing to the arena that it works in, that each piece has a
+// byte, that a small arena gives the same text in smaller pieces, and that on failure the pieces are the text up
+// to the offset of the error.
 func (r *suiteRun) encode(ty uint32, x laze.Arg) string {
 	v := laze.Value{Type: typ(r.m, ty), Arg: x}
 	a := lazetest.Arena()
 	lazetest.Must(a.NewString("prefix"))
 	n := a.Len()
 	var out, small bytes.Buffer
-	err := lazejson.Marshal(&out, a, v)
-	for i := 0; ; i++ {
-		sink := refusing{n: i}
-		rerr := lazejson.Marshal(&sink, a, v)
-		if sink.n >= 0 {
-			break
+	var e lazejson.Encoder
+	e.Reset(a, v)
+	piece, err := e.Next()
+	for ; err == nil; piece, err = e.Next() {
+		if len(piece) == 0 {
+			return "an empty piece"
 		}
-		if rerr != errRefused || !bytes.HasPrefix(out.Bytes(), sink.Bytes()) {
-			return fmt.Sprintf("write %d refused: %v after %q", i, rerr, &sink)
-		}
+		out.Write(piece)
+	}
+	if err == io.EOF {
+		err = nil
 	}
 	if a.Len() != n {
 		return "arena changed by an encode"
@@ -381,28 +368,34 @@ func FuzzJSON(f *testing.F) {
 	for i, c := range cases {
 		codecs[i] = newCodec(c.m, lookup(f, c.m, c.Type))
 	}
+	// Each input decodes in the same two arenas.
+	a, b := lazetest.Arena(), lazetest.Arena()
 	f.Fuzz(func(t *testing.T, i uint16, in []byte) {
 		cc := codecs[int(i)%len(cases)]
-		v, err := cc.Decode(in, lazetest.Arena())
+		a.Reset()
+		v, err := cc.Decode(in, a)
 		code, off := codeAt(err)
-		for i, part := range readers(in) {
-			_, rerr := lazejson.Decode(lazetest.Arena(), cc.t, part)
+		for i, cut := range cuts(in) {
+			b.Reset()
+			_, rerr := cut(b, cc.t)
 			if rcode, roff := codeAt(rerr); rcode != code || roff != off {
-				t.Fatalf("reader %d: %v, not %v", i, rerr, err)
+				t.Fatalf("cut %d: %v, not %v", i, rerr, err)
 			}
 		}
 		if err != nil {
 			lazejson.Pointer(in, int(off))
 			return
 		}
-		if err := laze.Validate(lazetest.Arena(), v); err != nil {
+		b.Reset()
+		if err := laze.Validate(b, v); err != nil {
 			t.Fatal(err)
 		}
 		out, err := cc.Marshal(v)
 		if err != nil {
 			return
 		}
-		w, err := cc.Decode(out, lazetest.Arena())
+		b.Reset()
+		w, err := cc.Decode(out, b)
 		if err != nil {
 			t.Fatalf("%s decodes as %s", out, err)
 		}

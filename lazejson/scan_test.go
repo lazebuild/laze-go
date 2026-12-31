@@ -101,10 +101,14 @@ func fuzzTargets(t testing.TB) []fuzzTarget {
 //     it is never bad_utf8. As any nested less than anyDepth, it fails only with a float out of
 //     range or a repeated key.
 //   - A decoded value encodes, and that encoding decodes and encodes to itself.
-func checkScan(t *testing.T, tg fuzzTarget, in []byte) {
+//
+// It decodes in the arenas a and b, which it resets.
+func checkScan(t *testing.T, tg fuzzTarget, in []byte, a, b *laze.Arena) {
 	ok, at := stdRead(in, false)
 	strict, _ := stdRead(in, true)
-	v, err := tg.c.Decode(in, lazetest.Arena())
+	a.Reset()
+	b.Reset()
+	v, err := tg.c.Decode(in, a)
 	code, off := codeAt(err)
 	if code == "too_large" && len(in) > 16<<10 {
 		return // a number that is too long, which jsontext takes
@@ -134,7 +138,7 @@ func checkScan(t *testing.T, tg fuzzTarget, in []byte) {
 	if err != nil {
 		return
 	}
-	w, err := tg.c.Decode(out, lazetest.Arena())
+	w, err := tg.c.Decode(out, b)
 	if err != nil {
 		t.Fatalf("%q encodes as %s, which fails %s", in, out, err)
 	}
@@ -291,8 +295,9 @@ func FuzzJSONScanner(f *testing.F) {
 			}
 		}
 	}
+	a, b := lazetest.Arena(), lazetest.Arena()
 	f.Fuzz(func(t *testing.T, i uint16, in []byte) {
-		checkScan(t, ts[int(i)%len(ts)], in)
+		checkScan(t, ts[int(i)%len(ts)], in, a, b)
 	})
 }
 
@@ -309,14 +314,15 @@ func TestJSONTestSuite(t *testing.T) {
 	if err != nil || len(paths) == 0 {
 		t.Fatalf("no files in %s", dir)
 	}
-	tg := fuzzTargets(t)[0]
+	tg, a, b := fuzzTargets(t)[0], lazetest.Arena(), lazetest.Arena()
 	for _, p := range paths {
 		in, err := os.ReadFile(p)
 		if err != nil {
 			t.Fatal(err)
 		}
 		name := filepath.Base(p)
-		_, err = tg.c.Decode(in, lazetest.Arena())
+		a.Reset()
+		_, err = tg.c.Decode(in, a)
 		code, _ := codeAt(err)
 		got := "ok"
 		if err != nil {
@@ -337,6 +343,6 @@ func TestJSONTestSuite(t *testing.T) {
 		default:
 			t.Logf("%s: %s", name, got)
 		}
-		t.Run(name, func(t *testing.T) { checkScan(t, tg, in) })
+		t.Run(name, func(t *testing.T) { checkScan(t, tg, in, a, b) })
 	}
 }

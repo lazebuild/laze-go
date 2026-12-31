@@ -8,49 +8,7 @@ import (
 	"laze.build/laze/internal/offsets"
 )
 
-// more reads `,` or the closing byte. It reports whether an item follows, with pos at it.
-func (d *decoder) more(close byte) (bool, fault) {
-	c := d.peek()
-	if c == close {
-		d.pos++
-		return false, fault{}
-	}
-	if d.fr.count > 0 {
-		if c != ',' {
-			return false, d.syntax()
-		}
-		d.pos++
-	}
-	d.fr.count++
-	d.peek()
-	return true, fault{}
-}
-
-// member reads the next member's key and `:`, with pos at its value, or the `}`.
-func (d *decoder) member() (k text, more bool, e fault) {
-	if more, e = d.more('}'); !more || !e.Ok() {
-		return text{}, false, e
-	}
-	if d.peek() != '"' {
-		return text{}, false, d.syntax()
-	}
-	if d.key, e = d.text(); !e.Ok() {
-		return text{}, false, e
-	}
-	if d.peek() != ':' {
-		return text{}, false, d.syntax()
-	}
-	d.pos++
-	d.peek()
-	k, d.key = d.key, text{}
-	return k, true, fault{}
-}
-
-func (d *decoder) listStep() fault {
-	more, e := d.more(']')
-	if !e.Ok() {
-		return e
-	}
+func (d *Decoder) listStep(more bool) fault {
 	if !more {
 		return d.closeList()
 	}
@@ -71,7 +29,7 @@ func (d *decoder) listStep() fault {
 
 // closeList copies the staged elements, at their final size, into one allocation. The stack grows
 // down, so they are staged last first.
-func (d *decoder) closeList() fault {
+func (d *Decoder) closeList() fault {
 	fr := d.fr
 	n, size, align := fr.count, fr.next, d.node(fr.aux).Align()
 	if d.a.End() != fr.base-n*size {
@@ -86,7 +44,7 @@ func (d *decoder) closeList() fault {
 	return fault{}
 }
 
-func (d *decoder) tupleStep() fault {
+func (d *Decoder) tupleStep(more bool) fault {
 	fr := d.fr
 	n := d.node(fr.ty)
 	fixed := n.Kind() == offsets.KindList
@@ -96,10 +54,6 @@ func (d *decoder) tupleStep() fault {
 	} else {
 		length = n.FieldCount()
 	}
-	more, e := d.more(']')
-	if !e.Ok() {
-		return e
-	}
 	if !more {
 		if fr.count != length {
 			return fault{codeWrongLength, fr.at}
@@ -107,7 +61,7 @@ func (d *decoder) tupleStep() fault {
 		d.close(fr.base)
 		return fault{}
 	}
-	i := fr.count
+	i := fr.count - 1
 	if i == length {
 		return fault{codeWrongLength, d.here()}
 	}
@@ -119,41 +73,20 @@ func (d *decoder) tupleStep() fault {
 	return d.begin(f.ty, fr.off+f.offset)
 }
 
-func (d *decoder) flagsStep() fault {
-	more, e := d.more(']')
-	if !e.Ok() {
-		return e
-	}
-	if !more {
-		d.close(d.fr.base)
-		return fault{}
-	}
+func (d *Decoder) flagsStep(more bool) fault {
 	fr := d.fr
-	if d.peek() != '"' {
+	switch {
+	case !more:
+		d.close(fr.base)
+		return fault{}
+	case d.peek() != '"':
 		return d.mismatch(uint32(fr.level))
 	}
-	at := d.here()
-	t, e := d.text()
-	if !e.Ok() {
-		return e
-	}
-	bit, ok := d.node(fr.ty).find(t.b)
-	if !ok {
-		return fault{codeUnknownCase, at}
-	}
-	d.drop(t)
-	if d.testAndSet(fr.off, bit) {
-		return fault{codeDuplicateFlag, at}
-	}
-	return fault{}
+	return d.quote(d.node(fr.ty), fr.off)
 }
 
-func (d *decoder) casedStep() fault {
+func (d *Decoder) casedStep(k text, more bool) fault {
 	fr := d.fr
-	k, more, e := d.member()
-	if !e.Ok() {
-		return e
-	}
 	if !more {
 		if fr.next == 0 {
 			return fault{codeWrongLength, fr.at}
@@ -185,24 +118,32 @@ func (d *decoder) casedStep() fault {
 	return d.mismatch(d.level)
 }
 
-// tagged opens a tagged variant's object, whose first member is its tag. It writes the case and opens its
-// payload record, with pos after the tag's value. The object's members are in the payload record, two levels
-// below what holds the variant, with or without a payload. A tag that names no case is the tag field of the
-// fallback's record.
-func (d *decoder) tagged(t uint32, s uint32) fault {
-	at := d.here()
-	n := d.node(t)
-	if e := d.tagKey(n.tag()); !e.Ok() {
-		return e
+// tagStep reads the first member of a tagged variant's object, whose key is its tag. An object that starts with
+// another member, or has none, fails missing_field once it is read to its end, as skipped JSON is.
+func (d *Decoder) tagStep(k text, more bool) fault {
+	fr := d.fr
+	if !more {
+		return fault{codeMissingField, fr.at}
 	}
-	if d.peek() != '"' {
-		return d.mismatch(d.level + 2)
+	hit := bytes.Equal(k.b, d.node(fr.ty).tag())
+	d.drop(k)
+	switch {
+	case !hit:
+		d.skip = skipping{on: true, depth: 1, objects: 1, open: uint32(fr.level), then: fault{codeMissingField, fr.at}}
+		d.phase = phValue
+		return fault{}
+	case d.peek() != '"':
+		return d.mismatch(uint32(fr.level) + 1)
 	}
-	v := d.here()
-	k, e := d.text()
-	if !e.Ok() {
-		return e
-	}
+	return d.quote(d.node(fr.ty), fr.off)
+}
+
+// tagged makes the frame of a tagged variant's object that of its payload record, once its tag k is read, whose
+// value is at v. It writes the case. The object's members are in the payload record, two levels below what holds
+// the variant, with or without a payload. A tag that names no case is the tag field of the fallback's record.
+func (d *Decoder) tagged(k text, v uint32) fault {
+	fr := d.fr
+	n := d.node(fr.ty)
 	i, named := n.find(k.b)
 	var tag uint64
 	if named {
@@ -213,14 +154,15 @@ func (d *decoder) tagged(t uint32, s uint32) fault {
 		}
 		tag = d.place(k)
 	}
-	d.put(s, uint64(i), n.DiscSize())
-	rt, rs, fields := none, s, uint32(0)
+	d.put(fr.off, uint64(i), n.DiscSize())
+	rt, rs, fields := none, fr.off, uint32(0)
+	var e fault
 	if p := d.t.caseTy(n, i); p != none {
-		if rt, rs, e = d.unbox(p, s+n.Payload(), at); !e.Ok() {
+		if rt, rs, e = d.unbox(p, fr.off+n.Payload(), fr.at); !e.Ok() {
 			return e
 		}
-		if d.level+1+d.node(rt).Height() > maxDepth {
-			return fault{codeDepthLimit, at}
+		if uint32(fr.level)+d.node(rt).Height() > maxDepth {
+			return fault{codeDepthLimit, fr.at}
 		}
 		fields = d.node(rt).FieldCount()
 	}
@@ -228,73 +170,23 @@ func (d *decoder) tagged(t uint32, s uint32) fault {
 	if !named {
 		o = opRecord
 	}
-	if e := d.openAt(o, rt, rs, t, 0, at); !e.Ok() {
-		return e
-	}
-	d.fr.level++
-	d.fr.count = 1
-	if d.fr.base, e = d.push((fields+7)/8, at); !e.Ok() || named {
+	d.fr = frame{op: o, floor: uint8(d.t.n), level: fr.level + 1, ty: rt, off: rs, at: fr.at, count: 1, aux: fr.ty}
+	if d.fr.base, e = d.push((fields+7)/8, fr.at); !e.Ok() || named {
 		return e
 	}
 	bit, _ := d.node(rt).find(n.tag())
 	d.seen(bit)
 	d.fr.next = bit + 1
 	f := d.t.field(d.node(rt), bit)
-	_, fs, e := d.unbox(f.ty, rs+f.offset, at)
+	_, fs, e := d.unbox(f.ty, rs+f.offset, fr.at)
 	if e.Ok() {
 		d.put(fs, tag, 8)
 	}
 	return e
 }
 
-// tagKey reads the `{` at pos, the key tag and its `:`, and leaves pos at the tag's value. An object that starts
-// with another member, or has none, fails missing_field once it is read to its end, as skipped JSON is.
-func (d *decoder) tagKey(tag []byte) fault {
-	at := d.here()
-	d.pos++
-	switch d.peek() {
-	case '}':
-		return fault{codeMissingField, at}
-	case '"':
-	default:
-		return d.syntax()
-	}
-	k, e := d.text()
-	if !e.Ok() {
-		return e
-	}
-	hit := bytes.Equal(k.b, tag)
-	d.drop(k)
-	if d.peek() != ':' {
-		return d.syntax()
-	}
-	d.pos++
-	d.peek()
-	if hit {
-		return fault{}
-	}
-	depth, objects := uint32(1), uint64(1)
-	for i := uint32(0); depth > 0; i++ {
-		if i > d.here() {
-			panic("laze: a member read no byte")
-		}
-		if e = d.skip(d.level + 2); !e.Ok() {
-			return e
-		}
-		if depth, objects, e = d.skipAfter(depth, objects); !e.Ok() {
-			return e
-		}
-	}
-	return fault{codeMissingField, at}
-}
-
 // shorthand decodes a shorthand string as that case with an empty payload record.
-func (d *decoder) shorthand(n node, s uint32) fault {
-	at := d.here()
-	k, e := d.text()
-	if !e.Ok() {
-		return e
-	}
+func (d *Decoder) shorthand(n node, s uint32, k text, at uint32) fault {
 	i, named := n.find(k.b)
 	var tag uint64
 	if !named {
@@ -343,29 +235,20 @@ func (d *decoder) shorthand(n node, s uint32) fault {
 	return fault{}
 }
 
-func (d *decoder) recordStep() fault {
-	k, more, e := d.member()
-	if !e.Ok() {
-		return e
-	}
-	if !more {
-		return d.closeRecord()
-	}
-	return d.recordMember(k)
-}
-
 // recordMember decodes one member of a record or tagged payload: a field by prediction or by names,
 // else a rest entry. A member that repeats the tag, which came first, or a field is noted in dup for
 // the close to report. A repeated field's bytes are zeroed first, so its value decodes as the
 // first did.
-func (d *decoder) recordMember(k text) fault {
+func (d *Decoder) recordMember(k text) fault {
 	fr := d.fr
 	if fr.op == opTagged && bytes.Equal(k.b, d.node(fr.aux).tag()) {
 		d.drop(k)
 		if fr.dup == 0 {
 			d.fr.dup = d.here()
 		}
-		return d.skip(uint32(fr.level))
+		d.skip = skipping{on: true, open: uint32(fr.level)}
+		d.phase = phValue
+		return fault{}
 	}
 	if fr.ty == none {
 		return fault{codeUnknownKey, d.here()}
@@ -392,7 +275,7 @@ func (d *decoder) recordMember(k text) fault {
 // restMember stages a member no field's JSON name takes as an entry of the rest field, then a
 // header, the offset of its value. The header follows the entry, so a walk from the frame's base
 // meets it first.
-func (d *decoder) restMember(r node, k text) fault {
+func (d *Decoder) restMember(r node, k text) fault {
 	ri := r.rest()
 	if ri == none {
 		return fault{codeUnknownKey, d.here()}
@@ -415,11 +298,7 @@ func (d *decoder) restMember(r node, k text) fault {
 }
 
 // mapStep stages the next entry, then the offset of its value, which a repeated key is reported at.
-func (d *decoder) mapStep() fault {
-	k, more, e := d.member()
-	if !e.Ok() {
-		return e
-	}
+func (d *Decoder) mapStep(k text, more bool) fault {
 	if !more {
 		return d.closeMap()
 	}
@@ -445,7 +324,7 @@ func (d *decoder) mapStep() fault {
 
 // keyValue returns member key k as the inline bits of the key of entry type e, at the member's value. k is
 // placed or dropped.
-func (d *decoder) keyValue(e uint32, k text) (uint64, fault) {
+func (d *Decoder) keyValue(e uint32, k text) (uint64, fault) {
 	b, kind := k.b, d.t.keyPath(e).kind
 	if kind == offsets.KindString {
 		return d.place(k), fault{}
@@ -485,7 +364,7 @@ func (d *decoder) keyValue(e uint32, k text) (uint64, fault) {
 
 // entry writes an entry of type e at s: its key's bits, then the member's value. An entries list's
 // element is a record, a level. A map's entry tuple is not.
-func (d *decoder) entry(e uint32, s uint32, key uint64) fault {
+func (d *Decoder) entry(e uint32, s uint32, key uint64) fault {
 	r, rs, err := d.unbox(e, s, none)
 	if !err.Ok() {
 		return err

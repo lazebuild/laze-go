@@ -175,17 +175,31 @@ func (c *calls) do(a *laze.Arena, s streams, o op) error {
 			return err
 		}
 	case o.Encode != nil:
-		return refused(lazejson.Marshal(serve(o.Encode, nil).(io.Writer), a,
-			c.one.At(laze.View{Arena: laze.OpenArena([]byte{8: 1}), Offset: laze.Reserved})))
-	case o.Decode != nil:
-		text := strings.NewReader("1")
-		_, err := lazejson.Decode(a, c.one, reader(func(b []byte) (int, error) {
-			if err := c.run(a, s, o.Decode); err != nil {
-				return 0, err
+		var e lazejson.Encoder
+		e.Reset(a, c.one.At(laze.View{Arena: laze.OpenArena([]byte{8: 1}), Offset: laze.Reserved}))
+		for {
+			_, err := e.Next()
+			if err == io.EOF {
+				return nil
 			}
-			return text.Read(b)
-		}))
-		return refused(err)
+			if err == nil {
+				err = c.run(a, s, o.Encode)
+			}
+			if err != nil {
+				return err
+			}
+		}
+	case o.Decode != nil:
+		var d lazejson.Decoder
+		d.Reset(a, c.one)
+		err := c.run(a, s, o.Decode)
+		if err == nil {
+			_, err = d.Write([]byte("1"))
+		}
+		if _, end := d.Value(); err == nil {
+			err = end
+		}
+		return err
 	case o.Copy != nil:
 		_, err := c.names.Copy(a, c.value(o.Copy).Arg)
 		return err
@@ -219,7 +233,7 @@ func (c *calls) value(v *given) laze.Value {
 	return c.names.At(laze.View{Arena: laze.OpenArena(lazetest.Unhex(c.t, v.Arena)), Offset: v.Root})
 }
 
-// refused returns the error of a use of a stream, of an encode or of a decode, which give that of the stream as it is.
+// refused returns the error of a use of a stream, which gives that of the stream as it is.
 func refused(err error) error {
 	if errors.Is(err, errFail) {
 		return &laze.CallError{Code: "refused", Err: err}

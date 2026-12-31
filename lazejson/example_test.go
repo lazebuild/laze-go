@@ -29,6 +29,46 @@ func ExampleUnmarshal() {
 	// {"name":"Ada"}
 }
 
+// A Decoder takes the text as the program gets it, here in the frames of a connection.
+func ExampleDecoder() {
+	a := laze.NewArena(make([]byte, 4<<10), 0)
+	var d lazejson.Decoder
+	d.Reset(a, hello.TypeUser)
+	for _, frame := range []string{`{ "na`, `me": "A`, `da" }`} {
+		if _, err := d.Write([]byte(frame)); err != nil {
+			panic(err)
+		}
+	}
+	v, err := d.Value()
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(hello.User{}.WRAP(v.Arg).Name())
+	// Output: Ada
+}
+
+// An Encoder gives the text a piece at a time, for the program to send when it can.
+func ExampleEncoder() {
+	a := laze.NewArena(make([]byte, 4<<10), 0)
+	user, err := lazejson.Unmarshal[hello.User](a, strings.NewReader(`{ "name": "Ada" }`))
+	if err != nil {
+		panic(err)
+	}
+	var e lazejson.Encoder
+	e.Reset(a, user.VALUE())
+	for {
+		piece, err := e.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			panic(err)
+		}
+		fmt.Printf("%s\n", piece)
+	}
+	// Output: {"name":"Ada"}
+}
+
 // To keep the text as a value, or to send nothing when a value has no JSON, write it to the arena first.
 func ExampleMarshal_text() {
 	a := laze.NewArena(make([]byte, 4<<10), 0)
