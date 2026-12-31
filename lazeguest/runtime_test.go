@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"io"
 	"math"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -328,5 +329,48 @@ func TestImportArguments(t *testing.T) {
 	})
 	if _, err := laze.Call(context.Background(), a, f, 0, []laze.Arg{x.Arg(), y.Arg}); err != nil || !called || a.Len() != start {
 		t.Errorf("called %v, %v, and %d bytes more in the arena", called, err, a.Len()-start)
+	}
+}
+
+// putter is host code whose func puts the points 1 and 2 to its sink of values.
+type putter struct{ x laze.Interface }
+
+func (p putter) Interface() laze.Interface { return p.x }
+
+func (p putter) Run(_ context.Context, a *laze.Arena, _ uint32, args []laze.Arg) (uint64, error) {
+	for i := range uint32(2) {
+		v, err := a.New(8, 4)
+		if err != nil {
+			return 0, err
+		}
+		v.PutU32(0, i+1)
+		if err := args[0].Stream.(laze.Values).Put(v.Arg()); err != nil {
+			return 0, err
+		}
+	}
+	return 0, nil
+}
+
+// A guest writes each value that a func puts to the fd of the sink, as an arena that starts with its length.
+func TestExportPuts(t *testing.T) {
+	l := lazetest.Must(lazetest.Build(`{"$schema":"laze:schema","$package":"example:abi","point":{"$type":"record","x":"u32","y":"u32"},
+		"ports":{"$type":"interface","points":{"$type":"func","params":{"to":{"$type":"sink","of":"point"}}}}}`, lazetest.NoDocuments))
+	x, _ := l.Interface("ports")
+	r, w, err := os.Pipe()
+	lazetest.Check(err)
+	Export(putter{x}, 0, []uint64{uint64(w.Fd())})
+	w.Close()
+	out := lazetest.Must(io.ReadAll(r))
+	for i := range uint32(2) {
+		if len(out) < 16 {
+			t.Fatalf("%d bytes left at value %d", len(out), i)
+		}
+		n := binary.LittleEndian.Uint32(out)
+		clear(out[:4])
+		v := lazetest.Must(abi.Arg(x.ParamType(0, 0).Elem(), out[:n], new(laze.Arena)))
+		if got := v.View().U32(0); n != 16 || got != i+1 {
+			t.Errorf("value %d is %d, of %d bytes", i, got, n)
+		}
+		out = out[n:]
 	}
 }

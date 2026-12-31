@@ -170,14 +170,18 @@ func (p *port) Read(b []byte) (int, error) {
 	return n, nil
 }
 
-// Put writes an arena that holds a copy of x and nothing else, whose first 4 bytes hold its length.
+// Put writes an arena that holds a copy of x and nothing else, whose first 4 bytes hold its length. The copy is in the
+// free bytes of the arena that is shut meanwhile.
 func (p *port) Put(x laze.Arg) error {
-	p.value = laze.Arena(arena.Make((*arena.Arena)(&state.a).Free(), 0))
-	to, err := p.of.New(&p.value)
-	if err == nil {
-		err = p.of.CopyAt(to, x)
-	}
-	if err != nil {
+	a := (*arena.Arena)(&state.a)
+	if err := a.Unshut(func() error {
+		p.value = laze.Arena(arena.Make(a.Free(), 0))
+		to, err := p.of.New(&p.value)
+		if err != nil {
+			return err
+		}
+		return p.of.CopyAt(to, x)
+	}); err != nil {
 		return err
 	}
 	b := p.value.Bytes()
@@ -185,7 +189,7 @@ func (p *port) Put(x laze.Arg) error {
 		return laze.ErrTooLarge
 	}
 	binary.LittleEndian.PutUint32(b, uint32(len(b)))
-	_, err = p.Write(b)
+	_, err := p.Write(b)
 	return err
 }
 
