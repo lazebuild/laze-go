@@ -62,10 +62,10 @@
 // NewRules, LoadSet and Instantiate allocate their tables once, and Rules, Set and Instance are safe for
 // concurrent use, each goroutine with an arena of its own. Everything that a check or a render needs is taken from
 // its arena: it fails with laze.ErrTooLarge if the arena has no room, and with laze.ErrCostLimit if the arena has
-// no steps left. A func of host code gets the same arena, so it takes from the same memory and the same steps.
+// too few steps left. A func of host code gets the same arena, so it takes from the same memory and the same steps.
 //
-// A record, a list or a map that a render passes to host code, gets from it, or writes as JSON, takes a step for each
-// byte of it. So in a loop, pass the item and not the whole order.
+// A value that a render passes to host code, gets from it, or writes as JSON, takes a step for each 8 bytes of it, each
+// time. So in a loop, pass the item and not the whole order.
 //
 // Reading a value takes no memory, and most checks and renders fit in 1 KiB. More is needed only for what they
 // build and hold: a string or a list that an expression makes, a result of host code, and the output of a call

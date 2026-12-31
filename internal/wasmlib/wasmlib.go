@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"laze.build/laze"
@@ -41,8 +42,8 @@ func New() *Lib {
 }
 
 // NewArena returns an arena for a call whose arguments take n bytes. It holds them and a copy of them, and a
-// result of 4 MiB more than eight times as much. The module takes no steps from it.
-func NewArena(n int) *laze.Arena { return laze.NewArena(make([]byte, 4<<20+12*n), 0) }
+// result of 4 MiB more than eight times as much. Its steps don't run out.
+func NewArena(n int) *laze.Arena { return laze.NewArena(make([]byte, 4<<20+12*n), math.MaxUint64) }
 
 // guest is the module as its host calls it, and the WASI that it imports.
 type guest struct {

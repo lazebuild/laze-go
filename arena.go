@@ -19,7 +19,7 @@ var ErrTooLarge = arena.ErrTooLarge
 // ErrInvalidUTF8 is the error of a string to add that is not UTF-8.
 var ErrInvalidUTF8 = errors.New("bad_utf8")
 
-// ErrCostLimit is the error of a check or a render that needs more steps than its arena has left.
+// ErrCostLimit is the error of an operation that needs more steps than its arena has left. It takes those that are.
 var ErrCostLimit = errors.New("cost_limit")
 
 // Arena is a block of memory of a fixed size and a count of steps, which are all that a request may use.
@@ -59,9 +59,10 @@ type Arena arena.Arena
 
 // NewArena returns an empty arena over memory, of less than 4 GiB, with steps for what runs in it.
 //
-// A step is a measure of work that is the same on every machine: the instructions that a check or a render
-// runs, and what they pay for the values they read, write and copy (laze spec/program.md Cost).
-// Operations that only read or write values take none.
+// A step is a measure of work that is the same on every machine (laze spec/interface.md Steps). An operation takes one
+// for each 8 bytes that it reads or writes: a decode and an encode for the JSON and the value, a copy and a validation
+// for the value. So a call pays for its arguments and its result, which it checks. A check and a render also take one
+// for each instruction that they run. What your own code reads, writes and adds takes none.
 //
 // For requests from senders that you don't trust, give 1<<20 steps, and 1<<6 more for each byte of memory: 5<<20 for
 // 64 KiB, and 65<<20 for 1 MiB. That keeps the work in proportion to the largest request that fits.

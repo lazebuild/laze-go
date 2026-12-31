@@ -127,7 +127,8 @@ does, with `http.MaxBytesReader(w, r.Body, 1<<20)` as the request.
 
 The arena also counts steps, because memory alone does not bound a request: a small rule can loop for a very
 long time in a few bytes. The arena is the one thing that reaches all that a request runs, such as a template
-that calls your code, which renders another one. So all of it shares one count. A check or a render that needs
+that calls your code, which renders another one. So all of it shares one count. Each operation takes a step for
+each 8 bytes that it reads or writes, and a check or a render also takes one for each instruction. One that needs
 more steps than are left fails with `laze.ErrCostLimit`. Give 2^20 steps, and 2^6 more for each byte of memory:
 `5<<20` for 64 KiB, and `65<<20` for 1 MiB.
 

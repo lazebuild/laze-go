@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"slices"
 	"strings"
 
@@ -30,7 +31,7 @@ type Document struct {
 // finds only what decoding does, and Build checks the rest.
 func Parse(text []byte) (Document, error) {
 	// A document takes less memory than 32 times its text.
-	a := laze.NewArena(make([]byte, 64<<10+32*len(text)), 0)
+	a := laze.NewArena(make([]byte, 64<<10+32*len(text)), math.MaxUint64)
 	schema, err := lazejson.Unmarshal[meta.Schema](a, bytes.NewReader(text))
 	if err != nil {
 		return Document{}, err

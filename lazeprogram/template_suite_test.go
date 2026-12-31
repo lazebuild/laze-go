@@ -3,6 +3,7 @@ package lazeprogram_test
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -394,8 +395,8 @@ func construct(t laze.Type, v json.RawMessage) string {
 	panic(fmt.Sprintf("no constructor %s", v))
 }
 
-// host answers the members of an interface with a case's answers, as JSON of each member's type or as the bits
-// that the member returns.
+// host answers the members of an interface with a case's answers. Each is a value, as JSON of the member's type or in an
+// arena, of which it returns a copy, or the bits that the member returns.
 type host struct {
 	iface   laze.Interface
 	answers map[string]json.RawMessage
@@ -413,13 +414,25 @@ func (h *host) Run(_ context.Context, a *laze.Arena, member uint32, _ []laze.Arg
 	if !ok {
 		panic("no case answers for a func that renders")
 	}
-	var raw struct{ Bits *uint64 }
-	if json.Unmarshal(v, &raw) == nil && raw.Bits != nil {
-		return *raw.Bits, nil
+	var raw struct {
+		Bits  *uint64
+		Arena *string
+		Root  uint32
 	}
-	x, err := decodeArg(a, t, v)
+	x, err := laze.Arg{}, error(nil)
+	switch json.Unmarshal(v, &raw); {
+	case raw.Bits != nil:
+		return *raw.Bits, nil
+	case raw.Arena != nil:
+		x = t.At(laze.View{Arena: laze.OpenArena(lazetest.Must(hex.DecodeString(*raw.Arena))), Offset: raw.Root}).Arg
+	default:
+		x, err = decodeArg(lazetest.Arena(), t, v)
+	}
 	if err != nil {
 		return 0, &laze.CallError{Code: "call_failed", Message: err.Error()}
 	}
-	return x.Bits, nil
+	if t.Pass() != laze.PassBits {
+		x, err = t.Copy(a, x)
+	}
+	return x.Bits, err
 }

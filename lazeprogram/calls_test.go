@@ -292,7 +292,7 @@ func TestTextArgumentNotUTF8(t *testing.T) {
 	var out strings.Builder
 	args := []laze.Arg{laze.String(lazetest.Must(lazetest.Arena().NewBytes([]byte("\xff\xff")))).Arg(), {Stream: &out}}
 	want := "call_failed: page.main's argument x: bad_utf8 at offset 8"
-	for _, a := range []*laze.Arena{lazetest.Arena(), laze.NewArena(make([]byte, laze.Reserved), 0)} {
+	for _, a := range []*laze.Arena{lazetest.Arena(), laze.NewArena(make([]byte, laze.Reserved), 1<<24)} {
 		if err := render(e, a, args...); err == nil || !strings.HasSuffix(err.Error(), want) || out.Len() != 0 {
 			t.Errorf("render: %v after %q, want %s", err, &out, want)
 		}

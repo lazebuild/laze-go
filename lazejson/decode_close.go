@@ -43,6 +43,7 @@ func (d *Decoder) gather(e, n uint32, keep bool) (uint64, fault) {
 	if !ok {
 		return 0, fault{codeTooLarge, d.at(fr.at)}
 	}
+	d.meter.regions += uint64(n) * uint64(size)
 	return uint64(p) | uint64(n)<<32, fault{}
 }
 

@@ -332,8 +332,12 @@ func TestImportArguments(t *testing.T) {
 	}
 }
 
-// putter is host code whose func puts the points 1 and 2 to its sink of values.
-type putter struct{ x laze.Interface }
+// putter is host code whose func puts the points 1 and 2 to its sink of values, and adds the steps that they take to
+// took.
+type putter struct {
+	x    laze.Interface
+	took *uint64
+}
 
 func (p putter) Interface() laze.Interface { return p.x }
 
@@ -344,22 +348,29 @@ func (p putter) Run(_ context.Context, a *laze.Arena, _ uint32, args []laze.Arg)
 			return 0, err
 		}
 		v.PutU32(0, i+1)
+		steps := a.Steps()
 		if err := args[0].Stream.(laze.Values).Put(v.Arg()); err != nil {
 			return 0, err
 		}
+		*p.took += steps - a.Steps()
 	}
 	return 0, nil
 }
 
-// A guest writes each value that a func puts to the fd of the sink, as an arena that starts with its length.
+// A guest writes each value that a func puts to the fd of the sink, as an arena that starts with its length. It pays
+// for the check of the value and for the copy that it writes.
 func TestExportPuts(t *testing.T) {
 	l := lazetest.Must(lazetest.Build(`{"$schema":"laze:schema","$package":"example:abi","point":{"$type":"record","x":"u32","y":"u32"},
 		"ports":{"$type":"interface","points":{"$type":"func","params":{"to":{"$type":"sink","of":"point"}}}}}`, lazetest.NoDocuments))
 	x, _ := l.Interface("ports")
 	r, w, err := os.Pipe()
 	lazetest.Check(err)
-	Export(putter{x}, 0, []uint64{uint64(w.Fd())})
+	took := uint64(0)
+	Export(putter{x, &took}, 0, []uint64{uint64(w.Fd())})
 	w.Close()
+	if took != 2*(2+1) {
+		t.Errorf("two points take %d steps", took)
+	}
 	out := lazetest.Must(io.ReadAll(r))
 	for i := range uint32(2) {
 		if len(out) < 16 {

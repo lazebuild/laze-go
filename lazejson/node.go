@@ -112,38 +112,42 @@ func (t *models) caseTy(n node, i uint32) uint32 {
 
 // unboxed returns the type ty reaches through boxes.
 func (t *models) unboxed(ty uint32) uint32 {
-	ty, _ = t.boxes(ty)
+	ty, _, _ = t.boxes(ty)
 	return ty
 }
 
-// boxes returns the type ty reaches through boxes, and how many it passes.
-func (t *models) boxes(ty uint32) (uint32, uint32) {
-	for i := range uint32(maxChain) {
+// boxes returns the type ty reaches through boxes, how many it passes, and the bytes of their regions.
+func (t *models) boxes(ty uint32) (to, count uint32, regions uint64) {
+	for range maxChain {
 		n := t.at(ty)
-		if n.Kind() != offsets.KindBox {
-			return ty, i
+		if count > 0 {
+			regions += uint64(n.Size())
 		}
-		ty = t.elem(n)
+		if n.Kind() != offsets.KindBox {
+			return ty, count, regions
+		}
+		ty, count = t.elem(n), count+1
 	}
 	panic("laze: a cycle of boxes")
 }
 
 // keyPath is the way from an entry's bytes to its key, field 0 of the entry: the boxes around the
-// entry, the key's offset in it, the boxes around the key, and the key's kind.
+// entry, the key's offset in it, the boxes around the key and the bytes of their regions, and the key's kind.
 type keyPath struct {
 	kind              offsets.Kind
 	outer, off, inner uint32
+	regions           uint64
 }
 
 // keyPath returns the way to the key of an entry of type ty. It leaves no slot in use.
 func (t *models) keyPath(ty uint32) keyPath {
 	n := t.n
-	r, outer := t.boxes(ty)
+	r, outer, _ := t.boxes(ty)
 	f := t.field(t.at(r), 0)
-	k, inner := t.boxes(f.ty)
+	k, inner, regions := t.boxes(f.ty)
 	kind := t.at(k).Kind()
 	t.truncate(n)
-	return keyPath{kind, outer, f.offset, inner}
+	return keyPath{kind, outer, f.offset, inner, regions}
 }
 
 // key returns the key of the entry whose bytes start b, through boxes into mem.

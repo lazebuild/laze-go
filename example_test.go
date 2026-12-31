@@ -15,7 +15,7 @@ import (
 // A value is written in two steps: allocate what a field points to, then set the field. The package
 // books is the code that laze gen writes for examples/books/schema.json.
 func ExampleArena() {
-	a := laze.NewArena(make([]byte, 4<<10), 0)
+	a := laze.NewArena(make([]byte, 4<<10), 5<<18)
 	book, err := books.NewBook(a)
 	if err != nil {
 		panic(err)
@@ -51,7 +51,7 @@ func ExampleArena() {
 
 // A builder makes a list of a length that is not known yet.
 func ExampleBuilder() {
-	a := laze.NewArena(make([]byte, 4<<10), 0)
+	a := laze.NewArena(make([]byte, 4<<10), 5<<18)
 	tags := books.BuildStringList(a)
 	for _, tag := range strings.Fields("fantasy comedy") {
 		s, err := a.NewString(tag)
@@ -77,7 +77,7 @@ func ExampleBuilder() {
 // Two fields that are set to one handle share its bytes. Validate refuses such a value, and CopyAt
 // gives each field bytes of its own.
 func ExampleCopyAt() {
-	a := laze.NewArena(make([]byte, 4<<10), 0)
+	a := laze.NewArena(make([]byte, 4<<10), 5<<18)
 	author, err := books.NewAuthor(a)
 	if err != nil {
 		panic(err)
@@ -128,7 +128,7 @@ func ExampleImplementation() {
 	if err != nil {
 		panic(err)
 	}
-	a := laze.NewArena(make([]byte, 4<<10), 0)
+	a := laze.NewArena(make([]byte, 4<<10), 5<<18)
 	user, err := hello.NewUser(a)
 	if err != nil {
 		panic(err)

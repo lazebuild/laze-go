@@ -11,7 +11,7 @@ func TestArenaBounds(t *testing.T) {
 }
 
 // testArena returns an empty arena of 1 MiB.
-func testArena() *Arena { return NewArena(make([]byte, 1<<20), 0) }
+func testArena() *Arena { return NewArena(make([]byte, 1<<20), 1<<24) }
 
 func mustPanic(t *testing.T, what string, f func()) {
 	t.Helper()

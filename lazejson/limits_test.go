@@ -20,7 +20,7 @@ import (
 func minRoom(t *testing.T, m *laze.Linked, ty uint32, in string) uint32 {
 	c := newCodec(m, ty)
 	for room := range uint32(1024) {
-		a := laze.NewArena(make([]byte, laze.Reserved+room), 0)
+		a := laze.NewArena(make([]byte, laze.Reserved+room), 1<<24)
 		if _, err := c.Decode([]byte(in), a); err == nil {
 			return room
 		} else if code, _ := codeAt(err); code != "too_large" || !errors.Is(err, laze.ErrTooLarge) {
@@ -59,7 +59,7 @@ func TestTagRoom(t *testing.T) {
 		{`{"kind":[` + long + `]}`, "wrong_type", 8},
 		{`{"x":1,"kind":[` + long + `]}`, "missing_field", 0},
 	} {
-		_, err := c.Decode([]byte(x.in), laze.NewArena(make([]byte, 1<<10), 0))
+		_, err := c.Decode([]byte(x.in), laze.NewArena(make([]byte, 1<<10), 1<<24))
 		if code, at := codeAt(err); code != x.code || at != x.at {
 			t.Errorf("%.15s: %v, want %q at %d", x.in, err, x.code, x.at)
 		}
@@ -100,7 +100,7 @@ func TestDeepWithoutRoom(t *testing.T) {
 	v := lazetest.Must(newCodec(m, lookup(t, m, "dList")).Decode([]byte(text), lazetest.Arena()))
 	for size := 300; size < 36*depth; size += 100 {
 		var out strings.Builder
-		err := lazejson.Marshal(&out, laze.NewArena(make([]byte, size), 0), v)
+		err := lazejson.Marshal(&out, laze.NewArena(make([]byte, size), 1<<24), v)
 		if code, at := codeAt(err); code != "too_large" || at != int64(out.Len()) {
 			t.Errorf("in %d bytes: %v after %d bytes", size, err, out.Len())
 		}
@@ -124,7 +124,7 @@ func TestLongTexts(t *testing.T) {
 		t.Skip("decodes a 256 MiB key and two texts of 4 GiB")
 	}
 	m := fileModel(t, filepath.Join(suiteDir, "schema.json"), suiteDir, nil)
-	a := laze.NewArena(make([]byte, arena.MaxListBytes+1<<20), 0)
+	a := laze.NewArena(make([]byte, arena.MaxListBytes+1<<20), 1<<32)
 	c := newCodec(m, lookup(t, m, "mStr"))
 	for _, x := range []struct {
 		start string

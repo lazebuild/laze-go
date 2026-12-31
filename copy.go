@@ -13,8 +13,10 @@ import (
 // bytes are still zero, and allocates each region that they point to, in depth-first order. Empty
 // lists and strings get a non-null pointer at their alignment, and padding and unused payload bytes are 0.
 // So a copy into an empty arena is v's canonical bytes (laze spec/layout.md). The copy is valid, and its
-// maps sorted, when v is. If dst's arena has no room, it fails with ErrTooLarge and adds nothing there, and dst
-// is part of a value to discard.
+// maps sorted, when v is.
+//
+// It pays a step for each 8 bytes copied. If dst's arena has no room or too few steps, it fails with ErrTooLarge or
+// ErrCostLimit and adds nothing there, and dst is part of a value to discard.
 func CopyAt[T interface {
 	~struct{ VIEW View }
 	Typed
@@ -30,18 +32,18 @@ func CopyAt[T interface {
 // CopyAt copies x, a valid value of type t, into dst, the place of a new one, as the func CopyAt does.
 func (t Type) CopyAt(dst View, x Arg) error {
 	t = t.Deref()
-	n, pass := t.node(), t.Pass()
-	if pass == PassPlace && n.Kind() != offsets.KindBox {
-		c := copier{dst: dst.Arena.in(), src: x.Arena.in().Buf()}
-		start := c.dst.Len()
+	n := t.node()
+	c := newCopier(dst.Arena, x)
+	c.size = uint64(n.Size())
+	switch pass := t.Pass(); {
+	case pass == PassPlace && n.Kind() != offsets.KindBox:
 		c.value(t, uint32(x.Bits), dst.Offset)
-		return c.end(start)
+		return c.end()
+	case pass != PassBits:
+		x.Bits = c.root(t, x.List())
 	}
-	if pass != PassBits {
-		var err error
-		if x, err = t.Copy(dst.Arena, x); err != nil {
-			return err
-		}
+	if err := c.end(); err != nil {
+		return err
 	}
 	// What is left is a scalar, or the pointer of a box, or that and the length of a range.
 	var b [8]byte
@@ -51,16 +53,41 @@ func (t Type) CopyAt(dst View, x Arg) error {
 }
 
 // Copy adds a copy of x, a valid value of type t in memory, to a's values, as CopyAt copies one, and returns
-// it. It fails with ErrTooLarge, and adds nothing, if a has no room.
+// it. It fails with ErrTooLarge or ErrCostLimit, and adds nothing, if a has no room or too few steps.
 func (t Type) Copy(a *Arena, x Arg) (Arg, error) {
-	t = t.Deref()
-	n := t.node()
-	c := copier{dst: a.in()}
-	start := c.dst.Len()
+	c := newCopier(a, x)
+	bits := c.root(t.Deref(), x.List())
+	if err := c.end(); err != nil {
+		return Arg{}, err
+	}
+	return Arg{Arena: a, Bits: bits}, nil
+}
+
+// copier allocates each region zeroed and copies only the bytes of the values in it, so padding
+// and unused payload bytes are never written.
+//
+// It keeps the lists and records it is in on a stack as deep as a value nests, and not on the native one.
+type copier struct {
+	dst   *arena.Arena
+	src   []byte
+	start uint32 // the end of dst's values before the copy
+	size  uint64 // the bytes copied
+	// full is whether an allocation had no room, which ends the copy.
+	full bool
+}
+
+func newCopier(dst *Arena, x Arg) copier {
+	c := copier{dst: dst.in()}
+	c.start = c.dst.Len()
 	if x.Arena != nil {
 		c.src = x.Arena.in().Buf()
 	}
-	l := x.List()
+	return c
+}
+
+// root copies the value of type t, dereferenced, that l is the place or the handle of, and returns the bits of the copy.
+func (c *copier) root(t Type, l List) uint64 {
+	n := t.node()
 	var at uint32
 	switch {
 	case isText(n.Kind()):
@@ -76,30 +103,22 @@ func (t Type) Copy(a *Arena, x Arg) (Arg, error) {
 		at = c.region(t)
 		c.value(t, l.ptr, at)
 	}
-	if err := c.end(start); err != nil {
-		return Arg{}, err
-	}
-	return Arg{Arena: a, Bits: uint64(at) | uint64(l.n)<<32}, nil
+	return uint64(at) | uint64(l.n)<<32
 }
 
-// copier allocates each region zeroed and copies only the bytes of the values in it, so padding
-// and unused payload bytes are never written.
-//
-// It keeps the lists and records it is in on a stack as deep as a value nests, and not on the native one.
-type copier struct {
-	dst *arena.Arena
-	src []byte
-	// full is whether an allocation had no room, which ends the copy.
-	full bool
-}
-
-// end returns the error of a copy that started when dst's values ended at start.
-func (c *copier) end(start uint32) error {
-	if !c.full {
+// end pays for the copy, and returns its error. A copy that fails leaves nothing in dst's values.
+func (c *copier) end() error {
+	var err error
+	switch {
+	case !c.dst.PayBytes(c.size):
+		err = ErrCostLimit
+	case c.full:
+		err = ErrTooLarge
+	default:
 		return nil
 	}
-	c.dst.SetLen(start)
-	return ErrTooLarge
+	c.dst.SetLen(c.start)
+	return err
 }
 
 // alloc allocates size zeroed bytes at align, and returns their offset, or 0 if dst has no room.
@@ -109,6 +128,7 @@ func (c *copier) alloc(size, align uint32) uint32 {
 		c.full = true
 		return 0
 	}
+	c.size += uint64(size)
 	return at
 }
 

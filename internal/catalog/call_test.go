@@ -117,7 +117,7 @@ func TestCallsHostCode(t *testing.T) {
 	}
 	// A result needs room for the book, and then for its title.
 	for _, room := range []int{0, 20} {
-		a := laze.NewArena(make([]byte, laze.Reserved+4+room), 0)
+		a := laze.NewArena(make([]byte, laze.Reserved+4+room), 1<<24)
 		if _, err := c.Find(ctx, a, lazetest.Must(a.NewString("Dune"))); !errors.Is(err, laze.ErrTooLarge) {
 			t.Errorf("Find with %d bytes free: %v", room, err)
 		}

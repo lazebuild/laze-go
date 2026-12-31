@@ -115,7 +115,7 @@ func TestCopyAtSlot(t *testing.T) {
 		t.Errorf("a warm copy allocates %v times", n)
 	}
 	for size := laze.Reserved + n.Size(); size < a.Len(); size++ {
-		out := lazetest.Must(from.Type.New(laze.NewArena(make([]byte, size), 0)))
+		out := lazetest.Must(from.Type.New(laze.NewArena(make([]byte, size), 1<<24)))
 		if err := from.Type.CopyAt(out, from.Arg); err != laze.ErrTooLarge {
 			t.Fatalf("in %d bytes: %v", size, err)
 		}
@@ -148,7 +148,7 @@ func TestCopyFull(t *testing.T) {
 	v := lazetest.Must(lazejson.Decode(lazetest.Arena(), lookup(t, m, "r"), strings.NewReader(`{"b":"text"}`)))
 	const before = "0123456789abcdef"
 	for size := laze.Reserved + len(before); ; size++ {
-		a := laze.NewArena(make([]byte, size), 0)
+		a := laze.NewArena(make([]byte, size), 1<<24)
 		s := lazetest.Must(a.NewString(before))
 		to, whole := v.Type.New(a)
 		n := a.Len()

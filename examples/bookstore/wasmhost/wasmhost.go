@@ -118,7 +118,7 @@ func (in *Instance) instantiate(ctx context.Context, wasmBytes []byte, imports [
 	if err != nil {
 		return err
 	}
-	if in.info, err = funcs.Funcs(ctx, laze.NewArena(make([]byte, 1<<20), 0)); err != nil {
+	if in.info, err = funcs.Funcs(ctx, laze.NewArena(make([]byte, 1<<20), 65<<20)); err != nil {
 		return err
 	}
 	for _, impl := range imports {

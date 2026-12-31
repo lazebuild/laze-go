@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -109,21 +108,6 @@ func (x Interface) param(i, j uint32) View {
 	return paramsOf(x.member(i)).Index(j, offsets.SizeofMemberParam)
 }
 
-// Measure returns the bytes of the regions of x, a valid argument of type t, and those that they span, without the
-// free bytes of its arena. For a scalar both are its size. It works in a, and fails with ErrTooLarge if a has no
-// room.
-func (t Type) Measure(a *Arena, x Arg) (size, span uint64, err error) {
-	t = t.Deref()
-	pass := t.Pass()
-	if pass == PassBits {
-		n := uint64(t.node().Size())
-		return n, n, nil
-	}
-	v := validator{a: a.in(), low: math.MaxUint32, measure: true}
-	v.arg(t, pass, x)
-	return v.size, uint64(max(v.high, v.low) - v.low), v.err
-}
-
 // Hash returns the func hash of member i (laze spec/layout.md Func hash), 32 bytes of the layout.
 func (x Interface) Hash(i uint32) []byte {
 	return x.member(i).At(offsets.MemberHash - offsets.MemberName).bytes(0)[:32]
@@ -151,8 +135,8 @@ type Implementation interface {
 // not the index of a member of the interface.
 //
 // It checks args before impl runs, and the result after: a scalar with Type.ValidBits, and a value in memory as
-// Validate does. The wrong number of arguments, or a value that is not one of its type, fails the call with a
-// *CallError.
+// Validate does, for the same steps. The wrong number of arguments, or a value that is not one of its type, fails the
+// call with a *CallError.
 //
 // While impl runs, it can't drop the values that a has. What it adds stays after the call, beside the
 // result, until the caller calls Truncate or Reset. If it fails or panics, what it added is dropped. The caller has at
@@ -174,10 +158,13 @@ func Call(ctx context.Context, a *Arena, impl Implementation, member uint32, arg
 		return 0, err
 	}
 	bits, err = impl.Run(ctx, a, member, s.args[:s.n])
-	if c.Err != nil {
-		if err = c.Err; c.Refused && !errors.Is(err, ErrTooLarge) && !errors.Is(err, ErrCostLimit) {
-			err = &CallError{Code: "refused", Err: err}
-		}
+	switch {
+	case c.Err == nil:
+	case c.Refused && !errors.Is(c.Err, ErrTooLarge) && !errors.Is(c.Err, ErrCostLimit):
+		err = &CallError{Code: "refused", Err: c.Err}
+	case !errors.Is(err, c.Err):
+		// The code went on, or its error does not say why. That of a render says where it stopped too.
+		err = c.Err
 	}
 	if t, ok := x.typeOf(m); !ok {
 		bits = 0
@@ -343,9 +330,9 @@ func (t Type) check(a *Arena, pass Pass, x Arg, from uint32) error {
 			return errNotValue
 		}
 	case x.Arena != nil:
-		v := validator{a: a.in(), from: from}
+		v := validator{a: a.in(), from: from, low: ^uint32(0)}
 		v.arg(t.Deref(), pass, x)
-		return v.err
+		return v.pay()
 	case pass == PassPlace || x.List().n != 0:
 		return errNotType
 	}
@@ -356,7 +343,7 @@ func (t Type) check(a *Arena, pass Pass, x Arg, from uint32) error {
 // before why it is not valid.
 func callFailed(what, sep string, err error) error {
 	switch err {
-	case ErrTooLarge:
+	case ErrTooLarge, ErrCostLimit:
 		return err
 	case errNotType, errNotValue:
 		sep = ""

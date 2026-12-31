@@ -2,6 +2,7 @@ package lazeschema
 
 import (
 	"context"
+	"math"
 	"strconv"
 	"strings"
 
@@ -113,7 +114,7 @@ func CompileSet(mode Mode, pkg *laze.Linked, sources []Source) ([]byte, []Diagno
 	if !ok {
 		return nil, nil, &SetError{found}
 	}
-	v, file := program.VALUE(), laze.NewArena(make([]byte, a.Len()), 0)
+	v, file := program.VALUE(), laze.NewArena(make([]byte, a.Len()), math.MaxUint64)
 	if _, err := v.Type.Copy(file, v.Arg); err != nil {
 		return nil, nil, err
 	}

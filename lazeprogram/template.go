@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"strconv"
 
@@ -36,7 +37,7 @@ func LoadSet(file []byte, packages ...*laze.Linked) (*Set, error) {
 	}
 	p := program.Program{VIEW: laze.View{Arena: laze.OpenArena(file), Offset: laze.Reserved}}
 	// Validation takes less than half of the bytes of the value.
-	if err := laze.Validate(laze.NewArena(make([]byte, 4<<10+len(file)/2), 0), p); err != nil {
+	if err := laze.Validate(laze.NewArena(make([]byte, 4<<10+len(file)/2), math.MaxUint64), p); err != nil {
 		return nil, fmt.Errorf("the set's program is not valid for version %d, %v: compile the set again, with a laze compile or library that writes version %d", Version, err, Version)
 	}
 	if v := p.Version(); v != Version {
@@ -241,7 +242,7 @@ func (e *Export) Interface() laze.Interface { return e.iface }
 //
 // A render that fails has written part of its text, which the caller discards. Its error is a *RenderError, or a
 // *laze.CallError of the code refused for a sink that failed. errors.Is finds laze.ErrTooLarge if a had no room for
-// what the render needs, laze.ErrCostLimit if it had no steps left, and the error of the sink or of the host code
+// what the render needs, laze.ErrCostLimit if it had too few steps, and the error of the sink or of the host code
 // that failed.
 //
 // The funcs that a render calls have the same arena, and so the memory and the steps that the render has left. A
@@ -261,7 +262,7 @@ func (e *Export) run(ctx context.Context, a *laze.Arena, member uint32, args []l
 	f := s.p.Exports().At(e.funcs[member]).Func()
 	values := s.bound.funcs[f].params
 	m.render = render{out: args[values].Stream.(io.Writer), set: s.p}
-	if n := values + 1; n < uint32(len(args)) && arena.Origin(args[n].Stream) != nil {
+	if n := values + 1; n < uint32(len(args)) {
 		m.render.reports = args[n].Stream.(laze.Values)
 	}
 	m.r = run{b: s.b, p: &s.bound, values: in.slots}
@@ -293,8 +294,8 @@ func (e *Export) run(ctx context.Context, a *laze.Arena, member uint32, args []l
 			if ok {
 				v, ok = m.read(mem, d, x.View().Offset, false)
 			}
-		} else if v, _, ok = m.passed(mem, d, pass, x); ok && v.kind() == kindStr && pass == laze.PassRange {
-			ok = m.payBytes(uint64(v.a()))
+		} else {
+			v, _, ok = m.passed(mem, d, pass, x)
 		}
 		if !ok {
 			return m.stopped(in, false)

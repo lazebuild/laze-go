@@ -65,8 +65,11 @@ func (m *machine) wrote(err error) bool {
 		return true
 	}
 	m.stop, m.err = stopRefused, err
-	if errors.Is(err, laze.ErrTooLarge) {
+	switch {
+	case errors.Is(err, laze.ErrTooLarge):
 		m.stop = stopArena
+	case errors.Is(err, laze.ErrCostLimit):
+		m.stop = stopCost
 	}
 	return false
 }
@@ -310,36 +313,43 @@ func (m *machine) jsonValue(s slot) bool {
 
 // jsonObject writes an object of a JSON hole, and nothing of one with an error. So it writes to the room of the piece
 // first. If the text is too large for that and the output streams, the codec runs again to find an error, and then to
-// write.
+// write. The object pays for one run, once it has no error.
 func (m *machine) jsonObject(s slot) bool {
-	o, ty, a := &m.render, m.r.b.typeOf(s.a()), m.arenas[self]
-	v := ty.At(laze.View{Arena: m.arenas[s.mem()], Offset: uint32(s.b)})
-	size, _, err := ty.Measure(a, v.Arg)
-	if !m.fail(err == nil) {
-		return false
-	}
+	v := m.r.b.typeOf(s.a()).At(laze.View{Arena: m.arenas[s.mem()], Offset: uint32(s.b)})
 	start := m.hold()
 	text := m.room()
-	err = lazejson.MarshalHTML(text, a, v)
+	steps, err := m.marshal(text, v)
 	n := start + len(text.B)
 	m.held--
 	twice := m.held == 0 && errors.Is(err, laze.ErrTooLarge)
 	if twice {
 		m.pack()
-		err = lazejson.MarshalHTML(io.Discard, a, v)
+		steps, err = m.marshal(io.Discard, v)
 	}
 	if je, ok := errors.AsType[*lazejson.Error](err); ok && je.Code != "too_large" {
 		m.stop, m.msg = stopRender, "can't write JSON: "+je.Code
 		return false
 	}
-	if !m.wrote(err) || !m.pay(size) {
+	if !m.wrote(err) || !m.pay(steps) {
 		return false
 	}
 	if twice {
-		return m.pass() && m.wrote(lazejson.MarshalHTML(o.out, a, v))
+		if !m.pass() {
+			return false
+		}
+		_, err = m.marshal(m.render.out, v)
+		return m.wrote(err)
 	}
 	m.piece = m.piece[:n]
 	return m.held > 0 || n < Chunk || m.pass()
+}
+
+// marshal writes the JSON of v to w, and returns the steps that this takes, which it does not pay.
+func (m *machine) marshal(w io.Writer, v laze.Value) (steps uint64, err error) {
+	defer m.a.SetSteps(m.a.Steps())
+	m.a.SetSteps(math.MaxUint64)
+	err = lazejson.MarshalHTML(w, m.arenas[self], v)
+	return math.MaxUint64 - m.a.Steps(), err
 }
 
 // spanAt returns the position in the set's sources of the instruction at pc of func fn, by binary search of the

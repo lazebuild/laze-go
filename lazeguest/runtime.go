@@ -175,7 +175,8 @@ func (p *port) Read(b []byte) (int, error) {
 func (p *port) Put(x laze.Arg) error {
 	a := (*arena.Arena)(&state.a)
 	if err := a.Unshut(func() error {
-		p.value = laze.Arena(arena.Make(a.Free(), 0))
+		p.value = laze.Arena(arena.Make(a.Free(), a.Steps()))
+		defer func() { a.SetSteps((*arena.Arena)(&p.value).Steps()) }()
 		to, err := p.of.New(&p.value)
 		if err != nil {
 			return err

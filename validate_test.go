@@ -56,7 +56,7 @@ func BenchmarkValidatePad(b *testing.B) {
 	src := richValue(m)
 	for _, pad := range []uint32{0, 16 << 20} {
 		b.Run(fmt.Sprintf("pad=%d", pad), func(b *testing.B) {
-			a := laze.NewArena(make([]byte, pad+1<<20), 0)
+			a := laze.NewArena(make([]byte, pad+1<<20), 1<<24)
 			if pad > 0 {
 				lazetest.Must(a.New(pad, 1))
 			}
@@ -100,11 +100,12 @@ func TestValidateTwoBitsAByte(t *testing.T) {
 		ws[8*16+2*i], ws[8*16+2*i+1] = 64*block, 64
 	}
 	v := lookup(t, m, "t").At(view(words(ws...), 8*64))
-	a := laze.NewArena(make([]byte, laze.Reserved+4*16*16/4+64), 0)
+	a := laze.NewArena(make([]byte, laze.Reserved+4*16*16/4+64), 1<<24)
 	if err := laze.Validate(a, v); err != nil {
 		t.Fatal(err)
 	}
-	if size, span, err := v.Type.Measure(a, v.Arg); err != nil || size != 40+5*64 || span != 9*64 {
-		t.Errorf("Measure = %d, %d, %v, want %d, %d", size, span, err, 40+5*64, 9*64)
+	// The list has 40 bytes and its strings 64 each. They span 9 blocks, less than 1024 bytes.
+	if took, want := 1<<24-a.Steps(), uint64((40+5*64)/8+1); took != want {
+		t.Errorf("Validate takes %d steps, want %d", took, want)
 	}
 }

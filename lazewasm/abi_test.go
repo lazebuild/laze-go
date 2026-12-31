@@ -338,6 +338,37 @@ func TestResults(t *testing.T) {
 	}
 }
 
+// A call pays for what it checks and copies: an argument, a value that the guest writes to a sink, and a result. One
+// that can't pay fails with cost_limit and frees the guest's memory, and the instance takes later calls.
+func TestCallSteps(t *testing.T) {
+	x, _ := link(t, `{"$schema":"laze:schema","$package":"example:case","n":{"$type":"record","n":"u32"},
+		"i":{"$type":"interface","f":{"$type":"func","params":{"x":"n","s":"string","to":{"$type":"sink","of":"n"}},"result":"n"}}}`).Interface("i")
+	g := new(importing)
+	h := lazewasm.NewHost(g)
+	g.run = func() (uint64, error) {
+		// The iovec at 0 has the value at 16, which is the result too.
+		g.mem = append(make([]byte, 16), 12, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0)
+		g.mem[0], g.mem[4] = 16, 12
+		if _, err := h.FdWrite(g.mem, lazewasm.FirstPort, 0, 1, 8); err != nil {
+			return 0, err
+		}
+		g.mem[16] = 0
+		g.held++
+		return 0, nil
+	}
+	v := laze.View{Arena: laze.OpenArena([]byte{8: 7, 11: 0}), Offset: laze.Reserved}
+	s := lazetest.Must(lazetest.Arena().NewString("nine byte"))
+	// Each n takes 2 steps to check, and 1 to copy as an argument or a result. The text takes 3 and 2.
+	const steps = 3*2 + 2 + 3 + 2
+	for n := range uint64(steps + 1) {
+		a := laze.NewArena(make([]byte, 100), n)
+		_, err := laze.Call(t.Context(), a, h.Export(x), 0, []laze.Arg{v.Arg(), s.Arg(), {Stream: laze.ValuesFunc(func(laze.Arg) error { return nil })}})
+		if n < steps && err != laze.ErrCostLimit || n == steps && err != nil || a.Steps() != 0 || g.held != 0 {
+			t.Errorf("%d steps: %v, with %d steps left and %d regions held", n, err, a.Steps(), g.held)
+		}
+	}
+}
+
 // A guest that has no room for an argument stays usable. It may have none for an empty one too.
 func TestCallNoRoom(t *testing.T) {
 	l := link(t, `{"$schema":"laze:schema","$package":"example:case","i":{"$type":"interface","f":{"$type":"func","params":{"x":"string"}}}}`)
@@ -370,7 +401,7 @@ func TestCallNoRoomToCopy(t *testing.T) {
 		size int
 		want error
 	}{{100, laze.ErrTooLarge}, {200, nil}} {
-		a := laze.NewArena(make([]byte, c.size), 0)
+		a := laze.NewArena(make([]byte, c.size), 1<<24)
 		if _, err := laze.Call(t.Context(), a, lazewasm.NewHost(g).Export(x), 0, args); err != c.want || g.held != 0 {
 			t.Errorf("%d bytes: %v, and the guest holds %d regions", c.size, err, g.held)
 		}
@@ -809,7 +840,7 @@ func TestSinksOfValues(t *testing.T) {
 	for i := range args {
 		args[i].Stream = laze.ValuesFunc(func(x laze.Arg) error { got[i] = append(got[i], x.View().U32(0)); return nil })
 	}
-	a := laze.NewArena(make([]byte, 100), 0)
+	a := laze.NewArena(make([]byte, 100), 1<<24)
 	if _, err := laze.Call(t.Context(), a, h.Export(x), 0, args); err != nil {
 		t.Fatal(err)
 	}
@@ -881,7 +912,7 @@ func TestSharedHost(t *testing.T) {
 	var wg sync.WaitGroup
 	for n := range 8 {
 		wg.Go(func() {
-			a := laze.NewArena(make([]byte, 1<<10), 0)
+			a := laze.NewArena(make([]byte, 1<<10), 1<<24)
 			want := strings.Repeat(string(rune('a'+n)), 10)
 			for range 200 {
 				a.Reset()

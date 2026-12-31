@@ -29,9 +29,9 @@ func (e *ValidateError) Error() string {
 // nest at most 64 levels.
 //
 // It works in a, which may be v's arena. It takes at most 36 bytes for each level that the value nests, and 2
-// bits for each byte that it spans, without the free bytes of v's arena. A failure is a *ValidateError, or
-// ErrTooLarge if a has no room. It never panics on bad bytes. It trusts the type, as Linked says, and may panic if
-// a layout or a link there is wrong.
+// bits for each byte that it spans. It pays a step for each 8 bytes of the value, and one for each 1024 that it
+// spans. A failure is a *ValidateError, ErrTooLarge if a has no room, or ErrCostLimit. It never panics on bad bytes.
+// It trusts the type, as Linked says, and may panic if a layout or a link there is wrong.
 func Validate[T Typed](a *Arena, v T) error {
 	x := v.VALUE()
 	switch err := x.Type.check(a, x.Type.Pass(), x.Arg, Reserved); err {
@@ -47,9 +47,10 @@ func Validate[T Typed](a *Arena, v T) error {
 // Open validates the value of type t at v, as Validate does, and returns it. It is for the bytes of a value that was
 // sent or kept, whose arena OpenArena makes.
 func (t Type) Open(a *Arena, v View) (Value, error) {
-	x := validator{a: a.in()}
-	if x.place(t, v); x.err != nil {
-		return Value{}, x.err
+	x := validator{a: a.in(), low: ^uint32(0)}
+	x.place(t, v)
+	if err := x.pay(); err != nil {
+		return Value{}, err
 	}
 	return t.At(v), nil
 }
@@ -64,9 +65,7 @@ type validator struct {
 	start, end uint32 // of a, before the walk
 	lo         uint32 // the word that claims start at
 	err        error
-	// measure is whether the value validated before, so that the walk only measures its regions, and claims
-	// nothing: their bytes, the start of the lowest and the end of the highest.
-	measure   bool
+	// size is the bytes of the regions claimed, low the start of the lowest and high the end of the highest.
 	size      uint64
 	low, high uint32
 	// links are the schemas on the path through imports to the part being checked, whose own is links[k].
@@ -158,9 +157,11 @@ func (v *validator) arg(t Type, pass Pass, x Arg) {
 		switch {
 		case p.n > arena.MaxListBytes:
 			v.err = verr("too_large", p.ptr)
+			return
 		case end > uint64(len(b)) || p.n > 0 && v.from > Reserved && p.ptr < v.from:
 			v.err = verr("out_of_bounds", p.ptr)
-		case isText(k) && !v.measure && !utf8.Valid(b[p.ptr:end]):
+			return
+		case isText(k) && !utf8.Valid(b[p.ptr:end]):
 			v.err = verr("bad_utf8", p.ptr)
 		}
 		v.size, v.low, v.high = uint64(p.n), p.ptr, uint32(end)
@@ -199,6 +200,19 @@ func (v *validator) close(f frame, e *ValidateError) {
 	}
 	v.a.SetLen(v.start)
 	v.a.SetEnd(v.end)
+}
+
+// pay pays for the regions claimed, also those of a value that is not valid, and for the claims. It returns the error
+// of the validation.
+func (v *validator) pay() error {
+	steps := (v.size + arena.StepBytes - 1) / arena.StepBytes
+	if v.size > 0 {
+		steps += (uint64(v.high-v.low) + 1023) / 1024
+	}
+	if !v.a.Pay(steps) {
+		return ErrCostLimit
+	}
+	return v.err
 }
 
 func verr(code string, off uint32) *ValidateError { return &ValidateError{code, off} }
@@ -454,7 +468,7 @@ func (v *validator) text(ptr, n, off uint32) *ValidateError {
 	if e := v.region(ptr, uint64(n), 1); e != nil {
 		return e
 	}
-	if !v.measure && !utf8.Valid(v.buf[ptr:ptr+n]) {
+	if !utf8.Valid(v.buf[ptr : ptr+n]) {
 		return verr("bad_utf8", ptr)
 	}
 	return nil
@@ -469,12 +483,14 @@ func (v *validator) region(off uint32, n uint64, align uint32) *ValidateError {
 		return verr("out_of_bounds", off)
 	case n == 0:
 		return nil
-	case v.measure:
+	default:
+		if e := v.claim(off, uint32(n)); e != nil {
+			return e
+		}
 		v.size += n
 		v.low, v.high = min(v.low, off), max(v.high, uint32(end))
 		return nil
 	}
-	return v.claim(off, uint32(n))
 }
 
 // full stops the walk with ErrTooLarge.

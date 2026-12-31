@@ -69,17 +69,17 @@ func TestCuts(t *testing.T) {
 			continue
 		}
 		cc := newCodec(c.m, lookup(t, c.m, c.Type))
-		_, err := cc.Decode(c.in, laze.NewArena(other, 0))
+		_, err := cc.Decode(c.in, laze.NewArena(other, 1<<24))
 		want, at := codeAt(err)
 		for size := laze.Reserved; size <= len(block); size += 1 + size/100 {
-			a := laze.NewArena(block[:size], 0)
+			a := laze.NewArena(block[:size], 1<<24)
 			v, err := cc.Decode(c.in, a)
 			code, off := codeAt(err)
 			if code != "too_large" && (code != want || off != at) {
 				t.Fatalf("%s in %d bytes: %v, want %s at %d", c, size, err, want, at)
 			}
 			for i, cut := range cuts(c.in) {
-				b := laze.NewArena(other[:size], 0)
+				b := laze.NewArena(other[:size], 1<<24)
 				w, rerr := cut(b, cc.t)
 				if rcode, roff := codeAt(rerr); rcode != code || roff != off || w.Arg.Bits != v.Arg.Bits || !bytes.Equal(b.Bytes(), a.Bytes()) {
 					t.Fatalf("%s in %d bytes: cut %d gives %v, not %v", c, size, i, rerr, err)
@@ -114,7 +114,7 @@ func TestBounds(t *testing.T) {
 	// least returns the least arena in which run succeeds, within a 1/2000 part.
 	least := func(name string, run func(a *laze.Arena) error) int {
 		fits := func(n int) bool {
-			err := run(laze.NewArena(block[:n], 0))
+			err := run(laze.NewArena(block[:n], 1<<24))
 			if err != nil && !errors.Is(err, laze.ErrTooLarge) {
 				t.Fatalf("%s in %d bytes: %v", name, n, err)
 			}
@@ -163,7 +163,7 @@ func TestBounds(t *testing.T) {
 			return err
 		})
 		in.Reset(c.text)
-		value := lazetest.Must(lazejson.Decode(laze.NewArena(values, 0), ty, &in))
+		value := lazetest.Must(lazejson.Decode(laze.NewArena(values, 1<<24), ty, &in))
 		encode := least(c.name, func(a *laze.Arena) error { return lazejson.Marshal(io.Discard, a, value) })
 		t.Logf("%-32s text %8d, value %8d, decode %8d, encode %4d", c.name, len(c.text), size, decode, encode)
 		if decode-size > c.decode || encode > c.encode {
@@ -386,7 +386,7 @@ func TestPieces(t *testing.T) {
 		for size := len(block); size >= laze.Reserved; size -= 1 + size/500 {
 			p := pieces{most: min(4<<10, size/4)}
 			p.out.Grow(len(block))
-			a := laze.NewArena(block[:size], 0)
+			a := laze.NewArena(block[:size], 1<<24)
 			var err error
 			if n := testing.AllocsPerRun(1, func() {
 				p.out.Reset()

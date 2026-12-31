@@ -147,8 +147,8 @@ func (h *Host) run(ctx context.Context, x laze.Interface, member uint32, args []
 	return r, nil
 }
 
-// give copies the value x of type t to a buffer of the guest, and returns where that is. It gives none to a call that
-// failed. The call fails if there is no room for it. An error breaks the instance.
+// give copies the value x of type t to a buffer of the guest, pays for the copy, and returns where that is. It gives
+// none to a call that failed. The call fails if there is no room for it, or too few steps. An error breaks the instance.
 func (h *Host) give(ctx context.Context, t laze.Type, x laze.Arg) (region, error) {
 	c, start := h.a.Call(), h.a.Len()
 	if c.Err != nil {
@@ -156,7 +156,10 @@ func (h *Host) give(ctx context.Context, t laze.Type, x laze.Arg) (region, error
 	}
 	defer h.a.Truncate(start)
 	var b []byte
-	if b, c.Err = abi.Lower(t, (*laze.Arena)(h.a), x); c.Err != nil {
+	if b, c.Err = abi.Lower(t, (*laze.Arena)(h.a), x); c.Err == nil && abi.Raw(t) && !h.a.PayBytes(uint64(len(b))) {
+		c.Err = laze.ErrCostLimit
+	}
+	if c.Err != nil {
 		return region{}, nil
 	}
 	ptr, err := h.guest.Realloc(ctx, 0, 0, 1, uint32(len(b)))
@@ -190,11 +193,14 @@ func (h *Host) result(x laze.Interface, member uint32, r uint64) (bits uint64, h
 	if err != nil || c.Err != nil {
 		return 0, held, err
 	}
-	if bits, err = abi.Lift(t, a, b); err == laze.ErrTooLarge {
+	if bits, err = abi.Lift(t, a, b); spent(err) {
 		c.Err, err = err, nil
 	}
 	return bits, held, err
 }
+
+// spent reports whether err is for want of room or steps in the arena of the call, which is no fault of the guest.
+func spent(err error) bool { return err == laze.ErrTooLarge || err == laze.ErrCostLimit }
 
 // Serve serves the guest's call of its import of member of impl's interface. params are its core
 // params, with the address of the pair last for a result in memory, and Serve returns its core

@@ -60,7 +60,7 @@ func (h *Host) FdWrite(mem []byte, fd, iovs, n, written uint32) (uint32, error) 
 		return errnoIO, nil
 	}
 	errno, err := ServeWrite(w, mem, iovs, n, written)
-	if c.Err != nil && !c.Refused && c.Err != laze.ErrTooLarge {
+	if c.Err != nil && !c.Refused && !spent(c.Err) {
 		return 0, c.Err // what the guest wrote is not a value
 	}
 	return errno, err

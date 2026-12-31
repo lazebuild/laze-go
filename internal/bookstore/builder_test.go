@@ -122,7 +122,7 @@ func TestBuildPastMaxSize(t *testing.T) {
 	} {
 		whole := false
 		for n := laze.Reserved; n <= 2*size; n++ {
-			a := laze.NewArena(make([]byte, n), 0)
+			a := laze.NewArena(make([]byte, n), 1<<24)
 			var v laze.Value
 			if err := lazetest.Caught(func() { v = build(a) }); err != nil {
 				if err != laze.ErrTooLarge || whole || n >= 2*size {
@@ -144,7 +144,7 @@ func TestBuildPastMaxSize(t *testing.T) {
 // TestUnmarshalDuringBuild decodes above an open builder's staged elements, then fails decoding
 // past maxSize, and the builder carries on.
 func TestUnmarshalDuringBuild(t *testing.T) {
-	a := laze.NewArena(make([]byte, 1<<12), 0)
+	a := laze.NewArena(make([]byte, 1<<12), 1<<24)
 	b := lazetest.Must(NewBook(a))
 	au := BuildAuthorList(a)
 	lazetest.Must(au.Append()).SetGivenName(str(a, "A"))

@@ -28,14 +28,14 @@ func fill(a *laze.Arena) {
 	}
 }
 
-// op is a render or a check, which returns all that it gives.
+// op is an operation in an arena, which returns all that it gives and leaves nothing if it succeeds.
 type op struct {
 	name string
 	run  func(a *laze.Arena) (string, error)
 }
 
-// everyOp returns renders and a check that together use an arena in each way that there is. The code that they call
-// fills all the memory that it is lent.
+// everyOp returns renders, a check and the operations on one value, which together use an arena in each way that there
+// is. The code that they call fills all the memory that it is lent.
 func everyOp(t *testing.T) []op {
 	doc := `{"$schema":"laze:schema","$package":"example:set","$use":{"html":"laze:html"},
 		"user":{"$type":"record","name":"string","tags":{"$type":"map","key":"string","value":"u32"},"by":{"$type":"option","of":"string"}},
@@ -113,7 +113,35 @@ func everyOp(t *testing.T) []op {
 		tree = fmt.Sprintf(`{"n":%d,"next":[{"n":3,"next":[]},%s,{"n":12,"next":[]}]}`, i%4, tree)
 	}
 	v := decode(t, ty, tree)
-	return append(ops, op{"a check", func(a *laze.Arena) (string, error) {
+	// added returns the text of a value that an operation added, which it drops.
+	added := func(a *laze.Arena, n uint32, v laze.Value, err error) (string, error) {
+		if err != nil {
+			return "", err
+		}
+		defer a.Truncate(n)
+		return lazetest.JSON(v)
+	}
+	return append(ops, op{"a decode", func(a *laze.Arena) (string, error) {
+		n := a.Len()
+		v, err := lazejson.Decode(a, ty, strings.NewReader(tree))
+		if errors.Is(err, laze.ErrTooLarge) {
+			err = laze.ErrTooLarge
+		}
+		return added(a, n, v, err)
+	}}, op{"an encode", func(a *laze.Arena) (string, error) {
+		var out strings.Builder
+		err := lazejson.MarshalHTML(writerFunc(func(b []byte) (int, error) { defer fill(a); return out.Write(b) }), a, v)
+		if errors.Is(err, laze.ErrTooLarge) {
+			err = laze.ErrTooLarge
+		}
+		return out.String(), err
+	}}, op{"a copy", func(a *laze.Arena) (string, error) {
+		n := a.Len()
+		x, err := v.Type.Copy(a, v.Arg)
+		return added(a, n, laze.Value{Type: ty, Arg: x}, err)
+	}}, op{"a validation", func(a *laze.Arena) (string, error) {
+		return "", laze.Validate(a, v)
+	}}, op{"a check", func(a *laze.Arena) (string, error) {
 		var out strings.Builder
 		for v, err := range rules.Check(a, v) {
 			if err != nil {

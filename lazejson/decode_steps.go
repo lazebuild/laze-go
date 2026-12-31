@@ -39,6 +39,7 @@ func (d *Decoder) closeList() fault {
 	if !ok {
 		return fault{codeTooLarge, d.at(fr.at)}
 	}
+	d.meter.regions += uint64(n) * uint64(size)
 	d.put(fr.off, uint64(p)|uint64(n)<<32, 8)
 	d.close(fr.base)
 	return fault{}

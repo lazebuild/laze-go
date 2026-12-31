@@ -35,7 +35,7 @@ type limits struct{ Steps *uint64 }
 // steps returns the steps of the arena.
 func (l limits) steps() uint64 {
 	if l.Steps == nil {
-		return 1 << 24
+		return 1 << 25
 	}
 	return *l.Steps
 }

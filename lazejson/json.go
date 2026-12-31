@@ -55,6 +55,23 @@ type fault struct {
 
 func (f fault) Ok() bool { return f.Code == 0 }
 
+// meter counts what an encode or a decode pays for: a step for each 8 bytes of the text and of the value's regions
+// together. They are the regions that a copy of the value adds. So the decode of a compact text costs what the encode that wrote it did.
+type meter struct {
+	regions uint64 // the bytes of the regions so far
+	paid    uint64 // steps
+}
+
+// pay pays for the regions so far and the first n bytes of the text, less what is paid.
+func (m *meter) pay(a *arena.Arena, n uint64) bool {
+	due := (n + m.regions + arena.StepBytes - 1) / arena.StepBytes
+	if !a.Pay(due - m.paid) {
+		return false
+	}
+	m.paid = due
+	return true
+}
+
 // Error is a value the codec rejects. Code is the failure as laze's JSON mapping names it, such as
 // "wrong_type". Offset is where the value at fault starts, in bytes, in the text that was read or written.
 // Pointer and LineCol turn it into a place that a person can find.
@@ -95,7 +112,9 @@ func (e *Error) Unwrap() error {
 // starts with another member fails with missing_field.
 //
 // What a has no room for fails with too_large. So the length of a bounds the memory of a decode, whatever the
-// length of the text. A short text can decode to a much larger value, as {} does to a record of many options.
+// length of the text. A short text can decode to a much larger value, as {} does to a record of many options. So a
+// decode pays a step for each 8 bytes of the text and the value together, and fails with laze.ErrCostLimit if a has
+// too few.
 //
 // Decode gives a Decoder what r reads until r ends. Use a Decoder where the text comes in pieces that the
 // program is handed, such as the frames of a connection.
@@ -137,9 +156,10 @@ func Unmarshal[T laze.Generated[T]](a *laze.Arena, r io.Reader) (T, error) {
 // a's free bytes if that is less, and 36 bytes for each level of the value. A list of entries whose keys are
 // not in ascending order also takes 4 bytes for each entry, while it is checked for a repeated key. If a has no
 // room for that, Marshal fails with too_large. A value that no JSON text decodes to, such as one of a trusted
-// type, fails with unrepresentable.
+// type, fails with unrepresentable. It pays a step for each 8 bytes of the text and the value together, as Decode
+// does, and fails with laze.ErrCostLimit if a has too few.
 //
-// On failure, w has the start of the text, up to the Offset of an *Error. To send nothing before the whole
+// On failure, w has the start of the text, up to the Offset if it is an *Error. To send nothing before the whole
 // text is known to be good, or to keep it as a value, write it to a's values first:
 //
 //	text, err := a.NewText(16<<10, func(w io.Writer) error { return lazejson.Marshal(w, a, order) })

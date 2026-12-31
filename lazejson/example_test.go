@@ -14,7 +14,7 @@ import (
 )
 
 func ExampleUnmarshal() {
-	a := laze.NewArena(make([]byte, 4<<10), 0)
+	a := laze.NewArena(make([]byte, 4<<10), 5<<18)
 	user, err := lazejson.Unmarshal[hello.User](a, strings.NewReader(`{ "name": "Ada" }`))
 	if err != nil {
 		panic(err)
@@ -31,7 +31,7 @@ func ExampleUnmarshal() {
 
 // A Decoder takes the text as the program gets it, here in the frames of a connection.
 func ExampleDecoder() {
-	a := laze.NewArena(make([]byte, 4<<10), 0)
+	a := laze.NewArena(make([]byte, 4<<10), 5<<18)
 	var d lazejson.Decoder
 	d.Reset(a, hello.TypeUser)
 	for _, frame := range []string{`{ "na`, `me": "A`, `da" }`} {
@@ -49,7 +49,7 @@ func ExampleDecoder() {
 
 // An Encoder gives the text a piece at a time, for the program to send when it can.
 func ExampleEncoder() {
-	a := laze.NewArena(make([]byte, 4<<10), 0)
+	a := laze.NewArena(make([]byte, 4<<10), 5<<18)
 	user, err := lazejson.Unmarshal[hello.User](a, strings.NewReader(`{ "name": "Ada" }`))
 	if err != nil {
 		panic(err)
@@ -71,7 +71,7 @@ func ExampleEncoder() {
 
 // To keep the text as a value, or to send nothing when a value has no JSON, write it to the arena first.
 func ExampleMarshal_text() {
-	a := laze.NewArena(make([]byte, 4<<10), 0)
+	a := laze.NewArena(make([]byte, 4<<10), 5<<18)
 	user, err := hello.NewUser(a)
 	if err != nil {
 		panic(err)
@@ -87,7 +87,7 @@ func ExampleMarshal_text() {
 // To say where a text is wrong, keep what the decode reads of it.
 func ExamplePointer() {
 	request := strings.NewReader("{\n  \"name\": 5\n}")
-	a := laze.NewArena(make([]byte, 4<<10), 0)
+	a := laze.NewArena(make([]byte, 4<<10), 5<<18)
 	var text bytes.Buffer
 	_, err := lazejson.Unmarshal[hello.User](a, io.TeeReader(request, &text))
 	if e, ok := errors.AsType[*lazejson.Error](err); ok {

@@ -151,6 +151,9 @@ func (a *Arena) Release(m *Mark) {
 // Steps returns how many steps are left.
 func (a *Arena) Steps() uint64 { return a.steps }
 
+// SetSteps leaves n steps, for an earlier Steps.
+func (a *Arena) SetSteps(n uint64) { a.steps = n }
+
 // StepBytes is how many bytes a step pays for, of a string, a text or a value (laze spec/interface.md Steps).
 const StepBytes = 8
 

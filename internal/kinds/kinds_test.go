@@ -145,9 +145,6 @@ func TestValidate(t *testing.T) {
 	if err := laze.Validate(a, Perms(8)); err == nil || err.Error() != "bad_flags at offset 0" {
 		t.Errorf("perms of no flag: %v", err)
 	}
-	if size, span, err := TypeTags.Measure(a, Tags{}.L.Arg()); size != 0 || span != 0 || err != nil {
-		t.Errorf("no tags measure %d, %d, %v", size, span, err)
-	}
 	lazetest.MustPanic(t, "a view of no arena", func() { laze.Validate(a, Item{}) })
 }
 

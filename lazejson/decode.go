@@ -103,6 +103,7 @@ type Decoder struct {
 	ty        laze.Type
 	root      uint32 // the offset of the value's inline part
 	mark      arena.Mark
+	meter     meter
 	err       error
 }
 
@@ -129,12 +130,16 @@ func (d *Decoder) Reset(a *laze.Arena, t laze.Type) {
 	// Each field but t, which the root resets, is set. Clearing the decoder through its pointer takes longer.
 	d.a, d.in, d.base, d.pos, d.ended, d.key = in, free[len(free)-window:][:0], 0, 0, false, text{}
 	d.buf, d.fr, d.depth, d.level, d.phase, d.str, d.num = in.Buf(), frame{}, 0, 0, phValue, quoted{}, numeral{}
-	d.skip, d.ty, d.mark, d.err = skipping{}, t, mark, nil
+	d.skip, d.ty, d.mark, d.meter, d.err = skipping{}, t, mark, meter{}, nil
 	in.SetEnd(in.End() - uint32(window))
 	n := d.node(d.t.reset(t))
 	var ok bool
 	if d.root, ok = in.Alloc(n.Size(), n.Align()); !ok || window == 0 {
 		d.end(fault{codeTooLarge, 0})
+		return
+	}
+	if t.Pass() == laze.PassPlace && n.Kind() != offsets.KindBox {
+		d.meter.regions = uint64(n.Size())
 	}
 }
 
@@ -143,7 +148,8 @@ func (d *Decoder) Reset(a *laze.Arena, t laze.Type) {
 func (d *Decoder) AvailableBuffer() []byte { return d.in[len(d.in):] }
 
 // Write gives the decoder the next piece of the text, and decodes as much of the text as it has. It fails with an
-// *Error once the text is wrong, and from then on. Then the arena's values are as they were at Reset.
+// *Error once the text is wrong, or with laze.ErrCostLimit once the arena has too few steps, and from then on. Then
+// the arena's values are as they were at Reset.
 func (d *Decoder) Write(p []byte) (n int, err error) {
 	if d.ended {
 		panic("laze: Write after Value")
@@ -175,14 +181,14 @@ func (d *Decoder) Write(p []byte) (n int, err error) {
 			// What is read next, such as an escape, is longer than the window.
 			e = fault{codeTooLarge, d.base}
 		}
-		if !e.Ok() {
+		if !e.Ok() || !d.meter.pay(d.a, uint64(d.here())) {
 			d.end(e)
 		}
 	}
 	return n, d.err
 }
 
-// Value ends the text and returns its value, or the *Error that it fails with. The decoder is done after it,
+// Value ends the text and returns its value, or the error that it fails with. The decoder is done after it,
 // until the next Reset.
 func (d *Decoder) Value() (laze.Value, error) {
 	if d.err == nil && !d.ended {
@@ -195,12 +201,16 @@ func (d *Decoder) Value() (laze.Value, error) {
 	return d.ty.At(laze.View{Arena: (*laze.Arena)(d.a), Offset: d.root}), nil
 }
 
-// end ends the decode, which fails with e unless it is Ok, and gives back what it took of the arena. A decode
-// that fails drops what it added.
+// end ends the decode, which fails with e unless it is Ok, or for want of steps whether or not it is. It gives back
+// what the decode took of the arena. A decode that fails drops what it added.
 func (d *Decoder) end(e fault) {
-	if d.mark.OK = e.Ok(); !d.mark.OK {
+	switch {
+	case !d.meter.pay(d.a, uint64(d.here())):
+		d.err = laze.ErrCostLimit
+	case !e.Ok():
 		d.err = &Error{e.Code.String(), int64(e.Offset)}
 	}
+	d.mark.OK = d.err == nil
 	d.in = nil
 	d.a.Release(&d.mark)
 }
@@ -424,6 +434,7 @@ func (d *Decoder) unbox(t, s, at uint32) (uint32, uint32, fault) {
 		if !ok {
 			return 0, s, fault{codeTooLarge, d.at(at)}
 		}
+		d.meter.regions += uint64(e.Size())
 		d.put(s, uint64(cell), 4)
 		s = cell
 	}
@@ -441,6 +452,7 @@ func (d *Decoder) place(t text) uint64 {
 		t.at = d.a.Len()
 		d.a.SetLen(t.at + uint32(copy(d.a.Free(), t.b)))
 	}
+	d.meter.regions += uint64(n)
 	return uint64(t.at) | uint64(n)<<32
 }
 
@@ -727,6 +739,7 @@ func (d *Decoder) base64(n node, s uint32, k text, at uint32) fault {
 	}
 	if n.Len() == 0 {
 		d.a.SetLen(p + m)
+		d.meter.regions += uint64(m)
 		if m == 0 {
 			p = 1
 		}

@@ -133,6 +133,113 @@ func loadSuite(t testing.TB) []*suiteCase {
 	return cases
 }
 
+// TestCost checks what each case of the suite pays. The text and the regions of the value have n bytes together. A
+// decode of the compact text and an encode pay for n, and a copy for the regions. An operation with a step less than it
+// takes fails with ErrCostLimit, also one that fails otherwise.
+func TestCost(t *testing.T) {
+	block, other := make([]byte, 1<<20), make([]byte, 1<<20)
+	const plenty = 1 << 24
+	// A record that is not short, whose first field is a box of nothing.
+	short := resolveModel(t, []byte(`{"$schema":"laze:schema","$package":"example:case","v":{"$type":"variant","$json":{"tag":"t","shorthand":true},"a":"r"},
+		"r":{"$type":"record","x":{"$type":"box","of":{"$type":"option","of":"f64"}},"y":{"$type":"option","of":"u32"}}}`), lazetest.NoDocuments)
+	cases := append(loadSuite(t), &suiteCase{Type: "v", in: []byte(`{"t":"a","y":1}`), Output: `{"t":"a","y":1}`, m: short},
+		&suiteCase{Type: "v", in: []byte(`"a"`), Output: `"a"`, m: short})
+	for _, c := range cases {
+		if c.in == nil || c.Type == "big" {
+			continue
+		}
+		// decode returns the value of text, and the steps that it takes.
+		decode := func(ty uint32, text string) (laze.Value, uint64, error) {
+			a := laze.NewArena(block, plenty)
+			v, err := newCodec(c.m, ty).Decode([]byte(text), a)
+			took := plenty - a.Steps()
+			if took > 0 {
+				b := laze.NewArena(other, took-1)
+				if _, err := newCodec(c.m, ty).Decode([]byte(text), b); err != laze.ErrCostLimit || b.Steps() != 0 || b.Len() != laze.Reserved {
+					t.Errorf("%s with %d of %d steps: %v, with %d left and %d bytes of values", c, took-1, took, err, b.Steps(), b.Len())
+				}
+			}
+			return v, took, err
+		}
+		ty := lookup(t, c.m, c.Type)
+		if _, _, err := decode(ty, string(c.in)); err != nil || c.Error != nil {
+			continue
+		}
+		if c.EncodeAs != "" {
+			ty = lookup(t, c.m, c.EncodeAs)
+		}
+		v, took, err := decode(ty, c.Output)
+		if err != nil {
+			t.Fatalf("%s: %v", c, err)
+		}
+		// A space more of text is a byte more. The first that takes another step gives the exact count.
+		n := 8*took + 1
+		for text := c.Output + " "; ; text += " " {
+			n--
+			if _, more, _ := decode(ty, text); more > took {
+				break
+			}
+		}
+		v, _, _ = decode(ty, c.Output)
+		a := laze.NewArena(other, plenty)
+		if err := lazejson.Marshal(io.Discard, a, v); err != nil || a.Steps() != plenty-took {
+			t.Errorf("%s: %v, an encode takes %d steps and a decode %d", c, err, plenty-a.Steps(), took)
+		}
+		if err := lazejson.Marshal(io.Discard, laze.NewArena(other, took-1), v); err != laze.ErrCostLimit {
+			t.Errorf("%s: %v from an encode with a step less than it takes", c, err)
+		}
+		a.Reset()
+		if v.Arg.Arena != nil {
+			_, err = v.Type.Copy(a, v.Arg)
+		}
+		if err != nil || plenty-a.Steps() != (n-uint64(len(c.Output))+7)/8 {
+			t.Errorf("%s: %v, a copy takes %d steps for %d bytes", c, err, plenty-a.Steps(), n-uint64(len(c.Output)))
+		}
+	}
+}
+
+// TestCostStops checks that the steps bound the work and not only the result. A decode reads no more than a window of
+// text that it can't pay for, and an encode gives no piece that it didn't pay for.
+func TestCostStops(t *testing.T) {
+	const steps = 1 << 14
+	m := resolveModel(t, []byte(recordsSchema), lazetest.NoDocuments)
+	for _, c := range []struct{ start, item string }{{"[", " "}, {`[""`, `,""`}, {`["`, "x"}} {
+		a := laze.NewArena(make([]byte, 1<<20), steps)
+		var d lazejson.Decoder
+		d.Reset(a, typ(m, lookup(t, m, "strings")))
+		_, err := d.Write([]byte(c.start))
+		read, piece := 0, []byte(strings.Repeat(c.item, 1<<10))
+		for ; err == nil && read < 1<<20; read += len(piece) {
+			_, err = d.Write(piece)
+		}
+		if err != laze.ErrCostLimit || read > 8*steps+16<<10+len(piece) || a.Len() != laze.Reserved {
+			t.Errorf("%s: %v after %d bytes, with %d bytes of values", c.start+c.item, err, read, a.Len())
+		}
+	}
+	v := lazetest.Must(newCodec(m, lookup(t, m, "rows")).Decode([]byte(records(200)), lazetest.Arena()))
+	// encode returns the steps that are taken after each piece that an encode with n steps gives.
+	encode := func(n uint64) (took []uint64, err error) {
+		a := laze.NewArena(make([]byte, 1<<20), n)
+		var e lazejson.Encoder
+		for e.Reset(a, v); ; took = append(took, n-a.Steps()) {
+			if _, err = e.Next(); err != nil {
+				return took, err
+			}
+		}
+	}
+	took, err := encode(1 << 24)
+	if err != io.EOF || len(took) < 4 {
+		t.Fatalf("%v after %d pieces", err, len(took))
+	}
+	for k, n := range took {
+		with, _ := encode(n)
+		less, err := encode(n - 1)
+		if len(with) < k+1 || len(less) != k || err != laze.ErrCostLimit {
+			t.Errorf("piece %d comes with %d and %d pieces for %d steps and one less, %v", k, len(with), len(less), n, err)
+		}
+	}
+}
+
 type suiteRun struct {
 	t     *testing.T
 	m     *laze.Linked
@@ -148,10 +255,10 @@ func failure(err error, text []byte) string {
 }
 
 // decode decodes in as ty into a, checking that a decoded value is valid, a failed decode leaves the
-// arena as it was, and one that gets the text in parts does the same.
+// arena's values as they were, and one that gets the text in parts does the same for the same steps.
 func (r *suiteRun) decode(ty uint32, in []byte, a *laze.Arena) (laze.Arg, string) {
 	c := newCodec(r.m, ty)
-	before := bytes.Clone(a.Bytes())
+	before, steps := bytes.Clone(a.Bytes()), a.Steps()
 	v, err := c.Decode(in, a)
 	code, off := codeAt(err)
 	r.at = off
@@ -160,11 +267,11 @@ func (r *suiteRun) decode(ty uint32, in []byte, a *laze.Arena) (laze.Arg, string
 		r.block = make([]byte, size)
 	}
 	for i, cut := range cuts(in) {
-		b := laze.NewArena(r.block[:size], 0)
+		b := laze.NewArena(r.block[:size], steps)
 		lazetest.Must(b.NewBytes(before[laze.Reserved:]))
 		w, rerr := cut(b, c.t)
-		if rcode, roff := codeAt(rerr); rcode != code || roff != off || w.Arg.Bits != v.Arg.Bits || !bytes.Equal(b.Bytes(), a.Bytes()) {
-			return laze.Arg{}, fmt.Sprintf("cut %d: %v, not %v", i, rerr, err)
+		if rcode, roff := codeAt(rerr); rcode != code || roff != off || w.Arg.Bits != v.Arg.Bits || !bytes.Equal(b.Bytes(), a.Bytes()) || b.Steps() != a.Steps() {
+			return laze.Arg{}, fmt.Sprintf("cut %d: %v, not %v, with %d steps left, not %d", i, rerr, err, b.Steps(), a.Steps())
 		}
 	}
 	if err != nil {
@@ -183,8 +290,8 @@ func (r *suiteRun) decode(ty uint32, in []byte, a *laze.Arena) (laze.Arg, string
 }
 
 // encode encodes a value, checking that it adds nothing to the arena that it works in, that each piece has a
-// byte, that a small arena gives the same text in smaller pieces, and that on failure the pieces are the text up
-// to the offset of the error.
+// byte, that a small arena gives the same text in smaller pieces for the same steps, and that on failure the pieces
+// are the text up to the offset of the error.
 func (r *suiteRun) encode(ty uint32, x laze.Arg) string {
 	v := laze.Value{Type: typ(r.m, ty), Arg: x}
 	a := lazetest.Arena()
@@ -207,9 +314,10 @@ func (r *suiteRun) encode(ty uint32, x laze.Arg) string {
 		return "arena changed by an encode"
 	}
 	code, at := codeAt(err)
-	if serr := lazejson.Marshal(&small, laze.NewArena(r.small[:], 0), v); !errors.Is(serr, laze.ErrTooLarge) {
-		if scode, sat := codeAt(serr); scode != code || sat != at || !bytes.Equal(small.Bytes(), out.Bytes()) {
-			return fmt.Sprintf("in small pieces: %s, %v, not %v", &small, serr, err)
+	less := laze.NewArena(r.small[:], 1<<24)
+	if serr := lazejson.Marshal(&small, less, v); !errors.Is(serr, laze.ErrTooLarge) {
+		if scode, sat := codeAt(serr); scode != code || sat != at || !bytes.Equal(small.Bytes(), out.Bytes()) || less.Steps() != a.Steps() {
+			return fmt.Sprintf("in small pieces: %s, %v, not %v, with %d steps left, not %d", &small, serr, err, less.Steps(), a.Steps())
 		}
 	}
 	if err != nil {
@@ -249,7 +357,7 @@ func (r *suiteRun) run(c *suiteCase) string {
 	a := lazetest.Arena()
 	if c.Type == "big" {
 		// Its items are 128 MiB.
-		a = laze.NewArena(make([]byte, 1<<28+1<<20), 0)
+		a = laze.NewArena(make([]byte, 1<<28+1<<20), 1<<24)
 	}
 	x, fail := r.decode(ty, c.in, a)
 	got := fail

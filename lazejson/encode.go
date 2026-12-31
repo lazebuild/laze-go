@@ -83,6 +83,7 @@ type Encoder struct {
 	queued, b64 bool
 	alphabet    meta.Base64
 	code        code // why the encode fails once the open string is written
+	meter       meter
 	err         error
 	end         uint32 // the arena's End before the encoder
 }
@@ -95,7 +96,7 @@ func (e *Encoder) Reset(a *laze.Arena, v laze.Value) {
 	// Each field but t, which the root resets, is set. Clearing the encoder through its pointer takes longer.
 	e.HTML, e.a, e.out, e.short, e.given, e.sent, e.v, e.mem = false, in, nil, nil, 0, 0, v, nil
 	e.fr, e.depth, e.rest, e.then, e.open, e.colon, e.keyed = encFrame{op: encRoot}, 1, nil, nil, false, false, false
-	e.queued, e.b64, e.alphabet, e.code, e.err, e.end = false, false, 0, 0, nil, in.End()
+	e.queued, e.b64, e.alphabet, e.code, e.meter, e.err, e.end = false, false, 0, 0, meter{}, nil, in.End()
 	if v.Arg.Arena != nil {
 		e.mem = (*arena.Arena)(v.Arg.Arena).Buf()
 	}
@@ -108,8 +109,12 @@ func (e *Encoder) Reset(a *laze.Arena, v laze.Value) {
 }
 
 // Next returns the next piece of the text, which is not empty and is good until the call after. After the last
-// piece it returns io.EOF, or the *Error that the encode fails with, whose Offset is the length of the pieces.
+// piece it returns io.EOF, or what the encode fails with: an *Error, whose Offset is the length of the pieces, or
+// laze.ErrCostLimit if the arena has too few steps.
 func (e *Encoder) Next() ([]byte, error) {
+	if e.out == nil {
+		return nil, e.err
+	}
 	// The last byte of a piece stays, for comma to read.
 	e.sent += int64(e.given)
 	e.out = append(e.out[:0], e.out[e.given:]...)
@@ -150,14 +155,15 @@ func (e *Encoder) Next() ([]byte, error) {
 			e.code = c
 		}
 	}
+	if !e.meter.pay(e.a, uint64(e.sent)+uint64(len(e.out))) {
+		e.out, e.err = e.out[:0], laze.ErrCostLimit
+	}
 	switch e.given = len(e.out); {
 	case e.err == nil:
 		e.given--
 	case e.given == 0:
-		if e.out != nil {
-			e.a.SetEnd(e.end)
-			e.out = nil
-		}
+		e.a.SetEnd(e.end)
+		e.out = nil
 		return nil, e.err
 	}
 	return e.out[:e.given], nil
@@ -168,6 +174,7 @@ func (e *Encoder) root(n node, x laze.Arg) code {
 	ptr, length := x.List().Offset(), x.List().Len()
 	switch k := n.Kind(); {
 	case k == offsets.KindString:
+		e.meter.regions = uint64(length)
 		e.string(e.mem[ptr:][:length])
 		return 0
 	case isLeaf(k), k == offsets.KindFlags:
@@ -184,6 +191,7 @@ func (e *Encoder) root(n node, x laze.Arg) code {
 	case k == offsets.KindBox:
 		n = e.node(e.t.elem(n))
 	}
+	e.meter.regions = uint64(n.Size())
 	return e.begin(n, ptr)
 }
 
@@ -220,6 +228,7 @@ func (e *Encoder) deref(n node, off uint32) (node, uint32) {
 func (e *Encoder) unbox(n node, off uint32) (node, uint32) {
 	for range maxChain {
 		n, off = e.node(e.t.elem(n)), e.u32(off)
+		e.meter.regions += uint64(n.Size())
 		if n.Kind() != offsets.KindBox {
 			return n, off
 		}
@@ -235,7 +244,8 @@ func (e *Encoder) begin(n node, off uint32) code {
 	for range len(e.mem) + maxChain {
 		switch n.Kind() {
 		case offsets.KindBox:
-			off = e.u32(off)
+			n, off = e.unbox(n, off)
+			continue
 		case offsets.KindOption:
 			p, ok := off+n.Payload(), e.mem[off] != 0
 			if !ok && some {
@@ -332,8 +342,9 @@ func (e *Encoder) value(n node, off uint32) code {
 }
 
 func (e *Encoder) str(off uint32) []byte {
-	p := e.u32(off)
-	return e.mem[p : p+e.u32(off+4)]
+	p, n := e.u32(off), e.u32(off+4)
+	e.meter.regions += uint64(n)
+	return e.mem[p : p+n]
 }
 
 // push opens the frame f, a level of the value, keeping its parent on the arena's stack.
@@ -448,6 +459,9 @@ func (e *Encoder) casedStep() code {
 func (e *Encoder) items(n node, ptr, length uint32) code {
 	el := e.t.elem(n)
 	size := e.node(el).Size()
+	if n.Len() == 0 {
+		e.meter.regions += uint64(length) * uint64(size)
+	}
 	switch alphabet, ok := n.base64(); {
 	case ok:
 		e.base64(alphabet, e.mem[ptr:ptr+length])
@@ -516,8 +530,12 @@ type restOf struct {
 // entry writes the member of the entry of type el at off, and then counts it in done. As a rest entry, its key is
 // checked after it is written, against the record's names and the variant's tag.
 func (e *Encoder) entry(el, off uint32, rest restOf, done *uint32) code {
-	k := keyText(e.t.keyPath(el).key(e.mem, e.mem[off:]), e.short)
+	path := e.t.keyPath(el)
+	k := keyText(path.key(e.mem, e.mem[off:]), e.short)
 	if !e.keyed {
+		if e.meter.regions += path.regions; path.kind == offsets.KindString {
+			e.meter.regions += uint64(len(k))
+		}
 		if e.key(k); e.open {
 			e.keyed = true
 			return 0
@@ -552,8 +570,11 @@ func (e *Encoder) recordStep() code {
 			continue
 		}
 		e.t.truncate(uint32(fr.floor))
-		field := e.t.field(r, i)
+		field, regions, again := e.t.field(r, i), e.meter.regions, e.keyed || j > 0
 		u, at := e.deref(e.node(field.ty), fr.off+field.offset)
+		if again {
+			e.meter.regions = regions // The step before counted the field.
+		}
 		if i != rest {
 			if u.Kind() == offsets.KindOption && e.mem[at] == 0 {
 				continue
@@ -579,9 +600,12 @@ func (e *Encoder) recordStep() code {
 		el := e.t.elem(u)
 		ptr, length, size := e.u32(at), e.u32(at+4), e.node(el).Size()
 		if j < length {
-			if j == 0 && !e.keyed && u.Kind() == offsets.KindList {
-				if err := e.entriesUnique(el, ptr, length, size); err != 0 {
-					return err
+			if !again {
+				e.meter.regions += uint64(length) * uint64(size)
+				if u.Kind() == offsets.KindList {
+					if err := e.entriesUnique(el, ptr, length, size); err != 0 {
+						return err
+					}
 				}
 			}
 			e.fr.i = i
@@ -615,10 +639,12 @@ func (e *Encoder) tagged(n node, t, off uint32) code {
 			e.t.truncate(floor)
 		}
 	}
+	regions := e.meter.regions
 	if n.shorthand() && (!hasPayload || e.bare(r, roff, skip)) {
 		e.string(name)
 		return 0
 	}
+	e.meter.regions = regions
 	e.t.truncate(floor)
 	fr := encFrame{op: encRecord, ty: none, aux: t, skip: skip, rest: none}
 	if hasPayload {
@@ -630,7 +656,8 @@ func (e *Encoder) tagged(n node, t, off uint32) code {
 	return 0
 }
 
-// bare reports whether the record n at off writes no member, leaving out field skip.
+// bare reports whether the record n at off writes no member, leaving out field skip. It counts the regions of one
+// that does so.
 func (e *Encoder) bare(n node, off, skip uint32) bool {
 	floor, rest := e.t.n, n.rest()
 	for i := range n.FieldCount() {
@@ -683,7 +710,7 @@ func (e *Encoder) untagged(n node, off uint32) code {
 	if quoted {
 		return codeUnrepresentable
 	}
-	return e.begin(e.node(p), po)
+	return e.begin(u, uo)
 }
 
 // flagsStep writes the names of the flags that are set, as far as the piece has room.

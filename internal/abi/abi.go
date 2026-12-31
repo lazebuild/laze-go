@@ -77,19 +77,21 @@ func Root(t laze.Type, in *laze.Arena) (laze.Arg, error) {
 }
 
 // Lower returns the bytes that x, a valid value of type t in memory, crosses as. If they are not x's own, they are an
-// arena that holds a copy of x and nothing else, which Lower adds to a's values. It fails with laze.ErrTooLarge if a
-// has no room, or if they are MaxLen or more.
+// arena that holds a copy of x and nothing else, which Lower adds to a's values and pays for as a copy. It fails with
+// laze.ErrTooLarge if a has no room, or if they are MaxLen or more, and with laze.ErrCostLimit if a has too few steps.
 func Lower(t laze.Type, a *laze.Arena, x laze.Arg) ([]byte, error) {
 	if Raw(t) {
 		return x.List().Bytes(), nil
 	}
 	in := (*arena.Arena)(a)
-	to := laze.Arena(arena.Make(in.Free(), 0))
+	to := laze.Arena(arena.Make(in.Free(), in.Steps()))
 	root, err := t.New(&to)
 	if err != nil {
 		return nil, err
 	}
-	if err := t.CopyAt(root, x); err != nil {
+	err = t.CopyAt(root, x)
+	in.SetSteps((*arena.Arena)(&to).Steps())
+	if err != nil {
 		return nil, err
 	}
 	b := to.Bytes()
