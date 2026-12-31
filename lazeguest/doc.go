@@ -12,11 +12,13 @@
 //
 // A call runs in the memory that the guest gives Start, and allocates no other.
 //
-// A panic traps, and an instance that traps is broken: its host has to make a new one. A call traps on what
-// breaks the ABI, on an implementation's error, and on want of memory or steps. A domain error does not need a
-// trap: it is part of the result type. An argument with no room in the guest's memory fails with too_large and
-// doesn't trap, but one that just fits leaves no room for the work. So give Start several times the largest
+// A call that needs more memory or steps than the guest has fails with too_large or cost_limit, and the guest takes
+// the next call. An argument that just fits leaves no room for the work, so give Start several times the largest
 // argument that the host lets through.
+//
+// A panic traps, and an instance that traps is broken: its host has to make a new one. A call traps on what
+// breaks the ABI, and on any other error of an implementation. A domain error does not need a trap: it is part of
+// the result type.
 //
 // A sink or a source that the host refuses is not an error of the guest: the export returns, and the host discards
 // its result.

@@ -313,16 +313,20 @@ func TestGuests(t *testing.T) {
 		}); n != 0 {
 			t.Errorf("%s: %v allocations", name, n)
 		}
-		// A request that the Go guest has no room for fails, and the next does not.
+		// A request that the Go guest has no room for fails, also one that only leaves no room for the work, and the
+		// next does not.
 		if name == "go" {
 			a := laze.NewArena(make([]byte, 8<<20), 1<<20)
-			long := must(bookstore.NewGetBookRequest(a))
-			long.SetPath(must(a.NewString(strings.Repeat("a", 1<<20))))
-			if _, err := store.GetBook(ctx, a, long); !errors.Is(err, laze.ErrTooLarge) {
-				t.Errorf("a request of 1 MiB: %v", err)
-			}
-			if _, err := store.GetBook(ctx, a, req); err != nil {
-				t.Errorf("the request after it: %v", err)
+			for _, n := range []int{1 << 20, 600 << 10} {
+				a.Reset()
+				long := must(bookstore.NewGetBookRequest(a))
+				long.SetPath(must(a.NewString(strings.Repeat("a", n))))
+				if _, err := store.GetBook(ctx, a, long); !errors.Is(err, laze.ErrTooLarge) {
+					t.Errorf("a request of %d bytes: %v", n, err)
+				}
+				if _, err := store.GetBook(ctx, a, req); err != nil {
+					t.Errorf("the request after it: %v", err)
+				}
 			}
 		}
 	}

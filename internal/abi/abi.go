@@ -15,6 +15,8 @@ const (
 	// params that are in memory.
 	MaxParams = 17
 	MaxMemory = 8
+	// ErrorFd is the fd that a guest writes its own error to, for want of room or steps.
+	ErrorFd = 1<<31 - 1
 )
 
 // Failed returns the error of a call that breaks the ABI, as message says.

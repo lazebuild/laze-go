@@ -34,10 +34,12 @@ GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o guest.wasm ./cmd/guest
 
 The guest exports `cabi_realloc` from the package `lazeguest`. Calls allocate nothing beside `memory`.
 
-A call traps on what breaks the ABI, on an error of host code, and on want of memory or steps. An instance is
-broken after a trap, so its host makes a new one for the next call. An argument with no room in `memory` fails
-with `too_large` and doesn't trap, but one that just fits leaves no room for the work. So make `memory` several
-times the largest argument that the host lets through.
+A call that needs more than `memory` or `steps` fails with `too_large` or `cost_limit`, and the guest takes the next
+call. An argument that just fits leaves no room for the work, so make `memory` several times the largest argument
+that the host lets through.
+
+A call traps on what breaks the ABI, and on any other error of host code. An instance is broken after a trap, so its
+host makes a new one for the next call.
 
 An import takes only the sinks and sources that the host gave the export that runs. With another, such as the
 writer of `a.NewText`, it returns a `call_failed` error, since the host can't reach that. If the guest needs the

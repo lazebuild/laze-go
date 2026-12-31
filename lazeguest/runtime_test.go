@@ -145,7 +145,9 @@ func TestExport(t *testing.T) {
 		for range MaxBuffers - 2 {
 			pairs = append(pairs, Export(impl, c.member, c.args))
 		}
-		traps(t, "more regions", func() { Export(impl, c.member, c.args) })
+		if r := Export(impl, c.member, c.args); r != 0 {
+			t.Errorf("func %d: a result at %d, past MaxBuffers", c.member, r)
+		}
 		for _, pair := range pairs {
 			if got := result(t, x, c.member, pair); got != c.want {
 				t.Fatalf("func %d of %d: %s, want %s", c.member, c.args, got, c.want)
@@ -155,7 +157,9 @@ func TestExport(t *testing.T) {
 			t.Errorf("func %d: %d bytes held, not %d", c.member, used(), held)
 		}
 	}
-	traps(t, "too_large", func() { Export(fill{x, 1 << 20}, echo, []uint64{uint64(in), 2}) })
+	if r := Export(fill{x, 1 << 20}, echo, []uint64{uint64(in), 2}); r != 0 {
+		t.Errorf("a result at %d of a func without room", r)
+	}
 	Realloc(in, 2, 1, 0)
 	Realloc(none, 0, 1, 0)
 }
@@ -248,12 +252,13 @@ func TestImportNoRoom(t *testing.T) {
 	})}
 	for i, c := range []uint32{100, 1 << 20, 100} {
 		size = c
-		Export(impl, 0, nil)
-		h := state.held[0]
-		if want := int(size) % (1 << 20); len(h.b) != want || runs != i+1 {
-			t.Errorf("a result of %d bytes, want %d, after %d calls", len(h.b), want, runs)
+		r, h := Export(impl, 0, nil), state.held[0]
+		if room := size < 1<<20; r != 0 != room || room && len(h.b) != int(size) || runs != i+1 {
+			t.Errorf("a result at %d of %d bytes, want %d, after %d calls", r, len(h.b), size, runs)
 		}
-		Realloc(h.at, uint32(len(h.b)), 1, 0)
+		if r != 0 {
+			Realloc(h.at, size, 1, 0)
+		}
 	}
 }
 
@@ -304,12 +309,9 @@ func TestExportInvalidResult(t *testing.T) {
 	}
 	probe, _ := l.Interface("probe")
 	traps(t, "null_box", func() { Export(broken{fill{x: probe}, false}, 0, nil) })
-	Export(broken{fill{x: probe}, true}, 0, nil)
-	r := state.held[0]
-	if len(r.b) != 0 {
-		t.Errorf("a result of %d bytes after a refusal", len(r.b))
+	if r := Export(broken{fill{x: probe}, true}, 0, nil); r != 0 || state.held[0].at != 0 {
+		t.Errorf("a result at %d after a refusal", r)
 	}
-	Realloc(r.at, 0, 1, 0)
 	state.refused = false
 }
 

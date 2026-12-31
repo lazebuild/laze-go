@@ -3,6 +3,7 @@ package lazeguest
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"reflect"
 	"slices"
@@ -48,9 +49,9 @@ var state struct {
 }
 
 // Start gives the guest its memory, which every call of an export runs in: the arguments that the host
-// copies in, what the implementation works in, and the result. An export that needs more than memory traps,
-// and so does one that takes more than steps, as laze.Arena counts them. The guest allocates nothing else for
-// a call, but for its link info, which a host reads once. Call Start once, from an init func.
+// copies in, what the implementation works in, and the result. An export that needs more than memory fails with
+// too_large, and one that takes more than steps, as laze.Arena counts them, with cost_limit. The guest allocates
+// nothing else for a call, but for its link info, which a host reads once. Call Start once, from an init func.
 func Start(memory []byte, steps uint64) { state.memory, state.steps = memory, steps }
 
 // addr returns the address of b's bytes in linear memory, or 0 if it has none.
@@ -200,9 +201,8 @@ func (p *port) Put(x laze.Arg) error {
 //
 // Each argument in memory is a region that the guest holds for the host, which the call borrows. impl runs in an
 // arena over the rest of the memory that Start gave. The guest holds that arena, with the result and all that impl
-// left there, until the host frees it. If the host refused a sink, a source or an import, Export returns 0, or an
-// empty result in memory, which the host does not read. It traps if an argument breaks the ABI, if the implementation
-// fails otherwise, if its result is not valid, or if the memory has no room.
+// left there, until the host frees it. If the call fails, Export returns 0, which the host does not read. It traps if
+// an argument breaks the ABI, if the implementation fails for a reason of its own, or if its result is not valid.
 func Export(impl laze.Implementation, member uint32, raw []uint64) uint64 {
 	x := impl.Interface()
 	n := x.Params(member)
@@ -232,19 +232,19 @@ func Export(impl laze.Implementation, member uint32, raw []uint64) uint64 {
 	a.Reuse(state.memory[start:], state.steps)
 	t, ok := x.MemberType(member)
 	inMemory := ok && t.Pass() != laze.PassBits
+	state.refused = false
 	// A value crosses at laze.Reserved, so its place there comes first.
 	var root laze.View
 	if inMemory && !abi.Raw(t) {
 		var err error
 		if root, err = t.New(&state.a); err != nil {
-			panic("laze: " + err.Error())
+			return fail(err)
 		}
 	}
 	rootEnd := a.Len()
-	state.refused = false
 	bits, err := laze.Call(context.Background(), &state.a, impl, member, args[:n])
-	if err != nil && !state.refused {
-		panic("laze: " + err.Error())
+	if err != nil {
+		return fail(err)
 	}
 	if !inMemory {
 		if ok {
@@ -255,8 +255,6 @@ func Export(impl laze.Implementation, member uint32, raw []uint64) uint64 {
 	// What crosses is the whole arena, or the text or the bytes in it.
 	at, size := uint32(0), a.Len()
 	switch {
-	case state.refused:
-		size = 0
 	case abi.Raw(t):
 		if size = uint32(bits >> 32); size > 0 {
 			at = uint32(bits)
@@ -270,11 +268,26 @@ func Export(impl laze.Implementation, member uint32, raw []uint64) uint64 {
 	}
 	h := hold(start+at, size)
 	if h == nil {
-		panic("laze: more regions held than MaxBuffers")
+		return fail(laze.ErrTooLarge)
 	}
 	binary.LittleEndian.PutUint32(h.pair[:], h.at)
 	binary.LittleEndian.PutUint32(h.pair[4:], size)
 	return uint64(addr(h.pair[:]))
+}
+
+// fail ends an export that failed with err, and returns its result. It tells the host if the guest has no room or too
+// few steps, so that the call fails and the guest does not. The host knows of what it refused. Any other error traps.
+func fail(err error) uint64 {
+	if state.refused {
+		return 0
+	}
+	for _, e := range []error{laze.ErrTooLarge, laze.ErrCostLimit} {
+		if errors.Is(err, e) {
+			(&port{fd: abi.ErrorFd}).Write([]byte(e.Error()))
+			return 0
+		}
+	}
+	panic("laze: " + err.Error())
 }
 
 // Import is an interface that the guest imports: a laze.Implementation whose members call the

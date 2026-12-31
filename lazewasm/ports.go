@@ -43,7 +43,8 @@ func (h *Host) port(fd uint32) *port {
 	return &closed
 }
 
-// FdWrite serves the guest's fd_write of fd, which is FirstPort or more, as ServeWrite does.
+// FdWrite serves the guest's fd_write of fd, which is FirstPort or more, as ServeWrite does. The highest fd takes the
+// guest's own error, for want of room or steps, which fails the call and doesn't break the guest.
 func (h *Host) FdWrite(mem []byte, fd, iovs, n, written uint32) (uint32, error) {
 	p := h.port(fd)
 	var w io.Writer
@@ -53,17 +54,38 @@ func (h *Host) FdWrite(mem []byte, fd, iovs, n, written uint32) (uint32, error) 
 	case laze.Values:
 		w = p
 	default:
-		return errnoBadFd, nil
+		if fd != abi.ErrorFd || !h.running {
+			return errnoBadFd, nil
+		}
 	}
 	c := h.a.Call()
 	if c.Err != nil {
 		return errnoIO, nil
+	}
+	if fd == abi.ErrorFd {
+		return 0, h.guestError(mem, iovs, n, written)
 	}
 	errno, err := ServeWrite(w, mem, iovs, n, written)
 	if c.Err != nil && !c.Refused && !spent(c.Err) {
 		return 0, c.Err // what the guest wrote is not a value
 	}
 	return errno, err
+}
+
+// guestError takes the error of a guest that has no room, or too few steps, for what its func does. The call fails with
+// it, and the guest is not broken. Any other write is an error, which is a trap.
+func (h *Host) guestError(mem []byte, iovs, n, written uint32) error {
+	r, b, err := pair(mem, iovs)
+	if err != nil {
+		return err
+	}
+	for _, e := range []error{laze.ErrTooLarge, laze.ErrCostLimit} {
+		if n == 1 && string(b) == e.Error() {
+			h.a.Call().Err = e
+			return putTotal(mem, written, r.n)
+		}
+	}
+	return abi.Failed("an error that is not too_large or cost_limit")
 }
 
 // FdRead serves the guest's fd_read of fd, which is FirstPort or more, as ServeRead does.
