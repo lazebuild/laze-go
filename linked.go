@@ -130,5 +130,5 @@ func (l *Linked) LayoutHash(name string) ([32]byte, bool) {
 	if !ok {
 		return [32]byte{}, false
 	}
-	return [32]byte(l.Layout.At(offsets.Hashes).List(0).Index(t.Index, 32).bytes(0)), true
+	return [32]byte(l.Layout.At(offsets.LayoutHashes).List(0).Index(t.Index, 32).bytes(0)), true
 }

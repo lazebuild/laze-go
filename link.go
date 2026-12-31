@@ -28,11 +28,11 @@ func (l *Linked) Interface(name string) (Interface, bool) {
 	if !ok {
 		return Interface{}, false
 	}
-	xs := l.Layout.At(offsets.Interfaces)
+	xs := l.Layout.At(offsets.LayoutInterfaces)
 	lo, hi := uint32(0), xs.U32(4)
 	for lo < hi {
 		mid := lo + (hi-lo)/2
-		switch n := xs.List(0).Index(mid, offsets.SizeofInterface).U32(offsets.InterfaceNode); {
+		switch n := xs.List(0).Index(mid, offsets.SizeofInterfaceDecl).U32(offsets.InterfaceDeclNode); {
 		case n < decl:
 			lo = mid + 1
 		case n > decl:
@@ -45,20 +45,20 @@ func (l *Linked) Interface(name string) (Interface, bool) {
 }
 
 func (x Interface) decl() View {
-	return x.Linked.Layout.At(offsets.Interfaces).List(0).Index(x.Index, offsets.SizeofInterface)
+	return x.Linked.Layout.At(offsets.LayoutInterfaces).List(0).Index(x.Index, offsets.SizeofInterfaceDecl)
 }
 
 // Name returns the interface's declaration name.
 func (x Interface) Name() string {
-	decls := x.Linked.Schema.At(offsets.SchemaDecls)
-	return decls.List(0).Index(x.decl().U32(offsets.InterfaceNode), offsets.SizeofDecl).Str(0).String()
+	decls := x.Linked.Schema.At(offsets.SchemaDeclarations)
+	return decls.List(0).Index(x.decl().U32(offsets.InterfaceDeclNode), offsets.SizeofDeclarationsEntry).Str(0).String()
 }
 
 // Package returns the package that declares the interface.
 func (x Interface) Package() string { return x.Linked.Package() }
 
 // Members returns the number of the interface's members.
-func (x Interface) Members() uint32 { return x.decl().At(offsets.InterfaceMembers).U32(4) }
+func (x Interface) Members() uint32 { return x.decl().At(offsets.InterfaceDeclMembers).U32(4) }
 
 // MemberName returns the name of member i.
 func (x Interface) MemberName(i uint32) string { return x.member(i).Str(0).String() }
@@ -74,7 +74,7 @@ func (x Interface) Member(name string) (uint32, bool) {
 }
 
 func (x Interface) member(i uint32) View {
-	return x.decl().At(offsets.InterfaceMembers).List(0).Index(i, offsets.SizeofMember).At(offsets.MemberName)
+	return x.decl().At(offsets.InterfaceDeclMembers).List(0).Index(i, offsets.SizeofMember).At(offsets.MemberName)
 }
 
 // MemberType returns the type of member i: a value member's type, or a func's result, or false
@@ -97,16 +97,16 @@ func paramsOf(m View) List { return m.At(offsets.MemberParams - offsets.MemberNa
 
 // ParamName returns the name of param j of member i.
 func (x Interface) ParamName(i, j uint32) string {
-	return x.param(i, j).At(offsets.ParamName).Str(0).String()
+	return x.param(i, j).At(offsets.MemberParamName).Str(0).String()
 }
 
 // ParamType returns the type of param j of member i.
 func (x Interface) ParamType(i, j uint32) Type {
-	return Type{x.Linked, x.param(i, j).U32(offsets.ParamType)}
+	return Type{x.Linked, x.param(i, j).U32(offsets.MemberParamType)}
 }
 
 func (x Interface) param(i, j uint32) View {
-	return paramsOf(x.member(i)).Index(j, offsets.SizeofParam)
+	return paramsOf(x.member(i)).Index(j, offsets.SizeofMemberParam)
 }
 
 // Measure returns the bytes of the regions of x, a valid argument of type t, and those that they span, without the
@@ -251,8 +251,8 @@ func (s *call) take(a *Arena, x Interface, m View, args []Arg) error {
 	}
 	s.n = len(args)
 	for j, arg := range args {
-		p := params.Index(uint32(j), offsets.SizeofParam)
-		t := Type{x.Linked, p.U32(offsets.ParamType)}
+		p := params.Index(uint32(j), offsets.SizeofMemberParam)
+		t := Type{x.Linked, p.U32(offsets.MemberParamType)}
 		var err error
 		switch pass := t.Pass(); pass {
 		case PassSink, PassValues, PassSource:
@@ -261,7 +261,7 @@ func (s *call) take(a *Arena, x Interface, m View, args []Arg) error {
 			err = t.check(a, pass, arg)
 		}
 		if err != nil {
-			return callFailed(name()+"'s argument "+p.Str(offsets.ParamName).String(), ": ", err)
+			return callFailed(name()+"'s argument "+p.Str(offsets.MemberParamName).String(), ": ", err)
 		}
 		s.args[j] = arg
 	}

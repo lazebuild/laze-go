@@ -54,8 +54,9 @@ func goCmd(dir string, args ...string) (string, error) {
 	return string(out), err
 }
 
-// TestGeneratedCurrent checks that regenerating the built-in packages' views, the internal
-// bookstore, maps and linked packages and the views of the examples changes nothing. The
+// TestGeneratedCurrent checks that regenerating the built-in packages' views, the offsets of
+// laze:schema and laze:layout, the internal bookstore, maps and linked packages and the views of the
+// examples changes nothing. The
 // arguments are those of internal/builtin.sh, of each package's go:generate line and of the
 // example's README.
 func TestGeneratedCurrent(t *testing.T) {
@@ -67,6 +68,11 @@ func TestGeneratedCurrent(t *testing.T) {
 	}
 	for _, f := range []string{"spec/schema.json", "spec/layout.json", "spec/program.json", "generator.json", "lib.json"} {
 		builtin(i, filepath.Join(tmp, "internal"), f)
+	}
+	for _, f := range []string{"spec/schema.json", "spec/layout.json"} {
+		if err := lazegen.Run([]string{"-t", "internal/offsets/templates", "-o", filepath.Join(tmp, "internal"), filepath.Join(".laze", f)}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	builtin("laze.build/laze", tmp, "spec/html.json")
 	builtin("laze.build/laze", tmp, "spec/info.json")

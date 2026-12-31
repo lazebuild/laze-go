@@ -221,12 +221,12 @@ func (v *validator) run(f frame) *ValidateError {
 		checked := false
 		switch f.step {
 		case stepChecks:
-			c := (*[offsets.SizeofCheck]byte)(s.nodes.Mem[f.at:])
-			f.at += offsets.SizeofCheck
-			ty, off, level = le32(c[offsets.CheckType:]), off+le32(c[offsets.CheckOffset:]), level+uint32(c[offsets.CheckLevels])
+			c := (*[offsets.SizeofNodeCheck]byte)(s.nodes.Mem[f.at:])
+			f.at += offsets.SizeofNodeCheck
+			ty, off, level = le32(c[offsets.NodeCheckType:]), off+le32(c[offsets.NodeCheckOffset:]), level+uint32(c[offsets.NodeCheckLevels])
 			// A string, bool, char or option that is none needs nothing of its node, which may be an
 			// import stub.
-			switch offsets.Kind(c[offsets.CheckKind]) {
+			switch offsets.Kind(c[offsets.NodeCheckKind]) {
 			case offsets.KindString:
 				checked, e = true, v.string(off)
 			case offsets.KindBool:

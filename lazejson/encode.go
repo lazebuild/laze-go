@@ -474,7 +474,7 @@ func (e *encoder) recordStep() code {
 	}
 	r := e.node(fr.ty)
 	mem, rest := r.s.Mem, fr.rest
-	names := list(mem, r.json()[atNames:], 8)
+	names := list(mem, r.json()[offsets.NodeJsonNames:], 8)
 	for ; i < fr.n; i, j = i+1, 0 {
 		if i == fr.skip {
 			continue

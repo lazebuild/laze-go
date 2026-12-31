@@ -13,27 +13,6 @@ import (
 // The codec reads each layout node in place (laze spec/layout.md), and a node's JSON record only
 // for a node with JSON names or options. Nothing is built ahead.
 
-// jsonSize is the size of layout.json's nodeJson.
-const jsonSize = 68
-
-// These are the offsets of the members of a nodeJson, as lazelayout lays them out. node_test
-// checks them against the views.
-const (
-	atNames     = 0
-	atSlots     = 8
-	atSeed      = 16
-	atProbes    = 20
-	atRest      = 24
-	atFallback  = 32
-	atTag       = 40
-	atClasses   = 52
-	atShift     = 60
-	atShorthand = 61
-	atUntagged  = 62
-	atEntries   = 63
-	atBase64    = 64
-)
-
 // maxChain bounds a chain of boxes, options and untagged variants followed without reading a token.
 // A chain of boxes meets no node twice, as a cycle of them has no value.
 const maxChain = 1 << 16
@@ -187,19 +166,19 @@ type node struct {
 }
 
 // json returns the node's JSON record, or nil when it has no names and no options.
-func (n node) json() *[jsonSize]byte {
-	b := n.Node[offsets.NodeJSON:]
+func (n node) json() *[offsets.SizeofNodeJson]byte {
+	b := n.Node[offsets.NodeJson:]
 	if b[0] == 0 {
 		return nil
 	}
-	return (*[jsonSize]byte)(n.s.Mem[le32(b[4:]):])
+	return (*[offsets.SizeofNodeJson]byte)(n.s.Mem[le32(b[4:]):])
 }
 
 // name returns name i, which is a field's JSON name, a case's or a flag's.
 func (n node) name(i uint32) []byte { return name(n.s.Mem, n.json(), i) }
 
-func name(mem []byte, j *[jsonSize]byte, i uint32) []byte {
-	return str(mem, list(mem, j[atNames:], 8)[i*8:])
+func name(mem []byte, j *[offsets.SizeofNodeJson]byte, i uint32) []byte {
+	return str(mem, list(mem, j[offsets.NodeJsonNames:], 8)[i*8:])
 }
 
 // str returns the bytes of the string whose (pointer, length) pair starts b.
@@ -208,7 +187,7 @@ func str(mem, b []byte) []byte { return mem[le32(b):][:le32(b[4:])] }
 // nameCount returns how many names the node has.
 func (n node) nameCount() uint32 {
 	if j := n.json(); j != nil {
-		return le32(j[atNames+4:])
+		return le32(j[offsets.NodeJsonNames+4:])
 	}
 	return 0
 }
@@ -216,7 +195,7 @@ func (n node) nameCount() uint32 {
 // rest returns a record's rest field, or none.
 func (n node) rest() uint32 {
 	if j := n.json(); j != nil {
-		if r, ok := opt(j[atRest:]); ok {
+		if r, ok := opt(j[offsets.NodeJsonRest:]); ok {
 			return r
 		}
 	}
@@ -226,7 +205,7 @@ func (n node) rest() uint32 {
 // fallback returns a variant's fallback case, or none.
 func (n node) fallback() uint32 {
 	if j := n.json(); j != nil {
-		if r, ok := opt(j[atFallback:]); ok {
+		if r, ok := opt(j[offsets.NodeJsonFallback:]); ok {
 			return r
 		}
 	}
@@ -236,16 +215,16 @@ func (n node) fallback() uint32 {
 // tag returns a tagged variant's tag, or nil.
 func (n node) tag() []byte {
 	j := n.json()
-	if j == nil || j[atTag] == 0 {
+	if j == nil || j[offsets.NodeJsonTag] == 0 {
 		return nil
 	}
-	return n.s.Mem[le32(j[atTag+4:]):][:le32(j[atTag+8:])]
+	return n.s.Mem[le32(j[offsets.NodeJsonTag+4:]):][:le32(j[offsets.NodeJsonTag+8:])]
 }
 
 // class returns the case an untagged variant takes for JSON class c, or none. The classes are null,
 // bool, number, string, array and object.
 func (n node) class(c int) uint32 {
-	if r, ok := opt(list(n.s.Mem, n.json()[atClasses:], 8)[c*8:]); ok {
+	if r, ok := opt(list(n.s.Mem, n.json()[offsets.NodeJsonClasses:], 8)[c*8:]); ok {
 		return r
 	}
 	return none
@@ -256,17 +235,17 @@ func (n node) flag(at int) bool {
 	return j != nil && j[at] != 0
 }
 
-func (n node) shorthand() bool { return n.flag(atShorthand) }
-func (n node) untagged() bool  { return n.flag(atUntagged) }
-func (n node) entries() bool   { return n.flag(atEntries) }
+func (n node) shorthand() bool { return n.flag(offsets.NodeJsonShorthand) }
+func (n node) untagged() bool  { return n.flag(offsets.NodeJsonUntagged) }
+func (n node) entries() bool   { return n.flag(offsets.NodeJsonEntries) }
 
 // base64 returns a list's base64 alphabet, if it has one.
 func (n node) base64() (meta.Base64, bool) {
 	j := n.json()
-	if j == nil || j[atBase64] == 0 {
+	if j == nil || j[offsets.NodeJsonBase64] == 0 {
 		return 0, false
 	}
-	return meta.Base64(j[atBase64+1]), true
+	return meta.Base64(j[offsets.NodeJsonBase64+1]), true
 }
 
 func (n node) hasBase64() bool {
@@ -284,14 +263,14 @@ func (n node) find(k []byte) (uint32, bool) {
 	return find(n.s.Mem, j, k)
 }
 
-func find(mem []byte, j *[jsonSize]byte, k []byte) (uint32, bool) {
-	slots := list(mem, j[atSlots:], 4)
+func find(mem []byte, j *[offsets.SizeofNodeJson]byte, k []byte) (uint32, bool) {
+	slots := list(mem, j[offsets.NodeJsonSlots:], 4)
 	count := uint32(len(slots) / 4)
 	if count == 0 {
 		return 0, false
 	}
-	x := nameHash(k, le32(j[atSeed:])) >> j[atShift]
-	for range le32(j[atProbes:]) {
+	x := nameHash(k, le32(j[offsets.NodeJsonSeed:])) >> j[offsets.NodeJsonShift]
+	for range le32(j[offsets.NodeJsonProbes:]) {
 		s := le32(slots[x*4:])
 		if s == 0 {
 			return 0, false
@@ -315,7 +294,7 @@ func (n node) fieldNamed(next uint32, k []byte) (uint32, bool) {
 		p := name(n.s.Mem, j, next)
 		// Names of one length often differ in their last byte, which is cheaper than a call to compare.
 		if l := len(p); l == len(k) && (l == 0 || p[l-1] == k[l-1]) && bytes.Equal(p, k) {
-			if r, ok := opt(j[atRest:]); !ok || r != next {
+			if r, ok := opt(j[offsets.NodeJsonRest:]); !ok || r != next {
 				return next, true
 			}
 		}

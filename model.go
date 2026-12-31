@@ -21,15 +21,15 @@ func (t Type) node() *offsets.Node { return t.Linked.nodes.At(t.Index) }
 
 func le32(b []byte) uint32 { return binary.LittleEndian.Uint32(b) }
 
-func (l *Linked) count() uint32 { return l.Layout.At(offsets.Types).U32(4) }
+func (l *Linked) count() uint32 { return l.Layout.At(offsets.LayoutTypes).U32(4) }
 
 // lookup returns the declaration named name, by binary search of the schema's declarations.
 func (l *Linked) lookup(name string) (uint32, bool) {
-	decls := l.Schema.At(offsets.SchemaDecls)
+	decls := l.Schema.At(offsets.SchemaDeclarations)
 	lo, hi := uint32(0), decls.U32(4)
 	for lo < hi {
 		mid := lo + (hi-lo)/2
-		switch c := decls.List(0).Index(mid, offsets.SizeofDecl).Str(0).CompareString(name); {
+		switch c := decls.List(0).Index(mid, offsets.SizeofDeclarationsEntry).Str(0).CompareString(name); {
 		case c < 0:
 			lo = mid + 1
 		case c > 0:
@@ -56,24 +56,24 @@ func (t Type) follow() Type {
 	imports, local := 0, uint32(0)
 	for {
 		n := t.node()
-		switch {
-		case !n.IsRef():
+		if !n.IsRef() {
 			return t
-		case n[offsets.NodeBase] != offsets.BaseImport:
+		}
+		from, decl, ok := n.Import()
+		if !ok {
 			if local++; local > t.Linked.count() {
 				panic("laze: reference loop")
 			}
-			t.Index = le32(n[offsets.NodeTarget:])
+			t.Index = n.Target()
 			continue
 		}
 		if imports++; imports == maxModels {
 			panic("laze: link chain longer than 64")
 		}
-		from := le32(n[offsets.NodeFrom:])
 		if from >= uint32(len(t.Linked.Imports)) {
 			panic("laze: link to a missing import")
 		}
-		t, local = Type{t.Linked.Imports[from], le32(n[offsets.NodeDecl:])}, 0
+		t, local = Type{t.Linked.Imports[from], decl}, 0
 	}
 }
 
@@ -88,7 +88,7 @@ func (t Type) New(a *Arena) (View, error) {
 func (t Type) Elem() Type {
 	t = t.Deref()
 	n := t.node()
-	if n[offsets.NodeShape] != offsets.ShapeElem {
+	if !n.HasElem() {
 		panic("laze: a type without elements")
 	}
 	return t.child(n.Elem())
