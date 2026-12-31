@@ -2,102 +2,79 @@ package lazeprogram
 
 import (
 	"fmt"
+	"math"
+	"slices"
 
 	"laze.build/laze"
 	"laze.build/laze/internal/layout"
+	"laze.build/laze/internal/offsets"
 	"laze.build/laze/internal/program"
 )
 
-// Version is the version of the programs NewRules and LoadSet read: of the instruction set, its
-// operands and costs, and of lowering (spec/program.md Program).
+// Version is the version of the programs that this package runs: of the instruction set, its operands and costs, and
+// of lowering (laze spec/program.md Program).
 const Version = 1
 
-// maxBundles is the most schemas loadBundles loads, as many as a resolve loads.
-const maxBundles = 4096
+// maxPackages is the most packages that Load loads, as many as a resolve loads.
+const maxPackages = 4096
 
-// noNode is no global id, for a node with no element, base or payload, and no func, for one without a
-// check.
+// noNode is no node, for one with no base or payload, no func, for one without a check, and no package, for a set.
 const noNode = ^uint32(0)
 
-// LoadError is a schema that fails to load, with its program. Code is "version" when the program's
-// version is Index, not Version. It is "link" when its links[Index] is the hash of no loaded
-// schema. It is "too_many" when the schemas number more than 4096, or their nodes more than 2^32 -
-// 1.
-type LoadError struct {
-	Code   string
-	Linked *laze.Linked
-	Index  uint32
-}
-
-func (e *LoadError) Error() string {
-	switch e.Code {
-	case "version":
-		return fmt.Sprintf("lazeprogram: the program of %s is of version %d, and this runtime reads version %d: run laze gen on its schema again, with a laze that writes version %d", e.Linked.Hash, e.Index, Version, Version)
-	case "link":
-		link := program.Program{VIEW: e.Linked.Program}.Links().At(e.Index)
-		return fmt.Sprintf("lazeprogram: the program of %s links the schema %s, which is not loaded: run laze gen again on its schema and on those it imports", e.Linked.Hash, link)
-	}
-	return fmt.Sprintf("lazeprogram: the schemas number more than %d, or their layout nodes more than 2^32 - 1, at %s", maxBundles, e.Linked.Hash)
-}
-
-// bundles are loaded schemas, each once, numbered from 0 in the order loadBundles first meets them.
-// Each layout node has a global id, which is the count of nodes of the bundles before its own, plus
-// its index (spec/program.md Program). bundles are not changed once loaded, so they are safe for
-// concurrent use.
-type bundles struct {
+// Packages are loaded packages, with all that they import. The rules and the template sets that come from them share
+// what a load reads, so a program loads its packages once. Packages are safe for concurrent use.
+type Packages struct {
 	linked []*laze.Linked
-	base   []uint32 // the global id of each bundle's node 0
-	byHash map[string]uint32
-
-	nodes    []node   // each global id's layout node
-	fields   []field  // the fields of every record and tuple, by node.fields
-	cases    []uint32 // the payload of every case, a global id or noNode, by node.cases
-	data     []uint32 // the data node each global id names, through aliases, refinements and stubs
-	programs []bound  // each bundle's program, bound
-	sizes    sizes    // the largest of the programs' sizes
+	byHash map[string]uint32 // the index of each package by its hash
+	first  []uint32          // the id of node 0 of each package
+	// nodes are the layout nodes of the packages, one package after the other. The index of a node is its id
+	// (laze spec/program.md Program).
+	nodes    []node
+	programs []bound // the program of each package
+	sizes    sizes   // the largest of the programs' sizes
 }
 
-// node is a layout node, read once at load. Its global ids are as they are, not dereferenced, but
-// for loadTy.
+// node is a layout node, read once. The nodes that it names, but base, are data nodes: each is the end of a chain of
+// aliases, refinements and imports. A node that is not a data node has only its data, base, owner and check.
 type node struct {
-	kind    layout.NodeKind
-	load    program.Load // how a value of it is read, if it is a data node
-	disc    uint8        // the bytes of its discriminant, 1 to 4, if its kind has one
-	loadTy  uint32       // the data node load takes: the element of a list or map, else its own
-	owner   uint32
-	size    uint32
-	align   uint32 // also the offset of its payload, if it is an option, variant or result
-	length  uint32 // the length of a fixed list, or the number of cases of an enum or of flags
-	elem    uint32
-	base    uint32
-	fields  uint32
-	nfields uint32
-	cases   uint32
-	ncases  uint32
-	names   uint32 // its first CEL name in its program's consts
-	check   uint32 // the func of its check in its program, or noNode
+	fields []field  // the fields of a record or tuple
+	cases  []uint32 // the payload of each case of a variant or result, or noNode
+	names  []slot   // the name of each case of a variant, result or enum, or of flags, as rules and templates see it
+	kind   layout.NodeKind
+	load   program.Load // how a value of it is read
+	disc   uint8        // the bytes of its discriminant, 1 to 4, if its kind has one
+	loadTy uint32       // the node that load takes: the element of a list or map, else its own
+	size   uint32
+	align  uint32 // also the offset of its payload, if it is an option, variant or result
+	length uint32 // the length of a fixed list, or the number of cases of a variant, result or enum, or of flags
+	elem   uint32 // the element of a list or map, or the payload of an option or box
+	data   uint32 // the data node that it names, or its own id
+	base   uint32 // the node that it is an alias, a refinement or an import of, or noNode
+	owner  uint32 // its package
+	check  uint32 // the func of its check in the program of its package, or noNode
 }
 
-type field struct{ ty, offset uint32 }
+type field struct{ node, offset uint32 }
 
-// bound is a program bound to the loaded bundles, its tables read once.
+// bound is a program whose tables are read, with the ids of the nodes that it names.
 type bound struct {
 	view    program.Program
-	mem     []byte // its arena
-	space   uint64 // the string space of its arena
-	types   []uint32
+	mem     []byte   // its arena
+	space   uint64   // the string space of its arena
+	links   []uint32 // the package that each link numbers, from 1, and its own at 0
+	types   []uint32 // data nodes, which the compiler gives
 	funcs   []fn
 	consts  []slot
 	sites   []site
 	regexes []regex
 	checks  []check
 	rules   []rule
-	hosts   []int // the number of values each host function takes, before its sinks
+	hosts   []signature // the funcs that a set calls
 	sizes   sizes
 }
 
-// check is a check that code calls: the bundle whose program it is in, its func, and the data node
-// of the value it checks, with its size.
+// check is a check that code calls: the package whose program it is in, its func, and the node of the value that it
+// checks, with its size.
 type check struct{ k, fn, node, size uint32 }
 
 // rule is a rule that code runs: its id and message, its func, and its constant args.
@@ -114,7 +91,7 @@ type fn struct {
 }
 
 // site is a static select: a field of an object, by its index, or the key of a map, the index name in
-// the program's consts. The field of a record is at offset, and load reads it with data node loadTy.
+// the program's consts. The field of a record is at offset, and load reads it with node loadTy.
 // load is none for the field of another object.
 type site struct {
 	field, name, offset, loadTy uint32
@@ -126,6 +103,20 @@ type regex struct {
 	code, ranges []uint32
 }
 
+// signature is how a member of an interface is called: its params before its sinks, how many it has with them, and its
+// result, whose node is noNode for a func that renders.
+type signature struct {
+	params []param
+	total  uint32
+	result param
+}
+
+// param is the node of a param or a result, and how it passes.
+type param struct {
+	node uint32
+	pass laze.Pass
+}
+
 // sizes are the largest func stack, func locals and regex program of a program, which size a run.
 type sizes struct{ stack, locals, regex uint32 }
 
@@ -133,268 +124,212 @@ func (l sizes) max(o sizes) sizes {
 	return sizes{max(l.stack, o.stack), max(l.locals, o.locals), max(l.regex, o.regex)}
 }
 
-// loadBundles loads roots and the schemas they import, transitively, each once by hash, in the
-// order a depth-first walk from the roots first meets them. It fails with a *LoadError for a program
-// of another version or that links a schema not loaded, and trusts the rest, as laze.Linked says.
-func loadBundles(roots ...*laze.Linked) (*bundles, error) {
-	b := &bundles{byHash: map[string]uint32{}}
-	var count uint64
-	work := make([]*laze.Linked, 0, len(roots))
-	for i := len(roots) - 1; i >= 0; i-- {
-		work = append(work, roots[i])
-	}
-	for len(work) > 0 {
-		l := work[len(work)-1]
-		work = work[:len(work)-1]
-		if _, ok := b.byHash[l.Hash]; ok {
+// Load loads packages with all that they import, each once. It fails if the program of one is of another version, as in
+// a file that an older laze wrote, or names a package that is not among them.
+//
+//	packages, err := lazeprogram.Load(&shop.Compiled)
+func Load(packages ...*laze.Linked) (*Packages, error) {
+	p := &Packages{byHash: map[string]uint32{}}
+	count := uint64(0)
+	for queue := slices.Clone(packages); len(queue) > 0; queue = queue[1:] {
+		l := queue[0]
+		if _, ok := p.byHash[l.Hash]; ok {
 			continue
 		}
-		if len(b.linked) == maxBundles {
-			return nil, &LoadError{"too_many", l, 0}
+		if err := readable(program.Program{VIEW: l.Program}, l.Package()); err != nil {
+			return nil, err
 		}
-		b.byHash[l.Hash] = uint32(len(b.linked))
-		b.linked = append(b.linked, l)
-		b.base = append(b.base, uint32(count))
-		if count += uint64(layout.Layout{VIEW: l.Layout}.Types().Len()); count > 1<<32-1 {
-			return nil, &LoadError{"too_many", l, 0}
+		p.byHash[l.Hash] = uint32(len(p.linked))
+		p.linked = append(p.linked, l)
+		p.first = append(p.first, uint32(count))
+		count += uint64((*offsets.Nodes)(l.Nodes()).Len())
+		if len(p.linked) > maxPackages || count > math.MaxUint32 {
+			return nil, fmt.Errorf("lazeprogram: more than %d packages, or 2^32 - 1 types in them, at %s", maxPackages, l.Package())
 		}
-		for i := len(l.Imports) - 1; i >= 0; i-- {
-			work = append(work, l.Imports[i])
+		queue = append(queue, l.Imports...)
+	}
+	p.nodes = make([]node, count)
+	for k, l := range p.linked {
+		p.readBases(uint32(k), l)
+	}
+	for g := range p.nodes {
+		// Each node on the chain takes its end, so that a long chain is followed once.
+		end := uint32(g)
+		for p.nodes[end].data != end {
+			end = p.nodes[end].data
+		}
+		for at := uint32(g); at != end; {
+			next := p.nodes[at].data
+			p.nodes[at].data = end
+			at = next
 		}
 	}
-	links := make([][]uint32, len(b.linked))
-	for k, l := range b.linked {
-		p := program.Program{VIEW: l.Program}
-		if v := p.Version(); v != Version {
-			return nil, &LoadError{"version", l, v}
-		}
-		var missing uint32
-		var ok bool
-		if links[k], missing, ok = b.links(uint32(k), p); !ok {
-			return nil, &LoadError{"link", l, missing}
-		}
+	for k, l := range p.linked {
+		p.readShapes(uint32(k), l)
 	}
-	b.nodes = make([]node, 0, count)
-	for k, l := range b.linked {
-		b.addNodes(l, uint32(k))
-	}
-	b.data = b.dataNodes()
-	for g := range b.nodes {
-		n := &b.nodes[g]
-		if b.data[g] != uint32(g) {
-			continue
+	for k, l := range p.linked {
+		view := program.Program{VIEW: l.Program}
+		b, err := p.bind(view, uint32(k), l.Package())
+		if err != nil {
+			return nil, err
 		}
-		n.load, n.loadTy = program.LoadObject, uint32(g)
-		switch {
-		case n.kind <= layout.NodeKindString:
-			// The scalars' loads and kinds are in one order.
-			n.load = program.LoadBool + program.Load(n.kind)
-		case n.kind == layout.NodeKindTrusted:
-			n.load = program.LoadString
-		case n.kind == layout.NodeKindMap:
-			n.load, n.loadTy = program.LoadMap, b.elem(uint32(g))
-		case n.kind == layout.NodeKindList && n.length == 0:
-			n.load, n.loadTy = program.LoadList, b.elem(uint32(g))
-		case n.kind == layout.NodeKindList || n.kind == layout.NodeKindEnum || n.kind == layout.NodeKindOption || n.kind == layout.NodeKindBox:
-			n.load = program.LoadGeneral
-		}
-	}
-	for k, l := range b.linked {
-		for i, n := range (program.Program{VIEW: l.Program}).Nodes().All() {
-			g := &b.nodes[b.base[k]+i]
-			g.names, g.check = n.Names(), noNode
-			if f, ok := n.Check().Get(); ok {
-				g.check = f
+		for i, n := range view.Nodes().All() {
+			if at := &p.nodes[p.first[k]+i]; at.kind != layout.NodeKindList {
+				at.names = b.consts[n.Names():][:at.length]
 			}
 		}
+		p.programs = append(p.programs, b)
+		p.sizes = p.sizes.max(b.sizes)
 	}
-	b.programs = make([]bound, len(b.linked))
-	for k, l := range b.linked {
-		p := b.bind(program.Program{VIEW: l.Program}, links[k], uint32(k))
-		b.programs[k] = p
-		b.sizes = b.sizes.max(p.sizes)
-	}
-	return b, nil
+	return p, nil
 }
 
-// addNodes reads the layout nodes of l, bundle k.
-func (b *bundles) addNodes(l *laze.Linked, k uint32) {
-	base := b.base[k]
-	for _, n := range (layout.Layout{VIEW: l.Layout}).Types().All() {
-		g := node{
-			kind:   n.Kind(),
-			owner:  k,
-			size:   n.Size(),
-			align:  uint32(n.Align()),
-			elem:   noNode,
-			base:   noNode,
-			fields: uint32(len(b.fields)),
-			cases:  uint32(len(b.cases)),
+// readable returns an error if the program of what is of another version.
+func readable(p program.Program, what string) error {
+	if v := p.Version(); v != Version {
+		return fmt.Errorf("lazeprogram: the program of %s is of version %d, and this runtime reads version %d: compile it again, with a laze that writes version %d", what, v, Version, Version)
+	}
+	return nil
+}
+
+// readBases reads what each node of l, package k, is based on, and its check.
+func (p *Packages) readBases(k uint32, l *laze.Linked) {
+	nodes, checks := (*offsets.Nodes)(l.Nodes()), program.Program{VIEW: l.Program}.Nodes()
+	for i := range nodes.Len() {
+		g := p.first[k] + i
+		at := &p.nodes[g]
+		at.data, at.base, at.owner, at.check = g, noNode, k, noNode
+		if f, ok := checks.At(i).Check().Get(); ok {
+			at.check = f
 		}
-		switch x := n.Shape(); x.CASE() {
-		case layout.NodeShapeCaseLabels:
-			g.length, _ = x.Labels()
-			g.disc = uint8(g.size)
-		case layout.NodeShapeCaseElem:
-			e, _ := x.Elem()
-			g.elem, g.length, g.disc = base+e.Type(), e.Len(), 1
-		case layout.NodeShapeCaseRecord:
-			r, _ := x.Record()
-			for _, f := range r.Fields().All() {
-				b.fields = append(b.fields, field{base + f.Type(), f.Offset()})
+		n := nodes.At(i)
+		if !n.IsRef() {
+			continue
+		}
+		at.base = p.first[k] + n.Target()
+		if from, decl, ok := n.Import(); ok {
+			at.base = p.first[p.byHash[l.Imports[from].Hash]] + decl
+		}
+		at.data = at.base
+	}
+}
+
+// readShapes reads the data nodes of l, package k.
+func (p *Packages) readShapes(k uint32, l *laze.Linked) {
+	nodes := (*offsets.Nodes)(l.Nodes())
+	own := p.nodes[p.first[k]:]
+	for i := range nodes.Len() {
+		n, at := nodes.At(i), &own[i]
+		if n.IsRef() {
+			continue
+		}
+		at.kind, at.size, at.align = layout.NodeKind(n.Kind()), n.Size(), n.Align()
+		at.load, at.loadTy = program.LoadObject, at.data
+		if n.HasElem() {
+			at.elem, at.length, at.disc = own[n.Elem()].data, n.Len(), 1
+		}
+		switch at.kind {
+		case layout.NodeKindRecord, layout.NodeKindTuple:
+			at.fields = make([]field, n.FieldCount())
+			for j := range at.fields {
+				offset, t := nodes.Field(i, uint32(j))
+				at.fields[j] = field{own[t].data, offset}
 			}
-			g.nfields = uint32(len(b.fields)) - g.fields
-		case layout.NodeShapeCaseVariant:
-			v, _ := x.Variant()
-			g.disc = v.DiscSize()
-			for _, c := range v.Cases().All() {
-				t := noNode
-				if p, ok := c.Get(); ok {
-					t = base + p
+		case layout.NodeKindVariant, layout.NodeKindResult:
+			at.length, at.disc = n.CaseCount(), uint8(n.DiscSize())
+			at.cases = make([]uint32, at.length)
+			for j := range at.cases {
+				at.cases[j] = noNode
+				if t, ok := nodes.Case(i, uint32(j)); ok {
+					at.cases[j] = own[t].data
 				}
-				b.cases = append(b.cases, t)
 			}
-			g.ncases = uint32(len(b.cases)) - g.cases
-		case layout.NodeShapeCaseBase:
-			r, _ := x.Base()
-			switch r.CASE() {
-			case layout.NodeBaseCaseAlias:
-				to, _ := r.Alias()
-				g.base = base + to
-			case layout.NodeBaseCaseRefines:
-				to, _ := r.Refines()
-				g.base = base + to
-			default:
-				p, _ := r.Import()
-				imp := l.Imports[p.From()]
-				g.base = b.base[b.byHash[imp.Hash]] + p.Decl()
+		case layout.NodeKindEnum:
+			at.length, at.disc, at.load = n.Labels(), uint8(at.size), program.LoadGeneral
+		case layout.NodeKindFlags:
+			at.length = n.Labels()
+		case layout.NodeKindOption, layout.NodeKindBox:
+			at.load = program.LoadGeneral
+		case layout.NodeKindMap:
+			at.load, at.loadTy = program.LoadMap, at.elem
+		case layout.NodeKindList:
+			at.load = program.LoadGeneral
+			if at.length == 0 {
+				at.load, at.loadTy = program.LoadList, at.elem
 			}
-		}
-		b.nodes = append(b.nodes, g)
-	}
-}
-
-// dataNodes returns the data node each global id names: the end of its base chain. Each chain is
-// followed once. An id met on it takes the end found.
-func (b *bundles) dataNodes() []uint32 {
-	out := make([]uint32, len(b.nodes))
-	for i := range out {
-		out[i] = noNode
-	}
-	var path []uint32
-	for g := range out {
-		u := uint32(g)
-		for out[u] == noNode {
-			path = append(path, u)
-			if to := b.nodes[u].base; to != noNode {
-				u = to
-			} else {
-				out[u] = u
+		case layout.NodeKindTrusted:
+			at.load = program.LoadString
+		default:
+			if at.kind <= layout.NodeKindString {
+				// The scalars' loads and kinds are in one order.
+				at.load = program.LoadBool + program.Load(at.kind)
 			}
 		}
-		for _, p := range path {
-			out[p] = out[u]
+	}
+}
+
+// bind reads the tables of view, the program of what: of package k, or of a set if k is noNode, whose string space is
+// after those of the packages.
+func (p *Packages) bind(view program.Program, k uint32, what string) (bound, error) {
+	b := bound{
+		view:  view,
+		mem:   view.VIEW.Arena.Bytes(),
+		space: spaceProgram + uint64(min(k, uint32(len(p.linked)))),
+		links: []uint32{k},
+	}
+	for _, h := range view.Links().All() {
+		l, ok := p.byHash[h.String()]
+		if !ok {
+			return bound{}, fmt.Errorf("lazeprogram: the program of %s names the package %s, which is not loaded: load the packages that it was compiled with, or if one changed, compile it again", what, h)
 		}
-		path = path[:0]
+		b.links = append(b.links, l)
 	}
-	return out
-}
-
-// typeOf returns the type global id g numbers.
-func (b *bundles) typeOf(g uint32) laze.Type {
-	k := b.nodes[g].owner
-	return laze.Type{Linked: b.linked[k], Index: g - b.base[k]}
-}
-
-// links returns the bundle each link of program p numbers, from 1, with 0 for p's own: bundle k, or none
-// when k is noNode. ok is false if a schema p links is not loaded, and missing is the index of its
-// link.
-func (b *bundles) links(k uint32, p program.Program) (links []uint32, missing uint32, ok bool) {
-	hashes := p.Links()
-	links = make([]uint32, hashes.Len()+1)
-	links[0] = k
-	for i, h := range hashes.All() {
-		if links[i+1], ok = b.byHash[h.String()]; !ok {
-			return nil, i, false
-		}
+	id := func(t program.TypeRef) uint32 { return p.first[b.links[t.Link()]] + t.Node() }
+	for _, t := range view.Types().All() {
+		b.types = append(b.types, id(t))
 	}
-	return links, 0, true
-}
-
-// bind reads the tables of program p, bundle k's or of no bundle when k is noNode, whose links are the
-// bundles links.
-func (b *bundles) bind(p program.Program, links []uint32, k uint32) bound {
-	space := spaceProgram + uint64(k)
-	if k == noNode {
-		space = spaceProgram + uint64(len(b.linked))
-	}
-	out := bound{
-		view:    p,
-		mem:     p.VIEW.Arena.Bytes(),
-		space:   space,
-		types:   make([]uint32, 0, p.Types().Len()),
-		funcs:   make([]fn, 0, p.Funcs().Len()),
-		consts:  make([]slot, 0, p.Consts().Len()),
-		sites:   make([]site, 0, p.Selects().Len()),
-		regexes: make([]regex, 0, p.Regexes().Len()),
-		checks:  make([]check, 0, p.Checks().Len()),
-		rules:   make([]rule, 0, p.Rules().Len()),
-	}
-	id := func(t program.TypeRef) uint32 { return b.base[links[t.Link()]] + t.Node() }
-	for _, t := range p.Types().All() {
-		out.types = append(out.types, b.data[id(t)])
-	}
-	for _, t := range p.Checks().All() {
-		n := &b.nodes[id(t)]
+	for _, t := range view.Checks().All() {
+		n := &p.nodes[id(t)]
 		if n.check == noNode {
 			panic("lazeprogram: a call of a check that no node has")
 		}
-		d := b.data[id(t)]
-		out.checks = append(out.checks, check{n.owner, n.check, d, b.nodes[d].size})
+		b.checks = append(b.checks, check{n.owner, n.check, n.data, p.nodes[n.data].size})
 	}
-	n := uint32(0)
-	for _, f := range p.Funcs().All() {
-		n += f.Code().Len()
+	for _, f := range view.Funcs().All() {
+		b.funcs = append(b.funcs, fn{words(f.Code()), f.Params(), f.Locals(), f.Stack()})
 	}
-	// The words of every func, read once, as a fetch from the arena's bytes costs more at each instruction.
-	words := make([]uint32, 0, n)
-	for _, f := range p.Funcs().All() {
-		start := len(words)
-		for _, w := range f.Code().All() {
-			words = append(words, w)
-		}
-		out.funcs = append(out.funcs, fn{words[start:], f.Params(), f.Locals(), f.Stack()})
+	for _, c := range view.Consts().All() {
+		b.consts = append(b.consts, constant(c, b.space))
 	}
-	for _, c := range p.Consts().All() {
-		out.consts = append(out.consts, constant(c, space))
-	}
-	for _, s := range p.Selects().All() {
+	for _, s := range view.Selects().All() {
 		st := site{field: s.Field(), offset: s.Offset(), load: program.Load(s.Load()), name: s.Name()}
 		switch st.load {
 		case program.LoadGeneral, program.LoadList, program.LoadMap, program.LoadObject:
-			st.loadTy = out.types[s.Load()>>8]
+			st.loadTy = b.types[s.Load()>>8]
 		}
-		out.sites = append(out.sites, st)
+		b.sites = append(b.sites, st)
 	}
-	for _, r := range p.Regexes().All() {
-		re := regex{start: r.Start()}
-		for _, w := range r.Code().All() {
-			re.code = append(re.code, w)
-		}
-		for _, w := range r.Ranges().All() {
-			re.ranges = append(re.ranges, w)
-		}
-		out.regexes = append(out.regexes, re)
+	for _, r := range view.Regexes().All() {
+		b.regexes = append(b.regexes, regex{r.Start(), words(r.Code()), words(r.Ranges())})
 	}
-	for _, r := range p.Rules().All() {
+	for _, r := range view.Rules().All() {
 		x := rule{id: r.Id(), message: r.Message(), fn: r.Func()}
 		for _, c := range r.Args().All() {
-			x.args = append(x.args, out.consts[c])
+			x.args = append(x.args, b.consts[c])
 		}
-		out.rules = append(out.rules, x)
+		b.rules = append(b.rules, x)
 	}
-	l := p.Sizes()
-	out.sizes = sizes{l.Stack(), l.Locals(), l.Regex()}
+	l := view.Sizes()
+	b.sizes = sizes{l.Stack(), l.Locals(), l.Regex()}
+	return b, nil
+}
+
+// words returns the words of l, read once, as a read of one from its arena's bytes costs more each time.
+func words(l program.Uint32List) []uint32 {
+	out := make([]uint32, 0, l.Len())
+	for _, w := range l.All() {
+		out = append(out, w)
+	}
 	return out
 }
 
@@ -420,39 +355,34 @@ func constant(c program.Constant, s uint64) slot {
 	panic("lazeprogram: a constant of no case")
 }
 
-// id returns the global id of t, a type of a loaded bundle.
-func (b *bundles) id(t laze.Type) uint32 {
-	k, ok := b.byHash[t.Linked.Hash]
+// id returns the id of t, a type of a loaded package.
+func (p *Packages) id(t laze.Type) uint32 {
+	k, ok := p.byHash[t.Linked.Hash]
 	if !ok {
-		panic("lazeprogram: a type of a schema not loaded")
+		panic("lazeprogram: a type of a package that is not loaded")
 	}
-	return b.base[k] + t.Index
+	return p.first[k] + t.Index
 }
 
-// name returns CEL name i of data node g, a string in its bundle's program arena.
-func (b *bundles) name(g, i uint32) slot {
-	n := &b.nodes[g]
-	return b.programs[n.owner].consts[n.names+i]
+// typeOf returns the type of node g.
+func (p *Packages) typeOf(g uint32) laze.Type {
+	k := p.nodes[g].owner
+	return laze.Type{Linked: p.linked[k], Index: g - p.first[k]}
 }
 
-// field returns the data node of field i of record or tuple g, and its offset.
-func (b *bundles) field(g, i uint32) (uint32, uint32) {
-	f := b.fields[b.nodes[g].fields+i]
-	return b.data[f.ty], f.offset
-}
-
-// caseOf returns the data node of case i's payload of g, or noNode if it has none.
-func (b *bundles) caseOf(g, i uint32) uint32 {
-	n := &b.nodes[g]
-	if i >= n.ncases {
-		return noNode
+// signature returns that of member i of x, an interface of a loaded package.
+func (p *Packages) signature(x laze.Interface, i uint32) signature {
+	of := func(t laze.Type) param { return param{p.nodes[p.id(t)].data, t.Pass()} }
+	s := signature{total: x.Params(i), result: param{node: noNode}}
+	for j := range s.total {
+		t := x.ParamType(i, j)
+		if t.Pass() == laze.PassSink {
+			break
+		}
+		s.params = append(s.params, of(t))
 	}
-	c := b.cases[n.cases+i]
-	if c == noNode {
-		return noNode
+	if t, ok := x.MemberType(i); ok {
+		s.result = of(t)
 	}
-	return b.data[c]
+	return s
 }
-
-// elem returns the data node of the element of a list or map, or the payload of an option or box.
-func (b *bundles) elem(g uint32) uint32 { return b.data[b.nodes[g].elem] }

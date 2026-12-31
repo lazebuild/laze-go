@@ -1,8 +1,8 @@
 package lazeprogram
 
 import (
+	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -16,74 +16,59 @@ import (
 	"laze.build/laze/internal/program"
 )
 
-// Set is a compiled template set, loaded with the packages its program names (laze
-// spec/program.md Rendering a set). It holds no state, and any number of Instances share it.
+// Set is a compiled template set (laze spec/program.md Rendering a set). It is safe for concurrent use, and any number
+// of Instances share it.
 type Set struct {
-	p     program.Program
-	b     *bundles
+	p     *Packages
 	bound bound
-	links []*laze.Linked // the package of each of the program's links
 }
 
-// LoadSet loads a set's .laze file, which holds its program, with packages that hold every package
-// it names, and those they import, in any order. It fails if the file does not hold a program of
-// this version, or a package it names is not given. The Set keeps file and does not copy it.
+// LoadSet loads a set's .laze file, which holds its program. It fails if the file does not hold a program of this
+// version, or names a package that is not loaded. The Set keeps file and does not copy it.
 //
 // The program is trusted to be what lazeschema.CompileSet gave. One that was changed since may
 // panic, not stop, or render anything. Load only files you compiled or whose source you trust.
-func LoadSet(file []byte, packages ...*laze.Linked) (*Set, error) {
+func (p *Packages) LoadSet(file []byte) (*Set, error) {
 	if len(file) < laze.Reserved || string(file[:laze.Reserved]) != laze.ProgramHeader {
-		return nil, errors.New("the file is not a program's .laze file of this laze: bad_header at offset 0")
+		return nil, errors.New("lazeprogram: the file is not a program's .laze file of this laze: bad_header at offset 0")
 	}
-	p := program.Program{VIEW: laze.View{Arena: laze.OpenArena(file), Offset: laze.Reserved}}
+	view := program.Program{VIEW: laze.View{Arena: laze.OpenArena(file), Offset: laze.Reserved}}
 	// Validation takes less than half of the bytes of the value.
-	if err := laze.Validate(laze.NewArena(make([]byte, 4<<10+len(file)/2), math.MaxUint64), p); err != nil {
-		return nil, fmt.Errorf("the set's program is not valid for version %d, %v: compile the set again, with a laze compile or library that writes version %d", Version, err, Version)
+	if err := laze.Validate(laze.NewArena(make([]byte, 4<<10+len(file)/2), math.MaxUint64), view); err != nil {
+		return nil, fmt.Errorf("lazeprogram: the set's program is not valid for version %d, %v: compile the set again, with a laze that writes version %d", Version, err, Version)
 	}
-	if v := p.Version(); v != Version {
-		return nil, fmt.Errorf("the set's program is of version %d, and this runtime reads version %d: compile the set again, with a laze compile or library that writes version %d", v, Version, Version)
+	const what = "the set"
+	if err := readable(view, what); err != nil {
+		return nil, err
 	}
-	b, err := loadBundles(packages...)
+	b, err := p.bind(view, noNode, what)
 	if err != nil {
 		return nil, err
 	}
-	links, missing, ok := b.links(noNode, p)
-	if !ok {
-		return nil, fmt.Errorf("the set's program names the package %s, which is not given: give the packages the set was compiled with, or if one changed, compile the set again", p.Links().At(missing))
-	}
-	s := &Set{p: p, b: b, bound: b.bind(p, links, noNode)}
-	for _, h := range p.Links().All() {
-		s.links = append(s.links, b.linked[b.byHash[h.String()]])
-	}
-	for _, h := range p.Hosts().All() {
-		i := p.Imports().At(h.Import())
-		s.bound.hosts = append(s.bound.hosts, valueParams(s.interfaceOf(i.Link(), i.Interface()), h.Member()))
+	s := &Set{p, b}
+	for _, h := range view.Hosts().All() {
+		s.bound.hosts = append(s.bound.hosts, p.signature(s.imported(h.Import()), h.Member()))
 	}
 	return s, nil
 }
 
-// valueParams returns the number of params of member i of x before the sinks it ends with.
-func valueParams(x laze.Interface, i uint32) int {
-	n := x.Params(i)
-	for j := range n {
-		if k := x.ParamType(i, j).Pass(); k == laze.PassSink || k == laze.PassValues {
-			return int(j)
-		}
-	}
-	return int(n)
+// interfaceOf returns interface index of the package of link, as the program numbers its links.
+func (s *Set) interfaceOf(link, index uint32) laze.Interface {
+	return laze.Interface{Linked: s.p.linked[s.bound.links[link]], Index: index}
 }
 
-// interfaceOf returns interface index of the package of link, as typeRef numbers links.
-func (s *Set) interfaceOf(link, index uint32) laze.Interface {
-	return laze.Interface{Linked: s.links[link-1], Index: index}
+// imported returns the interface that import i of the program names.
+func (s *Set) imported(i uint32) laze.Interface {
+	x := s.bound.view.Imports().At(i)
+	return s.interfaceOf(x.Link(), x.Interface())
 }
 
 // Imports returns the interfaces the set imports and uses, in the order of its program.
 // Instantiate takes an implementation of each.
 func (s *Set) Imports() []laze.Interface {
 	var out []laze.Interface
-	for _, i := range s.p.Imports().All() {
-		out = append(out, s.interfaceOf(i.Link(), i.Interface()))
+	for i := range s.bound.view.Imports().Len() {
+		out = append(out, s.imported(i))
 	}
 	return out
 }
@@ -93,122 +78,102 @@ func (s *Set) Imports() []laze.Interface {
 // other state, so goroutines may render it at once, each with a laze.Arena of its own.
 type Instance struct {
 	set     *Set
-	callees []callee
-	values  *laze.Arena // the values, memory 0 of every render, in an arena that nothing is added to
+	callees []callee    // the funcs that the set calls
+	values  *laze.Arena // the values that it uses, memory 0 of every render
 	slots   []slot      // the slot of each value
 }
 
-// Instantiate links s to impls, one for each interface it imports and uses, in any order. Then it reads each
-// value that the set uses, in ctx, and validates it. It works in a, and leaves nothing there: the instance
-// keeps a copy of the values. A set that imports no values needs nothing of a, so new(laze.Arena) does.
+// Instantiate links s to impls, one for each interface it imports and uses, in any order. Then it calls each value
+// that the set uses, in ctx, once.
+//
+// The calls run in a, which is scratch: Instantiate gives back what it takes, and the Instance has a copy of what a
+// holds after the calls. So pass an arena that holds nothing else. A set that imports no values needs none, so
+// new(laze.Arena) does.
 //
 // It fails with a *laze.BindError if impls do not match the imports, and with the error of a value that fails
 // or is not valid.
 func Instantiate(ctx context.Context, a *laze.Arena, s *Set, impls ...laze.Implementation) (*Instance, error) {
-	p := s.p
-	b := s.b
-	imports := p.Imports()
-	// The members each import uses: its values, then its funcs.
-	needs := make([]laze.Need, imports.Len())
-	for k, i := range imports.All() {
-		needs[k].Interface = s.interfaceOf(i.Link(), i.Interface())
-	}
-	at := func(k, member uint32) int {
-		needs[k].Members = append(needs[k].Members, member)
-		return len(needs[k].Members) - 1
-	}
-	values := make([]int, 0, p.Values().Len())
-	for _, v := range p.Values().All() {
-		values = append(values, at(v.Import(), v.Member()))
-	}
-	hosts := make([]int, 0, p.Hosts().Len())
-	for _, h := range p.Hosts().All() {
-		hosts = append(hosts, at(h.Import(), h.Member()))
-	}
-	bound, err := laze.Bind(needs, impls)
-	if err != nil {
-		return nil, err
-	}
 	in := &Instance{set: s}
-	for j, h := range p.Hosts().All() {
-		k := h.Import()
-		i := needs[k].Interface
-		member := h.Member()
-		c := callee{impl: bound[k].Implementation, member: bound[k].Members[hosts[j]], total: i.Params(member), name: i.Name() + "." + i.MemberName(member)}
-		for q := range s.bound.hosts[j] {
-			t := i.ParamType(member, uint32(q))
-			c.params = append(c.params, b.id(t))
-			c.passes = append(c.passes, t.Pass())
+	used := make([]bool, len(impls))
+	var from []callee // of each value
+	// The values and the funcs are in the order of their imports.
+	values, hosts := s.bound.view.Values(), s.bound.view.Hosts()
+	v, h := uint32(0), uint32(0)
+	for k := range s.bound.view.Imports().Len() {
+		x := s.imported(k)
+		i, err := x.Find(impls)
+		if err != nil {
+			return nil, err
 		}
-		c.result = noNode
-		if t, ok := i.MemberType(member); ok {
-			c.result, c.pass = b.id(t), t.Pass()
+		used[i] = true
+		c := callee{impl: impls[i]}
+		for ; v < values.Len() && values.At(v).Import() == k; v++ {
+			if c.member, err = x.MemberIn(c.impl.Interface(), values.At(v).Member()); err != nil {
+				return nil, err
+			}
+			from = append(from, c)
 		}
-		in.callees = append(in.callees, c)
+		for ; h < hosts.Len() && hosts.At(h).Import() == k; h++ {
+			if c.member, err = x.MemberIn(c.impl.Interface(), hosts.At(h).Member()); err != nil {
+				return nil, err
+			}
+			in.callees = append(in.callees, c)
+		}
 	}
-	if len(values) == 0 {
-		in.values = new(laze.Arena)
-		return in, nil
+	if i := slices.Index(used, false); i >= 0 {
+		x := impls[i].Interface()
+		return nil, &laze.BindError{Code: "unused_interface", Package: x.Package(), Interface: x.Name()}
 	}
-	err = (*arena.Arena)(a).Sub(func(sub *arena.Arena) error {
-		if err := in.read(ctx, (*laze.Arena)(sub), bound, values); err != nil {
-			return err
-		}
-		in.values = laze.OpenArena(slices.Clone(sub.Bytes()))
-		return nil
-	})
-	if err != nil {
+	if err := in.read(ctx, a, from); err != nil {
 		return nil, err
 	}
 	return in, nil
 }
 
-// read reads the values that the set uses into a, each from the implementation of its import, as the member
-// of it that members gives.
-func (in *Instance) read(ctx context.Context, a *laze.Arena, bound []laze.Bound, members []int) error {
-	s, b := in.set, in.set.b
-	var m machine
-	m.r = run{b: b, p: &s.bound}
+// read calls each value that the set uses, a member of from, and copies what they give.
+func (in *Instance) read(ctx context.Context, a *laze.Arena, from []callee) error {
+	s := in.set
+	scratch := (*arena.Arena)(a)
+	mark := scratch.Mark()
+	defer scratch.Release(&mark)
+	m := machine{r: run{Packages: s.p, p: &s.bound}}
+	m.a = scratch
 	m.setMem(0, a)
-	m.setMem(self, a)
-	m.a = (*arena.Arena)(a)
-	for j, v := range s.p.Values().All() {
-		k := v.Import()
-		from := s.p.Imports().At(k)
-		i := s.interfaceOf(from.Link(), from.Interface())
-		t, _ := i.MemberType(v.Member())
-		bits, err := laze.Call(ctx, a, bound[k].Implementation, bound[k].Members[members[j]], nil)
+	for j, v := range s.bound.view.Values().All() {
+		bits, err := laze.Call(ctx, a, from[j].impl, from[j].member, nil)
+		x := s.imported(v.Import())
 		if err != nil {
-			return fmt.Errorf("the value %s.%s: %w", i.Name(), i.MemberName(v.Member()), err)
+			return fmt.Errorf("the value %s: %w", nameOf(x, v.Member()), err)
 		}
-		x := laze.Arg{Arena: a, Bits: bits}
-		s, somes, ok := m.passed(0, s.bound.types[v.Type()], t.Pass(), x)
+		t, _ := x.MemberType(v.Member())
+		r, somes, ok := m.passed(0, param{s.bound.types[v.Type()], t.Pass()}, laze.Arg{Arena: a, Bits: bits})
 		if !ok {
 			return laze.ErrTooLarge
 		}
-		in.slots = append(in.slots, s.withSomes(uint16(somes)))
+		in.slots = append(in.slots, r.withSomes(uint16(somes)))
 	}
+	in.values = laze.OpenArena(bytes.Clone(a.Bytes()))
 	return nil
 }
+
+// nameOf returns the name of member i of x as an error gives it, such as site.price.
+func nameOf(x laze.Interface, i uint32) string { return x.Name() + "." + x.MemberName(i) }
 
 // Export returns the export of the interface name of the set's package, which its world exports,
 // or false if the world exports none of that name.
 func (in *Instance) Export(name string) (*Export, bool) {
 	s := in.set
-	es := s.p.Exports()
-	for k := range es.Len() {
-		e := es.At(k)
-		i := s.interfaceOf(e.Link(), e.Interface())
-		if i.Name() != name {
+	for k, e := range s.bound.view.Exports().All() {
+		x := s.interfaceOf(e.Link(), e.Interface())
+		if x.Name() != name {
 			continue
 		}
-		x := &Export{in: in, iface: i, funcs: make([]uint32, i.Members())}
-		for j := k; j < es.Len(); j++ {
-			if f := es.At(j); f.Link() == e.Link() && f.Interface() == e.Interface() {
-				x.funcs[f.Member()] = j
-			}
+		// The members of an interface follow one another, in order.
+		out := &Export{in: in, iface: x, first: k}
+		for i := range x.Members() {
+			out.members = append(out.members, s.p.signature(x, i))
 		}
-		return x, true
+		return out, true
 	}
 	return nil, false
 }
@@ -216,9 +181,10 @@ func (in *Instance) Export(name string) (*Export, bool) {
 // Export is an interface that an Instance exports. It is an implementation of the interface, so
 // generated code renders its funcs, and another set links to it.
 type Export struct {
-	in    *Instance
-	iface laze.Interface
-	funcs []uint32 // the index in the program's exports of each member
+	in      *Instance
+	iface   laze.Interface
+	first   uint32 // the index in the program's exports of its first member
+	members []signature
 }
 
 // Interface returns the interface it exports.
@@ -256,26 +222,22 @@ func (e *Export) Run(ctx context.Context, a *laze.Arena, member uint32, args []l
 func (e *Export) run(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg) error {
 	in := e.in
 	s := in.set
-	i := e.iface
+	params := e.members[member].params
 	m := begin(a)
 	defer m.end(a)
-	f := s.p.Exports().At(e.funcs[member]).Func()
-	values := s.bound.funcs[f].params
-	m.render = render{out: args[values].Stream.(io.Writer), set: s.p}
-	if n := values + 1; n < uint32(len(args)) {
+	m.render.out = args[len(params)].Stream.(io.Writer)
+	if n := len(params) + 1; n < len(args) {
 		m.render.reports = args[n].Stream.(laze.Values)
 	}
-	m.r = run{b: s.b, p: &s.bound, values: in.slots}
+	m.r = run{Packages: s.p, p: &s.bound, values: in.slots}
 	m.setMem(0, in.values)
-	if !m.ready(a, s.bound.sizes, int(values)) {
+	if !m.ready(a, s.bound.sizes, len(params)) {
 		return laze.ErrTooLarge
 	}
 	k := uint8(0)
-	for j, x := range args[:values] {
-		t := i.ParamType(member, uint32(j))
-		pass := t.Pass()
-		mem := uint8(self)
-		if pass != laze.PassBits && x.Arena != nil {
+	for j, p := range params {
+		x, mem := args[j], uint8(self)
+		if p.pass != laze.PassBits && x.Arena != nil {
 			k++
 			mem = k
 			m.setMem(k, x.Arena)
@@ -283,19 +245,19 @@ func (e *Export) run(ctx context.Context, a *laze.Arena, member uint32, args []l
 		if !m.pay(1) {
 			return m.stopped(in, false)
 		}
-		d := s.b.data[s.b.id(t)]
 		var v slot
 		ok := true
-		if pass == laze.PassPlace {
-			if s.b.nodes[d].kind == layout.NodeKindBox {
+		if p.pass == laze.PassPlace {
+			d := p.node
+			if n := &s.p.nodes[d]; n.kind == layout.NodeKindBox {
 				// Following a box costs a step.
-				ok, d = m.pay(1), s.b.elem(d)
+				ok, d = m.pay(1), n.elem
 			}
 			if ok {
 				v, ok = m.read(mem, d, x.View().Offset, false)
 			}
 		} else {
-			v, _, ok = m.passed(mem, d, pass, x)
+			v, _, ok = m.passed(mem, p, x)
 		}
 		if !ok {
 			return m.stopped(in, false)
@@ -303,7 +265,7 @@ func (e *Export) run(ctx context.Context, a *laze.Arena, member uint32, args []l
 		m.set(j, v)
 	}
 	var call [laze.MaxParams]laze.Arg
-	sp, pc := m.enter(f, 0)
+	sp, pc := m.enter(s.bound.view.Exports().At(e.first+member).Func(), 0)
 	for pc >= 0 {
 		switch m.exec(sp, pc) {
 		case exitDone:
@@ -322,21 +284,9 @@ func (e *Export) run(ctx context.Context, a *laze.Arena, member uint32, args []l
 	return laze.ErrTooLarge
 }
 
-// scalarSlot returns the slot of the scalar of data node t whose bits are bits.
-func scalarSlot(b *bundles, t uint32, bits uint64) slot {
-	n := &b.nodes[t]
-	if n.kind == layout.NodeKindEnum {
-		return b.name(t, uint32(bits))
-	}
-	var buf [8]byte
-	binary.LittleEndian.PutUint64(buf[:], bits)
-	return decode(buf[:], 0, n.load, n.loadTy, 0)
-}
-
 // stopped returns the error of a stop of a render, at the instruction that stopped it or its call
 // if it ran.
 func (m *machine) stopped(in *Instance, ran bool) error {
-	p := in.set.p
 	var at uint32
 	var message string
 	var err error
@@ -355,9 +305,11 @@ func (m *machine) stopped(in *Instance, ran bool) error {
 	case stopRender:
 		at, message = m.spanAt(m.at[0], m.at[1]), m.msg
 	default:
-		at, message, err = m.pos, m.code+": "+in.callees[m.host].name+": "+m.msg, m.err
+		h := m.r.p.view.Hosts().At(m.paused.host)
+		name := nameOf(in.set.imported(h.Import()), h.Member())
+		at, message, err = m.paused.offset, m.code+": "+name+": "+m.msg, m.err
 	}
-	label, line, col := sourceAt(p, at)
+	label, line, col := sourceAt(m.r.p.view, at)
 	return &RenderError{Label: label.String(), Line: line, Col: col, Message: message, Err: err}
 }
 

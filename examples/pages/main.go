@@ -28,11 +28,15 @@ func main() {
 
 func run(ctx context.Context) error {
 	// Once, for each version of the templates.
-	set, err := lazeprogram.LoadSet(file, &pages.Compiled)
+	packages, err := lazeprogram.Load(&pages.Compiled)
 	if err != nil {
 		return err
 	}
-	// Values that the set imports would need an arena with memory. This set imports none.
+	set, err := packages.LoadSet(file)
+	if err != nil {
+		return err
+	}
+	// Values that the set imports would need an arena with memory to work in. This set imports none.
 	instance, err := lazeprogram.Instantiate(ctx, new(laze.Arena), set)
 	if err != nil {
 		return err

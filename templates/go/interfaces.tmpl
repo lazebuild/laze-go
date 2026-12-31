@@ -57,15 +57,12 @@ func (x {{ keys[i] }}Host) Run(ctx context.Context, a *laze.Arena, member uint32
 }
 
 // New{{ n }} returns {{ c }} as Go code that calls impl. It finds impl's members by name, and compares
-// their func hashes with those of the interface, with laze.Bind.
+// their func hashes with those of the interface. It fails with a *laze.BindError if they don't match.
 func New{{ n }}(impl laze.Implementation) ({{ n }}, error) {
-	need := laze.Need{Interface: {{ c }}, Members: []uint32{ {{ upto(x) }} }}
-	bound, err := laze.Bind([]laze.Need{need}, []laze.Implementation{impl})
-	if err != nil {
+	c := &{{ keys[i] }}Caller{impl: impl}
+	if err := {{ c }}.Bind(impl, c.members[:]); err != nil {
 		return nil, err
 	}
-	c := &{{ keys[i] }}Caller{impl: impl}
-	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 
@@ -146,5 +143,3 @@ func (c *{{ keys[i] }}Caller) {{ method(m.name) }}({{ sig(m) }} {
 {# The arguments of the host's method for the params of member m, from args, each after ", ". #}
 {% define hostargs(m: layout.member) %}{% for q, p in m.params %}, {{ argval(int(p.type), "args[" + string(q) + "]",
     "args[" + string(q) + "].Bits") }}{% end %}{% end %}
-{# The index of each member of x, separated by ", ". #}
-{% define upto(x: layout.interfaceDecl) %}{% for q, _ in x.members %}{{ q > 0 ? ", " : "" }}{{ q }}{% end %}{% end %}

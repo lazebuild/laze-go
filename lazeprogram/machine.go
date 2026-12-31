@@ -29,7 +29,7 @@ const callSlots = 2
 // remove is the mark of a map literal's key whose entry removes it, until the map is sealed.
 const remove = 0x40
 
-// run is what one run reads: the bundles loaded, the program running bound to them, and the
+// run is what one run reads: the packages loaded, the program of one that runs, and the
 // memories of the values it reads, each of which has validated. A validated value's inline part
 // and regions end within its arena, which is at most 2^32 - 1 bytes, so the offset of a field,
 // payload or element of one needs no check (spec/layout.md Validation).
@@ -37,7 +37,7 @@ const remove = 0x40
 // Memory 0 holds a template instance's values, or the value a check reads. Memories 1 to 8 hold
 // the arguments of a render that are in memory, and memory self is the run's own arena.
 type run struct {
-	b      *bundles
+	*Packages
 	p      *bound
 	values []slot // the slots of a template instance's values, in memory 0, which value reads
 }
@@ -57,23 +57,19 @@ type machine struct {
 	words        []uint32  // its code
 	at           [2]uint32 // the func and pc of the instruction where exec returned
 	paused       paused    // where the run last paused
-	// Why a run stopped: the message of a stopRender or a stopCall, the position, the code and the member of a
-	// stopCall, and the error of the sink of a stopRefused or of the member of a stopCall.
-	msg  string
-	pos  uint32
-	code string
-	host uint32
-	err  error
+	// Why a run stopped: the message of a stopRender or a stopCall, the code of a stopCall, and the error of the sink
+	// of a stopRefused or of the member of a stopCall.
+	msg, code string
+	err       error
 }
 
 // paused is where a run paused, for a host call or at a rule a value broke: its stack pointer and pc in
 // the func running. For a call, it is the call of host function host from source position offset, whose
-// arguments are the args slots from sp, and stream if it writes into the output. For a rule, it is the
+// arguments are the slots from sp, and stream if it writes into the output. For a rule, it is the
 // rule of the program running, and whether it failed to evaluate.
 type paused struct {
 	sp, pc       int
 	host, offset uint32
-	args         int
 	stream       bool
 	rule         uint32
 	failed       bool
@@ -329,7 +325,7 @@ func (m *machine) hasSel(v slot, s *site) (slot, bool) {
 		return v, true
 	case kindObject:
 		// A field or flag is always there, and a case only if it is the one set.
-		n := &m.r.b.nodes[v.a()]
+		n := &m.r.nodes[v.a()]
 		cases := n.kind == layout.NodeKindVariant || n.kind == layout.NodeKindResult
 		return boolSlot(!cases || disc(n, m.mems[v.mem()], uint32(v.b)) == s.field), true
 	}
@@ -343,12 +339,12 @@ func (m *machine) hasSel(v slot, s *site) (slot, bool) {
 
 // field returns field, case or flag i of the object v, in IfPresent mode when opt.
 func (m *machine) field(v slot, i uint32, opt bool) (slot, uint8, bool) {
-	t, off, k, b := v.a(), uint32(v.b), v.mem(), m.r.b
-	n := &b.nodes[t]
+	t, off, k := v.a(), uint32(v.b), v.mem()
+	n := &m.r.nodes[t]
 	switch n.kind {
 	case layout.NodeKindRecord:
-		ft, fo := b.field(t, i)
-		f, ok := m.read(k, ft, off+fo, false)
+		at := n.fields[i]
+		f, ok := m.read(k, at.node, off+at.offset, false)
 		return f, found, ok
 	case layout.NodeKindVariant, layout.NodeKindResult:
 		d := disc(n, m.mems[k], off)
@@ -358,7 +354,7 @@ func (m *machine) field(v slot, i uint32, opt bool) (slot, uint8, bool) {
 		case d != i:
 			return slot{}, absent, true
 		}
-		f, ok := m.read(k, b.caseOf(t, i), off+n.align, false)
+		f, ok := m.read(k, n.cases[i], off+n.align, false)
 		return f, found, ok
 	}
 	flags := le(m.mems[k], off, n.size)

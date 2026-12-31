@@ -49,11 +49,11 @@ func (c *rulesSuiteCase) run() string {
 	if err != nil {
 		return fmt.Sprintf("decode: %v", err)
 	}
-	r, err := NewRules(t)
+	p, err := Load(l)
 	if err != nil {
 		return err.Error()
 	}
-	got, err := runCheck(r, make([]byte, size), c.Limits.steps(), v)
+	got, err := runCheck(p.Rules(t), make([]byte, size), c.Limits.steps(), v)
 	if err != nil {
 		return fmt.Sprintf("check: %v", err)
 	}

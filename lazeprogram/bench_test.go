@@ -133,10 +133,7 @@ func violations(r *lazeprogram.Rules, a *laze.Arena, v laze.Value) (int, error) 
 func BenchmarkCheck(b *testing.B) {
 	for _, w := range workloads(b) {
 		b.Run(w.name, func(b *testing.B) {
-			r, err := lazeprogram.NewRules(w.v.Type)
-			if err != nil {
-				b.Fatal(err)
-			}
+			r := lazetest.Must(lazeprogram.Load(w.v.Type.Linked)).Rules(w.v.Type)
 			work := lazetest.Arena()
 			b.ReportAllocs()
 			for b.Loop() {
@@ -275,10 +272,7 @@ func loadPage(tb testing.TB, mode lazeschema.Mode, types, body, name string, dat
 	if err != nil {
 		tb.Fatal(err)
 	}
-	set, err := lazeprogram.LoadSet(file, l)
-	if err != nil {
-		tb.Fatal(err)
-	}
+	set := lazetest.Must(lazetest.Must(lazeprogram.Load(l)).LoadSet(file))
 	v, err := json.Marshal(data)
 	if err != nil {
 		tb.Fatal(err)
@@ -439,11 +433,11 @@ func BenchmarkHostCall(b *testing.B) {
 	}
 }
 
-// BenchmarkLoad loads the rules of a type.
+// BenchmarkLoad loads a package and those that it imports.
 func BenchmarkLoad(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, err := lazeprogram.NewRules(library.TypeShelf); err != nil {
+		if _, err := lazeprogram.Load(&library.Compiled); err != nil {
 			b.Fatal(err)
 		}
 	}

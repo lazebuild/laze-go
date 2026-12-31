@@ -64,15 +64,12 @@ func (x pagesHost) Run(ctx context.Context, a *laze.Arena, member uint32, args [
 }
 
 // NewPages returns InterfacePages as Go code that calls impl. It finds impl's members by name, and compares
-// their func hashes with those of the interface, with laze.Bind.
+// their func hashes with those of the interface. It fails with a *laze.BindError if they don't match.
 func NewPages(impl laze.Implementation) (Pages, error) {
-	need := laze.Need{Interface: InterfacePages, Members: []uint32{0}}
-	bound, err := laze.Bind([]laze.Need{need}, []laze.Implementation{impl})
-	if err != nil {
+	c := &pagesCaller{impl: impl}
+	if err := InterfacePages.Bind(impl, c.members[:]); err != nil {
 		return nil, err
 	}
-	c := &pagesCaller{impl: impl}
-	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 

@@ -23,7 +23,7 @@ var file []byte
 // Compiled is this package, compiled and linked to its imports.
 var Compiled = laze.Link(file, nil)
 
-// The declared types, as lazeprogram.NewRules and a laze.Value take them.
+// The declared types, as laze.Value and lazeprogram's Rules take them.
 var (
 	TypeAuthor         = laze.Type{Linked: &Compiled, Index: 0}
 	TypeBook           = laze.Type{Linked: &Compiled, Index: 1}
@@ -394,15 +394,12 @@ func (x bookstoreHost) Run(ctx context.Context, a *laze.Arena, member uint32, ar
 }
 
 // NewBookstore returns InterfaceBookstore as Go code that calls impl. It finds impl's members by name, and compares
-// their func hashes with those of the interface, with laze.Bind.
+// their func hashes with those of the interface. It fails with a *laze.BindError if they don't match.
 func NewBookstore(impl laze.Implementation) (Bookstore, error) {
-	need := laze.Need{Interface: InterfaceBookstore, Members: []uint32{0}}
-	bound, err := laze.Bind([]laze.Need{need}, []laze.Implementation{impl})
-	if err != nil {
+	c := &bookstoreCaller{impl: impl}
+	if err := InterfaceBookstore.Bind(impl, c.members[:]); err != nil {
 		return nil, err
 	}
-	c := &bookstoreCaller{impl: impl}
-	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 
@@ -452,15 +449,12 @@ func (x shelfHost) Run(ctx context.Context, a *laze.Arena, member uint32, args [
 }
 
 // NewShelf returns InterfaceShelf as Go code that calls impl. It finds impl's members by name, and compares
-// their func hashes with those of the interface, with laze.Bind.
+// their func hashes with those of the interface. It fails with a *laze.BindError if they don't match.
 func NewShelf(impl laze.Implementation) (Shelf, error) {
-	need := laze.Need{Interface: InterfaceShelf, Members: []uint32{0}}
-	bound, err := laze.Bind([]laze.Need{need}, []laze.Implementation{impl})
-	if err != nil {
+	c := &shelfCaller{impl: impl}
+	if err := InterfaceShelf.Bind(impl, c.members[:]); err != nil {
 		return nil, err
 	}
-	c := &shelfCaller{impl: impl}
-	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 

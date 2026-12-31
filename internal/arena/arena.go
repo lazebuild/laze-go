@@ -27,19 +27,17 @@ var ErrTooLarge = errors.New("too_large")
 type Arena struct {
 	buf    []byte
 	lo, hi uint32
-	// base is the end of the values that code outside a call can't drop.
-	base uint32
 	// shut is where the stack starts while a is shut, and else 0. Then hi is lo.
 	shut uint32
-	// depth is how many calls run, and outside how many more are around an arena from Sub.
-	depth, outside uint8
+	// depth is how many calls run.
+	depth uint8
 	// steps are left of the budget.
 	steps, budget uint64
 	// calls has the state of the call at each depth, from 1 on, each in the one before it.
 	calls []*Call
 	// Machine is what package lazeprogram keeps.
 	Machine any
-	_       [24]byte // up to a multiple of cacheLine
+	_       [32]byte // up to a multiple of cacheLine
 }
 
 // cacheLine is the most bytes that a processor of today keeps together. An arena and its calls are written all the
@@ -57,7 +55,7 @@ func Make(buf []byte, steps uint64) Arena {
 	buf = buf[:min(uint64(len(buf)), math.MaxUint32)]
 	clear(buf[:Reserved])
 	end := uint32(len(buf))
-	return Arena{buf: buf, base: Reserved, lo: Reserved, hi: end, steps: steps, budget: steps}
+	return Arena{buf: buf, lo: Reserved, hi: end, steps: steps, budget: steps}
 }
 
 // Reuse makes a an empty arena over buf, as Make does, and keeps the states of its calls for the next.
@@ -67,10 +65,10 @@ func (a *Arena) Reuse(buf []byte, steps uint64) {
 	a.calls, a.Machine = calls, m
 }
 
-// Open returns a full arena whose values are b, which stay. It has one return and no branch, so a static
-// initialiser that inlines it folds it.
+// Open returns an arena whose values are b, and which is shut for good, so they stay. It has one return and no branch,
+// so a static initialiser that inlines it folds it.
 func Open(b []byte) *Arena {
-	return &Arena{buf: b, lo: uint32(len(b)), hi: uint32(len(b)), base: uint32(len(b))}
+	return &Arena{buf: b, lo: uint32(len(b)), hi: uint32(len(b)), shut: uint32(len(b))}
 }
 
 // Bytes returns the values.
@@ -125,7 +123,7 @@ func (a *Arena) kept() (base, top uint32) {
 	case a.shut != 0:
 		return a.lo, a.lo
 	case a.depth == 0:
-		return a.base, uint32(len(a.buf))
+		return min(Reserved, uint32(len(a.buf))), uint32(len(a.buf))
 	}
 	c := a.calls[a.depth-1]
 	return c.Start, c.top

@@ -37,7 +37,7 @@ func _() {
 	_ = map[bool]int{false: 0, meta.SchemaHash == "sha256:636cf7b1d1e2dcd679745420caf3f18075408c4564101f2e9c7009f2d84e8200": 1}
 }
 
-// The declared types, as lazeprogram.NewRules and a laze.Value take them.
+// The declared types, as laze.Value and lazeprogram's Rules take them.
 var (
 	TypeEmbed         = laze.Type{Linked: &Compiled, Index: 0}
 	TypeImported      = laze.Type{Linked: &Compiled, Index: 2}
@@ -867,15 +867,12 @@ func (x generatorHost) Run(ctx context.Context, a *laze.Arena, member uint32, ar
 }
 
 // NewGenerator returns InterfaceGenerator as Go code that calls impl. It finds impl's members by name, and compares
-// their func hashes with those of the interface, with laze.Bind.
+// their func hashes with those of the interface. It fails with a *laze.BindError if they don't match.
 func NewGenerator(impl laze.Implementation) (Generator, error) {
-	need := laze.Need{Interface: InterfaceGenerator, Members: []uint32{0, 1}}
-	bound, err := laze.Bind([]laze.Need{need}, []laze.Implementation{impl})
-	if err != nil {
+	c := &generatorCaller{impl: impl}
+	if err := InterfaceGenerator.Bind(impl, c.members[:]); err != nil {
 		return nil, err
 	}
-	c := &generatorCaller{impl: impl}
-	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 
@@ -1018,15 +1015,12 @@ func (x inputHost) Run(ctx context.Context, a *laze.Arena, member uint32, args [
 }
 
 // NewInput returns InterfaceInput as Go code that calls impl. It finds impl's members by name, and compares
-// their func hashes with those of the interface, with laze.Bind.
+// their func hashes with those of the interface. It fails with a *laze.BindError if they don't match.
 func NewInput(impl laze.Implementation) (Input, error) {
-	need := laze.Need{Interface: InterfaceInput, Members: []uint32{0, 1, 2, 3, 4, 5, 6, 7, 8}}
-	bound, err := laze.Bind([]laze.Need{need}, []laze.Implementation{impl})
-	if err != nil {
+	c := &inputCaller{impl: impl}
+	if err := InterfaceInput.Bind(impl, c.members[:]); err != nil {
 		return nil, err
 	}
-	c := &inputCaller{impl: impl}
-	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 

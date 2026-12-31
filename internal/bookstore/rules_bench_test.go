@@ -10,10 +10,7 @@ import (
 // BenchmarkRulesCheck evaluates book's rules on a book with 100 ISBNs and 100 authors, in one
 // arena.
 func BenchmarkRulesCheck(b *testing.B) {
-	r, err := lazeprogram.NewRules(TypeBook)
-	if err != nil {
-		b.Fatal(err)
-	}
+	r := lazetest.Must(lazeprogram.Load(&Compiled)).Rules(TypeBook)
 	a := lazetest.Arena()
 	bk := lazetest.Must(NewBook(a))
 	bk.SetPrice(-1)

@@ -38,7 +38,7 @@ func _() {
 	_ = map[bool]int{false: 0, program.SchemaHash == "sha256:78e7b61885e10b651bb2a7ab5f22057321ac4eb76b7e6300eed87a7430fdc3f8": 1}
 }
 
-// The declared types, as lazeprogram.NewRules and a laze.Value take them.
+// The declared types, as laze.Value and lazeprogram's Rules take them.
 var (
 	TypeDecodeResult  = laze.Type{Linked: &Compiled, Index: 1}
 	TypeDecoded       = laze.Type{Linked: &Compiled, Index: 2}
@@ -1340,15 +1340,12 @@ func (x jsonHost) Run(ctx context.Context, a *laze.Arena, member uint32, args []
 }
 
 // NewJson returns InterfaceJson as Go code that calls impl. It finds impl's members by name, and compares
-// their func hashes with those of the interface, with laze.Bind.
+// their func hashes with those of the interface. It fails with a *laze.BindError if they don't match.
 func NewJson(impl laze.Implementation) (Json, error) {
-	need := laze.Need{Interface: InterfaceJson, Members: []uint32{0, 1, 2, 3}}
-	bound, err := laze.Bind([]laze.Need{need}, []laze.Implementation{impl})
-	if err != nil {
+	c := &jsonCaller{impl: impl}
+	if err := InterfaceJson.Bind(impl, c.members[:]); err != nil {
 		return nil, err
 	}
-	c := &jsonCaller{impl: impl}
-	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 
@@ -1413,15 +1410,12 @@ func (x schemasHost) Run(ctx context.Context, a *laze.Arena, member uint32, args
 }
 
 // NewSchemas returns InterfaceSchemas as Go code that calls impl. It finds impl's members by name, and compares
-// their func hashes with those of the interface, with laze.Bind.
+// their func hashes with those of the interface. It fails with a *laze.BindError if they don't match.
 func NewSchemas(impl laze.Implementation) (Schemas, error) {
-	need := laze.Need{Interface: InterfaceSchemas, Members: []uint32{0}}
-	bound, err := laze.Bind([]laze.Need{need}, []laze.Implementation{impl})
-	if err != nil {
+	c := &schemasCaller{impl: impl}
+	if err := InterfaceSchemas.Bind(impl, c.members[:]); err != nil {
 		return nil, err
 	}
-	c := &schemasCaller{impl: impl}
-	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 
@@ -1482,15 +1476,12 @@ func (x templatesHost) Run(ctx context.Context, a *laze.Arena, member uint32, ar
 }
 
 // NewTemplates returns InterfaceTemplates as Go code that calls impl. It finds impl's members by name, and compares
-// their func hashes with those of the interface, with laze.Bind.
+// their func hashes with those of the interface. It fails with a *laze.BindError if they don't match.
 func NewTemplates(impl laze.Implementation) (Templates, error) {
-	need := laze.Need{Interface: InterfaceTemplates, Members: []uint32{0, 1}}
-	bound, err := laze.Bind([]laze.Need{need}, []laze.Implementation{impl})
-	if err != nil {
+	c := &templatesCaller{impl: impl}
+	if err := InterfaceTemplates.Bind(impl, c.members[:]); err != nil {
 		return nil, err
 	}
-	c := &templatesCaller{impl: impl}
-	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 
@@ -1556,15 +1547,12 @@ func (x valuesHost) Run(ctx context.Context, a *laze.Arena, member uint32, args 
 }
 
 // NewValues returns InterfaceValues as Go code that calls impl. It finds impl's members by name, and compares
-// their func hashes with those of the interface, with laze.Bind.
+// their func hashes with those of the interface. It fails with a *laze.BindError if they don't match.
 func NewValues(impl laze.Implementation) (Values, error) {
-	need := laze.Need{Interface: InterfaceValues, Members: []uint32{0, 1}}
-	bound, err := laze.Bind([]laze.Need{need}, []laze.Implementation{impl})
-	if err != nil {
+	c := &valuesCaller{impl: impl}
+	if err := InterfaceValues.Bind(impl, c.members[:]); err != nil {
 		return nil, err
 	}
-	c := &valuesCaller{impl: impl}
-	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 

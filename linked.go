@@ -27,7 +27,7 @@ type Nodes offsets.Nodes
 func (l *Linked) Nodes() *Nodes { return (*Nodes)(&l.nodes) }
 
 // Type is layout type Index of Linked. Two Types are equal when both fields are. The zero Type, which Lookup
-// returns for a missing name, is no type, and lazejson.Decode and lazeprogram.NewRules panic on it.
+// returns for a missing name, is no type, and every func that takes a Type panics on it.
 type Type struct {
 	Linked *Linked
 	Index  uint32

@@ -172,7 +172,7 @@ func (c *calls) do(a *laze.Arena, s streams, o op) error {
 			}
 		}
 	case o.CheckNames != nil:
-		for _, err := range lazetest.Must(lazeprogram.NewRules(c.names)).Check(a, c.value(o.CheckNames)) {
+		for _, err := range lazetest.Must(lazeprogram.Load(c.names.Linked)).Rules(c.names).Check(a, c.value(o.CheckNames)) {
 			return err
 		}
 	case o.Encode != nil:
@@ -331,7 +331,7 @@ func TestCallsSuite(t *testing.T) {
 	host, _ := l.Interface("host")
 	one, _ := l.Lookup("one")
 	names, _ := l.Lookup("names")
-	rules := lazetest.Must(lazeprogram.NewRules(one))
+	rules := lazetest.Must(lazeprogram.Load(one.Linked)).Rules(one)
 	var set *lazeprogram.Set
 	if suite.Set != nil {
 		var sources []lazeschema.Source
@@ -343,7 +343,7 @@ func TestCallsSuite(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		set = lazetest.Must(lazeprogram.LoadSet(file, pages))
+		set = lazetest.Must(lazetest.Must(lazeprogram.Load(pages)).LoadSet(file))
 	}
 	for _, c := range suite.Cases {
 		t.Run(c.Name, func(t *testing.T) {
@@ -437,7 +437,7 @@ func TestShutArena(t *testing.T) {
 		lazetest.NoDocuments))
 	x, _ := l.Interface("i")
 	one, _ := l.Lookup("one")
-	rules := lazetest.Must(lazeprogram.NewRules(one))
+	rules := lazetest.Must(lazeprogram.Load(one.Linked)).Rules(one)
 	f, _ := x.Member("f")
 	g, _ := x.Member("g")
 	a := lazetest.Arena()

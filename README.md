@@ -73,10 +73,12 @@ import (
 )
 
 func main() {
-	rules, err := lazeprogram.NewRules(hello.TypeUser)
+	// Once. Goroutines share the packages and their rules.
+	packages, err := lazeprogram.Load(&hello.Compiled)
 	if err != nil {
 		log.Fatal(err)
 	}
+	rules := packages.Rules(hello.TypeUser)
 	// Writes {"greeting":"Hello, Ada"}.
 	if err := greet(rules, os.Stdout, strings.NewReader(`{"name": "Ada"}`)); err != nil {
 		log.Fatal(err)
@@ -239,13 +241,14 @@ go tool laze compile --html -t templates -use schema.json -o pages.laze
 //go:embed pages.laze
 var file []byte
 
-// newSite loads the templates, once for all requests.
-func newSite(ctx context.Context) (pages.Pages, error) {
-	set, err := lazeprogram.LoadSet(file, &pages.Compiled)
+// newSite loads the templates, once for all requests. The packages are those of pages.Compiled, which also have the
+// rules of the types that it imports.
+func newSite(ctx context.Context, packages *lazeprogram.Packages) (pages.Pages, error) {
+	set, err := packages.LoadSet(file)
 	if err != nil {
 		return nil, err
 	}
-	// Values that the set imports would need an arena with memory. This set imports none.
+	// Values that the set imports would need an arena with memory to work in. This set imports none.
 	instance, err := lazeprogram.Instantiate(ctx, new(laze.Arena), set)
 	if err != nil {
 		return nil, err

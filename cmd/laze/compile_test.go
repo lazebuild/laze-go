@@ -102,7 +102,11 @@ func TestCompile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := lazeprogram.LoadSet(file, l); err != nil {
+	packages, err := lazeprogram.Load(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := packages.LoadSet(file); err != nil {
 		t.Fatal(err)
 	}
 	breakSet(t, pages)

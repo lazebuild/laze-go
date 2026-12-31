@@ -29,7 +29,7 @@ func _() {
 	_ = map[bool]int{false: 0, api.SchemaHash == "sha256:d7b07f3694fa5f22c18514a5d3a63bb2a0672465e0b5bebdf1cf476fc19be69c": 1}
 }
 
-// The declared types, as lazeprogram.NewRules and a laze.Value take them.
+// The declared types, as laze.Value and lazeprogram's Rules take them.
 var (
 	TypeBook   = laze.Type{Linked: &Compiled, Index: 0}
 	TypeHolder = laze.Type{Linked: &Compiled, Index: 1}
@@ -413,15 +413,12 @@ func (x packerHost) Run(ctx context.Context, a *laze.Arena, member uint32, args 
 }
 
 // NewPacker returns InterfacePacker as Go code that calls impl. It finds impl's members by name, and compares
-// their func hashes with those of the interface, with laze.Bind.
+// their func hashes with those of the interface. It fails with a *laze.BindError if they don't match.
 func NewPacker(impl laze.Implementation) (Packer, error) {
-	need := laze.Need{Interface: InterfacePacker, Members: []uint32{0}}
-	bound, err := laze.Bind([]laze.Need{need}, []laze.Implementation{impl})
-	if err != nil {
+	c := &packerCaller{impl: impl}
+	if err := InterfacePacker.Bind(impl, c.members[:]); err != nil {
 		return nil, err
 	}
-	c := &packerCaller{impl: impl}
-	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 

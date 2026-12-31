@@ -69,7 +69,7 @@ func _() { _ = map[bool]int{false: 0, {{ galias(m.alias) }}.SchemaHash == "{{ m.
     {% end %}
     {% if anydecl() != "" %}
 
-// The declared types, as lazeprogram.NewRules and a laze.Value take them.
+// The declared types, as laze.Value and lazeprogram's Rules take them.
 var (
         {% for i, k in decls %}
             {% if !(gen.input.layout.types[i].kind in ["rule", "interface", "world"]) %}

@@ -23,9 +23,8 @@ const slack = 32
 
 // render is where a render writes.
 type render struct {
-	out     io.Writer       // its sink of output
-	reports laze.Values     // its sink of reports, or nil if it has none
-	set     program.Program // the program of the set, which has the places of its instructions
+	out     io.Writer   // its sink of output
+	reports laze.Values // its sink of reports, or nil if it has none
 }
 
 // hold starts to hold the output as the value of a call, and returns where it starts in the piece. The first call takes
@@ -157,7 +156,7 @@ func (m *machine) emit(esc program.Escaper, v slot, pc int) bool {
 func (m *machine) report(filter lazehtml.Filter, at uint32) bool {
 	m.lend()
 	a, top := m.arenas[self], m.a.Len()
-	label, line, col := sourceAt(m.render.set, at)
+	label, line, col := sourceAt(m.r.p.view, at)
 	r, err := lazehtml.NewReport(a)
 	if !m.fail(err == nil) {
 		return false
@@ -315,7 +314,7 @@ func (m *machine) jsonValue(s slot) bool {
 // first. If the text is too large for that and the output streams, the codec runs again to find an error, and then to
 // write. The object pays for one run, once it has no error.
 func (m *machine) jsonObject(s slot) bool {
-	v := m.r.b.typeOf(s.a()).At(laze.View{Arena: m.arenas[s.mem()], Offset: uint32(s.b)})
+	v := m.r.typeOf(s.a()).At(laze.View{Arena: m.arenas[s.mem()], Offset: uint32(s.b)})
 	start := m.hold()
 	text := m.room()
 	steps, err := m.marshal(text, v)
@@ -355,7 +354,7 @@ func (m *machine) marshal(w io.Writer, v laze.Value) (steps uint64, err error) {
 // spanAt returns the position in the set's sources of the instruction at pc of func fn, by binary search of the
 // func's spans.
 func (m *machine) spanAt(fn, pc uint32) uint32 {
-	spans := m.render.set.Funcs().At(fn).Spans()
+	spans := m.r.p.view.Funcs().At(fn).Spans()
 	k := last(spans.Len()/2, func(k uint32) bool { return spans.At(2*k) <= pc })
 	return spans.At(2*k + 1)
 }
@@ -422,7 +421,7 @@ func (m *machine) errorText(e slot) string {
 	case program.ErrorCaseUnset:
 		t := uint32(e.b >> 32)
 		var buf [4]byte
-		name := func(i uint32) string { return htmlescape.Quote(m.text(m.r.b.name(t, i), &buf)) }
+		name := func(i uint32) string { return htmlescape.Quote(m.text(m.r.nodes[t].names[i], &buf)) }
 		return "case " + name(e.a()) + " isn't set, the value is " + name(uint32(e.b))
 	case program.ErrorNoneDereference:
 		return "optional.none() dereference"

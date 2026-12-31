@@ -17,6 +17,7 @@ import (
 	"laze.build/laze/examples/hello/gen/hello"
 	"laze.build/laze/internal/arena"
 	"laze.build/laze/internal/lazetest"
+	"laze.build/laze/lazehtml"
 	"laze.build/laze/lazejson"
 	"laze.build/laze/lazeprogram"
 	"laze.build/laze/lazeschema"
@@ -103,11 +104,7 @@ func loadSetIn(t testing.TB, mode lazeschema.Mode, docs map[string][]byte, doc, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	set, err := lazeprogram.LoadSet(file, l)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return l, set
+	return l, lazetest.Must(lazetest.Must(lazeprogram.Load(l)).LoadSet(file))
 }
 
 // answer is host code that runs the members of an interface.
@@ -219,7 +216,7 @@ func TestArenaIsAllTheMemory(t *testing.T) {
 	}))
 	sets := chain(t, "xxxx", "a{{ ui.ui.pad() }}{{ size(ui.ui.pad()) }}")
 
-	rules := lazetest.Must(lazeprogram.NewRules(hello.TypeUser))
+	rules := lazetest.Must(lazeprogram.Load(hello.TypeUser.Linked)).Rules(hello.TypeUser)
 	user := lazetest.Must(hello.NewUser(lazetest.Arena()))
 	const json = `{"name":"Ada Lovelace"}`
 	reader := strings.NewReader("")
@@ -422,8 +419,8 @@ func TestCallsHoldWhatTheArenaAllows(t *testing.T) {
 	}
 }
 
-// A render of HTML without a sink of reports drops them, also those of a set it calls.
-func TestNoReports(t *testing.T) {
+// The sink of reports of a render of HTML also gets those of a set that it calls. Without a sink, they are dropped.
+func TestReportsOfACall(t *testing.T) {
 	docs := map[string][]byte{"example:ui": []byte(`{"$schema":"laze:schema","$package":"example:ui","$use":{"html":"laze:html"},
 		"ui":{"$type":"interface","link":{"$type":"func","params":{"to":"string","out":{"$type":"sink","of":"html.html"},"reports":{"$type":"sink","of":"html.report"}}}},
 		"w":{"$type":"world","exports":["ui"]}}`)}
@@ -434,9 +431,19 @@ func TestNoReports(t *testing.T) {
 	link, _ := lazetest.Must(lazeprogram.Instantiate(context.Background(), lazetest.Arena(), set)).Export("ui")
 	_, set = loadSetIn(t, lazeschema.HTML, docs, top, `{% define main %}<p>{{ ui.ui.link('javascript:x') }}</p>{% end %}`)
 	e, _ := lazetest.Must(lazeprogram.Instantiate(context.Background(), lazetest.Arena(), set, link)).Export("top")
-	var out strings.Builder
-	if err := render(e, lazetest.Arena(), laze.Arg{Stream: &out}); err != nil || out.String() != `<p><a href="about:invalid#laze"></a></p>` {
-		t.Errorf("%q, %v", &out, err)
+	reported := ""
+	for _, args := range [][]laze.Arg{{{}}, {{}, {Stream: laze.ValuesFunc(func(r lazehtml.Report) error {
+		reported = r.String()
+		return nil
+	})}}} {
+		var out strings.Builder
+		args[0].Stream = &out
+		if err := render(e, lazetest.Arena(), args...); err != nil || out.String() != `<p><a href="about:invalid#laze"></a></p>` {
+			t.Errorf("%q, %v", &out, err)
+		}
+	}
+	if !strings.HasPrefix(reported, "s.tmpl:1:") {
+		t.Errorf("the report is %q", reported)
 	}
 }
 
@@ -595,38 +602,42 @@ func TestArgumentAfterACall(t *testing.T) {
 	}
 }
 
-// Code behind a value that an instance imports can't reach what the arena holds, during Instantiate or after.
-func TestInstantiateGuardsTheArena(t *testing.T) {
-	pkg, set := loadSet(t, nil, `{"$schema":"laze:schema","$package":"example:set",
-		"h":{"$type":"interface","name":"string"},
+// Instantiate works in an arena as a call does: the code of a value can't drop what the arena holds, and nothing of it
+// stays. The instance does not need the arena after that.
+func TestInstantiateGivesTheArenaBack(t *testing.T) {
+	_, set := loadSet(t, nil, `{"$schema":"laze:schema","$package":"example:set",
+		"h":{"$type":"interface","name":"string","greeting":"string"},
 		"page":{"$type":"interface","main":{"$type":"func","params":{"out":{"$type":"sink","of":"u8"}}}},
-		"web":{"$type":"world","imports":["h"],"exports":["page"]}}`, "{% define main %}{{ h.name }}{% end %}")
-	h, _ := pkg.Interface("h")
+		"web":{"$type":"world","imports":["h"],"exports":["page"]}}`, "{% define main %}{{ h.greeting }}, {{ h.name }}{% end %}")
+	// The host has a later version of the interface, whose members are at other indexes.
+	h, _ := lazetest.Must(lazetest.Build(`{"$schema":"laze:schema","$package":"example:set",
+		"h":{"$type":"interface","age":"u8","greeting":"string","name":"string"}}`, lazetest.NoDocuments)).Interface("h")
 	a := laze.NewArena(make([]byte, 1<<10), 1<<10)
 	mine, end := lazetest.Must(a.NewString("mine")), a.Len()
-	var kept *laze.Arena
-	in, err := lazeprogram.Instantiate(context.Background(), a, set, &fn{h, func(own *laze.Arena, _ uint32, _ []laze.Arg) (uint64, error) {
-		kept = own
-		if a.Reset(); a.Len() != end {
-			t.Error("a reset of the given arena dropped its values")
-		}
-		if _, err := a.NewString("x"); !errors.Is(err, laze.ErrTooLarge) {
-			t.Errorf("the given arena had room: %v", err)
-		}
-		return text(own, mine.String()+" too")
+	in, err := lazeprogram.Instantiate(context.Background(), a, set, &fn{h, func(a *laze.Arena, member uint32, _ []laze.Arg) (uint64, error) {
+		a.Reset()
+		return text(a, []string{1: "Hello", 2: "Ada"}[member])
 	}})
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || a.Len() != end || mine.String() != "mine" {
+		t.Fatalf("%v, the arena ends at %d, and before at %d, and mine is %q", err, a.Len(), end, mine)
 	}
-	next := lazetest.Must(a.NewString("next"))
-	kept.Reset()
-	if _, err := kept.NewString("late"); !errors.Is(err, laze.ErrTooLarge) {
-		t.Errorf("the arena of the import had room after Instantiate: %v", err)
+	// The name, which the program has first, is a value of the arena when the greeting fails.
+	failure := errors.New("no greeting")
+	_, err = lazeprogram.Instantiate(context.Background(), a, set, &fn{h, func(a *laze.Arena, member uint32, _ []laze.Arg) (uint64, error) {
+		if member == 1 {
+			return 0, failure
+		}
+		return text(a, "Ada")
+	}})
+	if !errors.Is(err, failure) || a.Len() != end {
+		t.Errorf("%v, the arena ends at %d, and before at %d", err, a.Len(), end)
 	}
+	a.Reset()
+	lazetest.Must(a.NewString(strings.Repeat("x", 500)))
 	e, _ := in.Export("page")
 	var out strings.Builder
-	if err := render(e, a, laze.Arg{Stream: &out}); err != nil || out.String() != "mine too" || mine.String()+next.String() != "minenext" {
-		t.Errorf("%q, %q and %q, %v", &out, mine, next, err)
+	if err := render(e, a, laze.Arg{Stream: &out}); err != nil || out.String() != "Hello, Ada" {
+		t.Errorf("%q, %v", &out, err)
 	}
 }
 
@@ -725,7 +736,7 @@ func TestInstanceAndRequestsShareAnArena(t *testing.T) {
 // While a loop over violations is paused, its arena has no room, and a call that ends then panics.
 func TestInterleavedChecks(t *testing.T) {
 	a := lazetest.Arena()
-	rules := lazetest.Must(lazeprogram.NewRules(hello.TypeUser))
+	rules := lazetest.Must(lazeprogram.Load(hello.TypeUser.Linked)).Rules(hello.TypeUser)
 	user := lazetest.Must(hello.NewUser(lazetest.Arena())).VALUE()
 	next, stop := iter.Pull2(rules.Check(a, user))
 	first, _, _ := next()

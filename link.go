@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -542,21 +541,8 @@ func (e *CallError) Error() string {
 
 func (e *CallError) Unwrap() error { return e.Err }
 
-// Need is an interface that a unit imports, and the members of it that the unit uses.
-type Need struct {
-	Interface Interface
-	Members   []uint32
-}
-
-// Bound is the implementation that Bind found for a Need, and the index in its interface of each
-// member that the need uses, in the need's order.
-type Bound struct {
-	Implementation Implementation
-	Members        []uint32
-}
-
-// BindError is why Bind failed. Code is "missing_interface", "duplicate_interface",
-// "unused_interface", "missing_func" or "incompatible_func"
+// BindError is why implementations don't match the interfaces that a unit imports. Code is "missing_interface",
+// "duplicate_interface", "unused_interface", "missing_func" or "incompatible_func"
 // (laze spec/interface.md Instantiate). Member is set for missing_func and incompatible_func.
 type BindError struct {
 	Code, Package, Interface, Member string
@@ -570,56 +556,54 @@ func (e *BindError) Error() string {
 	return s
 }
 
-// Bind matches the interfaces that a unit imports to the implementations given, and finds the
-// members it uses in them (laze spec/interface.md Instantiate). The result is in the order of
-// imports. An import takes the one implementation whose interface has the same package name,
-// compatibility line and name. Each member that it uses must be in that interface, with an equal
-// func hash. A failure is a *BindError.
-func Bind(imports []Need, given []Implementation) ([]Bound, error) {
-	used := make([]bool, len(given))
-	bound := make([]Bound, 0, len(imports))
-	for _, need := range imports {
-		want := need.Interface
-		key, name := lineOf(want.Package()), want.Name()
-		fail := func(code, member string) error {
-			return &BindError{code, want.Package(), name, member}
+// Find returns the index in given of the implementation of x, an interface that a unit imports: the one whose interface
+// has the same package name, compatibility line and name (laze spec/interface.md Instantiate). It fails with a
+// *BindError if there is none, or more than one.
+func (x Interface) Find(given []Implementation) (int, error) {
+	key, name, found := lineOf(x.Package()), x.Name(), -1
+	for i, g := range given {
+		y := g.Interface()
+		if lineOf(y.Package()) != key || y.Name() != name {
+			continue
 		}
-		found := -1
-		for i, g := range given {
-			x := g.Interface()
-			if lineOf(x.Package()) != key || x.Name() != name {
-				continue
-			}
-			if found >= 0 {
-				return nil, fail("duplicate_interface", "")
-			}
-			found = i
+		if found >= 0 {
+			return 0, &BindError{"duplicate_interface", x.Package(), name, ""}
 		}
-		if found < 0 {
-			return nil, fail("missing_interface", "")
-		}
-		used[found] = true
-		impl := given[found]
-		theirs := impl.Interface()
-		members := make([]uint32, len(need.Members))
-		for k, m := range need.Members {
-			mine := want.MemberName(m)
-			j, ok := theirs.Member(mine)
-			if !ok {
-				return nil, fail("missing_func", mine)
-			}
-			if !bytes.Equal(theirs.Hash(j), want.Hash(m)) {
-				return nil, fail("incompatible_func", mine)
-			}
-			members[k] = j
-		}
-		bound = append(bound, Bound{impl, members})
+		found = i
 	}
-	if i := slices.Index(used, false); i >= 0 {
-		x := given[i].Interface()
-		return nil, &BindError{"unused_interface", x.Package(), x.Name(), ""}
+	if found < 0 {
+		return 0, &BindError{"missing_interface", x.Package(), name, ""}
 	}
-	return bound, nil
+	return found, nil
+}
+
+// MemberIn returns the index in y, the interface of an implementation of x, of the member of x that is member i there.
+// It fails with a *BindError if y has none of its name, or one of another func hash.
+func (x Interface) MemberIn(y Interface, i uint32) (uint32, error) {
+	name := x.MemberName(i)
+	j, ok := y.Member(name)
+	if !ok {
+		return 0, &BindError{"missing_func", x.Package(), x.Name(), name}
+	}
+	if !bytes.Equal(y.Hash(j), x.Hash(i)) {
+		return 0, &BindError{"incompatible_func", x.Package(), x.Name(), name}
+	}
+	return j, nil
+}
+
+// Bind sets each of members, one for each member of x, to its index in the interface of impl. It fails with a
+// *BindError if impl is not an implementation of x.
+func (x Interface) Bind(impl Implementation, members []uint32) error {
+	if _, err := x.Find([]Implementation{impl}); err != nil {
+		return err
+	}
+	for i := range members {
+		var err error
+		if members[i], err = x.MemberIn(impl.Interface(), uint32(i)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // line is the key a build selects a package by: its name, and the compatibility line of its

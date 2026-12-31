@@ -136,21 +136,15 @@ func TestTemplateSuite(t *testing.T) {
 func TestCompiledTemplateSuite(t *testing.T) {
 	var suite struct {
 		Bundles []lazetest.Bundle
-		Sets    []struct {
-			Name, Program string
-			Bundles       []int
-		}
-		Cases []templateCase
+		Sets    []struct{ Name, Program string }
+		Cases   []templateCase
 	}
 	lazetest.ReadSuite(t, "program/template.json", &suite)
-	ls := lazetest.LinkBundles(t, suite.Bundles)
+	// One load serves every set.
+	packages := lazetest.Must(lazeprogram.Load(lazetest.LinkBundles(t, suite.Bundles)...))
 	sets := map[string]*compiled{}
 	for _, s := range suite.Sets {
-		var packages []*laze.Linked
-		for _, i := range s.Bundles {
-			packages = append(packages, ls[i])
-		}
-		sets[s.Name] = &compiled{set: lazetest.Must(lazeprogram.LoadSet(lazetest.Unhex(t, s.Program), packages...))}
+		sets[s.Name] = &compiled{set: lazetest.Must(packages.LoadSet(lazetest.Unhex(t, s.Program)))}
 	}
 	for i, c := range suite.Cases {
 		got, want := run(t, func(name string) *compiled { return sets[name] }, &c), c.want()
@@ -251,11 +245,7 @@ func compileSet(t *testing.T, docs map[string][]byte, s *templateSet) *compiled 
 	if err != nil {
 		return &compiled{err: err}
 	}
-	set, err := lazeprogram.LoadSet(file, l)
-	if err != nil {
-		t.Fatalf("a set that compiled: %v", err)
-	}
-	return &compiled{set: set}
+	return &compiled{set: lazetest.Must(lazetest.Must(lazeprogram.Load(l)).LoadSet(file))}
 }
 
 // run runs case c, whose sets compile gives by name.

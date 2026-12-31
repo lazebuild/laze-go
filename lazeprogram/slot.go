@@ -39,7 +39,7 @@ const (
 const (
 	spaceMems    = 10 // memories 0 to 9 of a run: memory i is space i
 	spaceInline  = 10 // the slot itself, little-endian in the low 32 bits of b
-	spaceProgram = 11 // the program arena of loaded bundle 0; bundle k's is 11 + k
+	spaceProgram = 11 // the program's arena of package 0; that of package k is 11 + k
 )
 
 // header is the bit of the mark of a list or map in memory that says the low half of b is the
@@ -145,7 +145,7 @@ const (
 	stopNone    uint8 = iota
 	stopCost          // the arena has no steps left
 	stopArena         // the arena has no room for what the run needs
-	stopCall          // member m.host of a set's hosts, called at m.pos, failed with m.code and m.msg
+	stopCall          // the host call that m.paused has failed with m.code and m.msg
 	stopRender        // a render stopped with m.msg at the instruction running
 	stopRefused       // a sink failed with m.err, or a check's caller took no more violations
 )

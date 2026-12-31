@@ -71,7 +71,7 @@ func (t *models) at(ty uint32) node {
 
 // count returns the node count of ty's schema.
 func (t *models) count(ty uint32) uint32 {
-	return uint32(len(t.s[ty>>slotShift].Nodes().List) / offsets.SizeofNode)
+	return (*offsets.Nodes)(t.s[ty>>slotShift].Nodes()).Len()
 }
 
 // child returns node i of n's schema, dereferenced. That is the node itself for a data node, and

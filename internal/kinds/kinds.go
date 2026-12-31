@@ -22,7 +22,7 @@ var file []byte
 // Compiled is this package, compiled and linked to its imports.
 var Compiled = laze.Link(file, nil)
 
-// The declared types, as lazeprogram.NewRules and a laze.Value take them.
+// The declared types, as laze.Value and lazeprogram's Rules take them.
 var (
 	TypeAges    = laze.Type{Linked: &Compiled, Index: 0}
 	TypeBag     = laze.Type{Linked: &Compiled, Index: 1}

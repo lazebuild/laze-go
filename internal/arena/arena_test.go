@@ -77,7 +77,13 @@ func TestAllocZeroesStale(t *testing.T) {
 }
 
 func TestNoMemory(t *testing.T) {
-	for _, a := range []*Arena{{}, arenaOf(0), arenaOf(7), arenaOf(8), Open(make([]byte, 16))} {
+	full := Open(make([]byte, 16))
+	full.Truncate(0)
+	full.Reset()
+	if full.Len() != 16 {
+		t.Errorf("an open arena ends at %d after a reset", full.Len())
+	}
+	for _, a := range []*Arena{{}, arenaOf(0), arenaOf(7), arenaOf(8), full} {
 		if _, ok := a.Alloc(1, 1); ok {
 			t.Errorf("alloc in %d bytes", len(a.Buf()))
 		}

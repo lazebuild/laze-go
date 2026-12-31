@@ -18,10 +18,12 @@ import (
 //go:generate go run laze.build/laze/cmd/laze gen -t ../../templates/go -D importPath=laze.build/laze/examples/hello/gen -o gen schema.json
 
 func main() {
-	rules, err := lazeprogram.NewRules(hello.TypeUser)
+	// Once. Goroutines share the packages and their rules.
+	packages, err := lazeprogram.Load(&hello.Compiled)
 	if err != nil {
 		log.Fatal(err)
 	}
+	rules := packages.Rules(hello.TypeUser)
 	// Writes {"greeting":"Hello, Ada"}.
 	if err := greet(rules, os.Stdout, strings.NewReader(`{"name": "Ada"}`)); err != nil {
 		log.Fatal(err)

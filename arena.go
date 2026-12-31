@@ -75,12 +75,13 @@ func NewArena(memory []byte, steps uint64) *Arena {
 	return &a
 }
 
-// OpenArena returns a full arena whose bytes are b, of less than 4 GiB, such as those a value was sent as.
+// OpenArena returns an arena whose values are b, of less than 4 GiB, such as those a value was sent as. They stay, and
+// nothing can be added.
 func OpenArena(b []byte) *Arena { return (*Arena)(arena.Open(b)) }
 
 func (a *Arena) in() *arena.Arena { return (*arena.Arena)(a) }
 
-// Reset drops the values of the arena, for the next request, and gives back the steps that NewArena gave it.
+// Reset empties the arena, for the next request, and gives back the steps that NewArena gave it.
 // In code that is called, it drops only what that code added, and gives no steps back.
 func (a *Arena) Reset() { a.in().Reset() }
 

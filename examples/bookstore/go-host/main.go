@@ -51,10 +51,11 @@ func main() {
 		}
 		guests = append(guests, guest{filepath.Base(p), store})
 	}
-	rules, err := lazeprogram.NewRules(bookstore.TypeGetBookRequest)
+	packages, err := lazeprogram.Load(&bookstore.Compiled)
 	if err != nil {
 		log.Fatal(err)
 	}
+	rules := packages.Rules(bookstore.TypeGetBookRequest)
 
 	// A request takes at most 1 MiB and 2^20 steps, and 2^6 more for each byte, also a hostile one.
 	a := laze.NewArena(make([]byte, 1<<20), 65<<20)

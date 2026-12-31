@@ -30,7 +30,7 @@ func _() {
 	_ = map[bool]int{false: 0, html.SchemaHash == "sha256:ccbce519c7736f5585a91f9e9b142f484cedf06ac863fc4a34ab9c3bdd4d1a6c": 1}
 }
 
-// The declared types, as lazeprogram.NewRules and a laze.Value take them.
+// The declared types, as laze.Value and lazeprogram's Rules take them.
 var (
 	TypeBook   = laze.Type{Linked: &Compiled, Index: 0}
 	TypeFormat = laze.Type{Linked: &Compiled, Index: 2}
@@ -311,15 +311,12 @@ func (x catalogHost) Run(ctx context.Context, a *laze.Arena, member uint32, args
 }
 
 // NewCatalog returns InterfaceCatalog as Go code that calls impl. It finds impl's members by name, and compares
-// their func hashes with those of the interface, with laze.Bind.
+// their func hashes with those of the interface. It fails with a *laze.BindError if they don't match.
 func NewCatalog(impl laze.Implementation) (Catalog, error) {
-	need := laze.Need{Interface: InterfaceCatalog, Members: []uint32{0, 1, 2, 3, 4, 5, 6, 7}}
-	bound, err := laze.Bind([]laze.Need{need}, []laze.Implementation{impl})
-	if err != nil {
+	c := &catalogCaller{impl: impl}
+	if err := InterfaceCatalog.Bind(impl, c.members[:]); err != nil {
 		return nil, err
 	}
-	c := &catalogCaller{impl: impl}
-	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 

@@ -33,14 +33,13 @@ func span(n *node, mem []byte, off uint32) (uint32, uint32) {
 	return u32At(mem, off), u32At(mem, off+4)
 }
 
-// read returns the slot of the value of global id t at off in memory k, which validated. Each box
+// read returns the slot of the value of node t at off in memory k, which validated. Each box
 // and option it follows costs a step, paid before it is followed. An option that is set adds one
 // to somes, and one more than a slot counts stops the run with cost_limit (spec/program.md Reading
 // from memory). With bits an enum or char reads as its bits, a uint, as equality compares the
 // fields of objects.
 func (m *machine) read(k uint8, t, off uint32, bits bool) (slot, bool) {
-	t = m.r.b.data[t]
-	n := &m.r.b.nodes[t]
+	n := &m.r.nodes[t]
 	if n.kind == layout.NodeKindBox || n.kind == layout.NodeKindOption {
 		return m.readIn(k, t, off, bits)
 	}
@@ -49,10 +48,10 @@ func (m *machine) read(k uint8, t, off uint32, bits bool) (slot, bool) {
 
 // readIn is read of a box or an option.
 func (m *machine) readIn(k uint8, t, off uint32, bits bool) (slot, bool) {
-	b, mem := m.r.b, m.mems[k]
+	mem := m.mems[k]
 	var somes uint16
 	for {
-		n := &b.nodes[t]
+		n := &m.r.nodes[t]
 		some := n.kind == layout.NodeKindOption
 		switch {
 		case some && disc(n, mem, off) == 0:
@@ -73,7 +72,7 @@ func (m *machine) readIn(k uint8, t, off uint32, bits bool) (slot, bool) {
 		} else {
 			off = u32At(mem, off)
 		}
-		t = b.elem(t)
+		t = n.elem
 	}
 }
 
@@ -82,11 +81,10 @@ func (m *machine) readIn(k uint8, t, off uint32, bits bool) (slot, bool) {
 // it gives: those of the boxes and options around it, and a list's or map's pointer and length. It
 // pays nothing, because it reads for a caller outside a run, or a value the run has paid to read.
 func (m *machine) peek(k uint8, t, off uint32) (s slot, somes, around uint32) {
-	b, mem := m.r.b, m.mems[k]
-	t = b.data[t]
-	around = b.nodes[t].size
+	mem := m.mems[k]
+	around = m.r.nodes[t].size
 	for {
-		n := &b.nodes[t]
+		n := &m.r.nodes[t]
 		some := n.kind == layout.NodeKindOption
 		switch {
 		case some && disc(n, mem, off) == 0:
@@ -98,12 +96,12 @@ func (m *machine) peek(k uint8, t, off uint32) (s slot, somes, around uint32) {
 			}
 			return s, somes, around
 		}
-		t = b.elem(t)
+		t = n.elem
 		if some {
 			somes++
 			off += n.align
 		} else {
-			around += b.nodes[t].size
+			around += m.r.nodes[t].size
 			off = u32At(mem, off)
 		}
 	}
@@ -169,13 +167,9 @@ func (m *machine) valueAt(k uint8, n *node, t, off uint32, bits bool) slot {
 	case bits && (n.kind == layout.NodeKindEnum || n.kind == layout.NodeKindChar):
 		return uintSlot(le(mem, off, n.size))
 	case n.kind == layout.NodeKindEnum:
-		d := disc(n, mem, off)
-		if d >= n.length {
-			panic("lazeprogram: an enum's case out of range")
-		}
-		return m.r.b.name(t, d)
+		return n.names[disc(n, mem, off)]
 	case n.kind == layout.NodeKindList && n.length > 0:
-		return mk(kindListMem, k<<1, 0, n.length, uint64(m.r.b.elem(t))<<32|uint64(off))
+		return mk(kindListMem, k<<1, 0, n.length, uint64(n.elem)<<32|uint64(off))
 	}
 	return decode(mem, k, n.load, n.loadTy, off)
 }
@@ -193,7 +187,7 @@ func (m *machine) text(s slot, buf *[4]byte) []byte {
 	case sp == m.r.p.space:
 		mem = m.r.p.mem
 	default:
-		mem = m.r.b.programs[sp-spaceProgram].mem
+		mem = m.r.programs[sp-spaceProgram].mem
 	}
 	return mem[off : off+n : off+n]
 }
@@ -221,15 +215,15 @@ func (m *machine) items(v slot) slot {
 	case kindMapBuilt:
 		return mk(kindListBuilt, 0, 0, 2, v.b+1)
 	}
-	b := m.r.b
-	start := m.start(v)
-	e := uint32(v.b >> 32)
-	t, offset := e, uint32(0)
+	at := m.start(v)
+	n := &m.r.nodes[v.b>>32]
+	size := n.size
 	if v.kind() == kindMapMem {
-		t, offset = b.field(e, 0)
+		key := n.fields[0]
+		at += key.offset
+		n = &m.r.nodes[key.node]
 	}
-	n := &b.nodes[t]
-	return mk(kindListMem, uint8(n.load), uint16(v.mem()), b.nodes[e].size, uint64(n.loadTy)<<32|uint64(start+offset))
+	return mk(kindListMem, uint8(n.load), uint16(v.mem()), size, uint64(n.loadTy)<<32|uint64(at))
 }
 
 // next returns item i of a loop's items, paid for as read pays.
@@ -243,7 +237,7 @@ func (m *machine) next(items slot, i uint32) (slot, bool) {
 // elem returns the type of the elements of a list in memory, and the offset of element i.
 func (m *machine) elem(l slot, i uint32) (uint32, uint32) {
 	t := uint32(l.b >> 32)
-	return t, m.start(l) + i*m.r.b.nodes[t].size
+	return t, m.start(l) + i*m.r.nodes[t].size
 }
 
 // start returns where the elements of the list or map in memory l start, read from its header if
@@ -279,8 +273,8 @@ func (m *machine) value(mp slot, i uint32) (slot, bool) {
 // in memory.
 func (m *machine) part(mp slot, i, part uint32) (uint32, uint32) {
 	e, off := m.elem(mp, i)
-	t, o := m.r.b.field(e, part)
-	return t, off + o
+	f := m.r.nodes[e].fields[part]
+	return f.node, off + f.offset
 }
 
 // find returns the entry of key k in the map mp. The keys of a map are of one kind, and a number k is

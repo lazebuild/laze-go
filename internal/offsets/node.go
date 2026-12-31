@@ -125,6 +125,9 @@ func NodesOf(mem []byte, off uint32) Nodes {
 	return Nodes{mem, mem[le32(types):][:le32(types[4:])*SizeofNode]}
 }
 
+// Len returns the number of nodes.
+func (s *Nodes) Len() uint32 { return uint32(len(s.List) / SizeofNode) }
+
 // At returns node i.
 func (s *Nodes) At(i uint32) *Node { return (*Node)(s.List[i*SizeofNode:]) }
 

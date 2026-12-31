@@ -27,7 +27,7 @@ type Call struct {
 // Enter starts a call, which has to end with a deferred Leave. It returns nil if that would be more than MaxDepth
 // deep, or if the arena is shut.
 func (a *Arena) Enter() *Call {
-	if a.outside+a.depth == MaxDepth || a.shut != 0 {
+	if a.depth == MaxDepth || a.shut != 0 {
 		return nil
 	}
 	if int(a.depth) == len(a.calls) {
@@ -63,16 +63,4 @@ func (a *Arena) Shut(f func() error) error {
 	a.shut, a.hi = a.hi, a.lo
 	defer func() { a.shut, a.hi = 0, a.shut }()
 	return f()
-}
-
-// Sub runs f with an empty arena over the free bytes, which has the steps of a, and whose calls nest as if they
-// were in a. Meanwhile a is shut. After it, code that kept sub finds no room there.
-func (a *Arena) Sub(f func(sub *Arena) error) error {
-	sub := Make(a.Free(), a.steps)
-	sub.outside = a.outside + a.depth
-	defer func() {
-		a.steps = min(a.steps, sub.steps)
-		sub = Arena{}
-	}()
-	return a.Shut(func() error { return f(&sub) })
 }

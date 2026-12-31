@@ -107,7 +107,7 @@ func everyOp(t *testing.T) []op {
 		}})
 	}
 	ty, _ := lazetest.Must(lazetest.Build(doc, lazetest.NoDocuments)).Lookup("tree")
-	rules := lazetest.Must(lazeprogram.NewRules(ty))
+	rules := lazetest.Must(lazeprogram.Load(ty.Linked)).Rules(ty)
 	tree := `{"n":1,"next":[]}`
 	for i := range 30 {
 		tree = fmt.Sprintf(`{"n":%d,"next":[{"n":3,"next":[]},%s,{"n":12,"next":[]}]}`, i%4, tree)
@@ -298,7 +298,7 @@ func TestLinearWork(t *testing.T) {
 func TestNestedOperations(t *testing.T) {
 	x := lazetest.Must(lazetest.Build(`{"$schema":"laze:schema","$package":"example:case","s":{"$type":"record","s":"string","$rules":[{"id":"r","expression":"this.s == 'x'"}]}}`, lazetest.NoDocuments))
 	ty, _ := x.Lookup("s")
-	rules := lazetest.Must(lazeprogram.NewRules(ty))
+	rules := lazetest.Must(lazeprogram.Load(ty.Linked)).Rules(ty)
 	value := decode(t, ty, `{"s":"abc"}`)
 	type code = func(a *laze.Arena) error
 	var inner []code // what the host code of each render that is open runs

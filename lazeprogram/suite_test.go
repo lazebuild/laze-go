@@ -1,6 +1,7 @@
 package lazeprogram
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 
 	"laze.build/laze"
 	"laze.build/laze/internal/lazetest"
+	"laze.build/laze/internal/program"
 )
 
 // programCase is a case of laze/conformance/program, which its README.md describes. It is a load of
@@ -105,14 +107,16 @@ func TestProgramSuite(t *testing.T) {
 		if err := json.Unmarshal(data, &suite); err != nil {
 			t.Fatal(err)
 		}
+		// One load serves every case.
 		ls := lazetest.LinkBundles(t, suite.Bundles)
+		packages := lazetest.Must(Load(ls...))
 		for i, c := range suite.Cases {
 			n++
 			var msg string
 			if c.File != "" {
 				msg = loadCase(t, &c)
 			} else {
-				msg = runCase(t, ls[c.Bundle], &c)
+				msg = runCase(t, packages, ls[c.Bundle], &c)
 			}
 			if msg != "" {
 				if fails++; fails <= 50 {
@@ -141,7 +145,7 @@ func loadCase(t *testing.T, c *programCase) (msg string) {
 }
 
 // runCase runs c and returns how it disagrees with the suite, or "".
-func runCase(t *testing.T, l *laze.Linked, c *programCase) string {
+func runCase(t *testing.T, packages *Packages, l *laze.Linked, c *programCase) string {
 	ty, ok := l.Lookup(c.Type)
 	if !ok {
 		t.Fatalf("no type %s", c.Type)
@@ -149,10 +153,7 @@ func runCase(t *testing.T, l *laze.Linked, c *programCase) string {
 	raw := lazetest.Unhex(t, c.Arena)
 	v := ty.At(laze.View{Arena: laze.OpenArena(raw), Offset: c.Root})
 	memory := make([]byte, 1<<20)
-	r, err := NewRules(ty)
-	if err != nil {
-		t.Fatal(err)
-	}
+	r := packages.Rules(ty)
 	got, err := runCheck(r, memory, c.Limits.steps(), v)
 	if err != nil {
 		return err.Error()
@@ -179,4 +180,87 @@ func runCase(t *testing.T, l *laze.Linked, c *programCase) string {
 		}
 	}
 	return ""
+}
+
+// TestBindSuite runs laze/conformance/interfaces/bind.json, which its README.md describes, with a set whose program
+// imports the interfaces of a case and calls their members.
+func TestBindSuite(t *testing.T) {
+	type ref struct {
+		Schema    int
+		Interface string
+		Members   []string
+	}
+	var suite struct {
+		Schemas []string
+		Cases   []struct {
+			Name           string
+			Imports, Given []ref
+			Bound          [][]uint32
+			Error          *laze.BindError
+		}
+	}
+	lazetest.ReadSuite(t, "interfaces/bind.json", &suite)
+	var linked []*laze.Linked
+	for _, doc := range suite.Schemas {
+		linked = append(linked, lazetest.Must(lazetest.Build(doc, lazetest.NoDocuments)))
+	}
+	packages := lazetest.Must(Load(linked...))
+	for _, c := range suite.Cases {
+		a := lazetest.Arena()
+		p := lazetest.Must(program.NewProgram(a))
+		p.SetVersion(Version)
+		links := lazetest.Must(program.NewStringList(a, uint32(len(c.Imports))))
+		imports := lazetest.Must(program.NewImportList(a, uint32(len(c.Imports))))
+		var members [][2]uint32 // the import and the member of each func
+		for k, r := range c.Imports {
+			l := linked[r.Schema]
+			links.Set(uint32(k), lazetest.Must(a.NewString(l.Hash)))
+			x, _ := l.Interface(r.Interface)
+			imports.At(uint32(k)).SetLink(uint32(k) + 1)
+			imports.At(uint32(k)).SetInterface(x.Index)
+			for _, name := range r.Members {
+				member, _ := x.Member(name)
+				members = append(members, [2]uint32{uint32(k), member})
+			}
+		}
+		p.SetLinks(links)
+		p.SetImports(imports)
+		hosts := lazetest.Must(program.NewHostList(a, uint32(len(members))))
+		for j, m := range members {
+			hosts.At(uint32(j)).SetImport(m[0])
+			hosts.At(uint32(j)).SetMember(m[1])
+		}
+		p.SetHosts(hosts)
+		set := lazetest.Must(packages.LoadSet(append([]byte(laze.ProgramHeader), a.Bytes()[laze.Reserved:]...)))
+		var given []laze.Implementation
+		for _, r := range c.Given {
+			x, _ := linked[r.Schema].Interface(r.Interface)
+			given = append(given, declared{x})
+		}
+		in, err := Instantiate(t.Context(), new(laze.Arena), set, given...)
+		var bound [][]uint32
+		if err == nil {
+			callees := in.callees
+			for _, r := range c.Imports {
+				var found []uint32
+				for _, c := range callees[:len(r.Members)] {
+					found = append(found, c.member)
+				}
+				bound, callees = append(bound, found), callees[len(r.Members):]
+			}
+		}
+		failed, _ := errors.AsType[*laze.BindError](err)
+		if !reflect.DeepEqual(bound, c.Bound) || !reflect.DeepEqual(failed, c.Error) {
+			t.Errorf("%s: %v, %v, want %v, %v", c.Name, bound, err, c.Bound, c.Error)
+		}
+	}
+}
+
+// declared is an implementation of an interface that is never called.
+type declared struct{ x laze.Interface }
+
+func (d declared) Interface() laze.Interface { return d.x }
+
+func (d declared) Run(context.Context, *laze.Arena, uint32, []laze.Arg) (uint64, error) {
+	return 0, nil
 }

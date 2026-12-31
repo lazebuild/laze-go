@@ -15,10 +15,11 @@ import (
 
 // The schema gives a user's name the rules "required" and "maxLength(32)".
 func ExampleRules_Check() {
-	rules, err := lazeprogram.NewRules(hello.TypeUser) // once, shared by goroutines
+	packages, err := lazeprogram.Load(&hello.Compiled) // once, shared by goroutines
 	if err != nil {
 		panic(err)
 	}
+	rules := packages.Rules(hello.TypeUser)
 	a := laze.NewArena(make([]byte, 64<<10), 5<<20)
 	user, err := hello.NewUser(a)
 	if err != nil {
@@ -43,7 +44,11 @@ func ExampleInstantiate() {
 	if err != nil {
 		panic(err)
 	}
-	set, err := lazeprogram.LoadSet(file, &pages.Compiled)
+	packages, err := lazeprogram.Load(&pages.Compiled)
+	if err != nil {
+		panic(err)
+	}
+	set, err := packages.LoadSet(file)
 	if err != nil {
 		panic(err)
 	}

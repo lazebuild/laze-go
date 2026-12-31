@@ -158,17 +158,16 @@ func (m *machine) nextPair(last int) (x, y slot, done, unequal, ok bool) {
 		y, ok = m.value(f.y, j)
 		return x, y, false, false, ok
 	}
-	b := m.r.b
-	n := &b.nodes[f.t]
+	n := &m.r.nodes[f.t]
 	a, bo, ma, mb := f.objects()
 	ft, o := noNode, uint32(0)
 	switch {
 	case n.kind == layout.NodeKindRecord || n.kind == layout.NodeKindTuple:
-		if i < n.nfields {
-			ft, o = b.field(f.t, i)
+		if i < uint32(len(n.fields)) {
+			ft, o = n.fields[i].node, n.fields[i].offset
 		}
 	case i == 0:
-		ft, o = b.caseOf(f.t, disc(n, m.mems[ma], a)), n.align
+		ft, o = n.cases[disc(n, m.mems[ma], a)], n.align
 	}
 	if ft == noNode {
 		return slot{}, slot{}, true, false, true
@@ -215,7 +214,7 @@ func (m *machine) compare(x, y slot) (eq, enter bool, f frame, ok bool) {
 		return false, true, frame{kind: frameSeq, x: x, y: y}, true
 	case tx == kindObject && ty == kindObject && x.a() == y.a():
 		t, a, b, ma, mb := x.a(), uint32(x.b), uint32(y.b), x.mem(), y.mem()
-		n := &m.r.b.nodes[t]
+		n := &m.r.nodes[t]
 		switch n.kind {
 		case layout.NodeKindFlags:
 			return le(m.mems[ma], a, n.size) == le(m.mems[mb], b, n.size), false, f, true
@@ -224,11 +223,11 @@ func (m *machine) compare(x, y slot) (eq, enter bool, f frame, ok bool) {
 			switch {
 			case d != disc(n, m.mems[mb], b):
 				return false, false, f, true
-			case m.r.b.caseOf(t, d) == noNode:
+			case n.cases[d] == noNode:
 				return true, false, f, true
 			}
 		default:
-			if n.nfields == 0 {
+			if len(n.fields) == 0 {
 				return true, false, f, true
 			}
 		}

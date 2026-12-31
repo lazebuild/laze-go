@@ -631,13 +631,13 @@ func opMatches(m *machine, w uint32, sp, pc int) (int, int) {
 func opCallHost(m *machine, w uint32, sp, pc int) (int, int) {
 	a := w >> 8
 	host := a &^ flag
-	n := m.r.p.hosts[host]
+	n := len(m.r.p.hosts[host].params)
 	sp -= n
 	if e := m.firstErrorAt(sp, n); e >= 0 {
 		m.set(sp, m.get(e))
 		return sp + 1, pc + 1
 	}
-	m.paused = paused{pc: pc + 1, sp: sp, host: host, offset: uint32(m.word(pc)), args: n, stream: a&flag != 0}
+	m.paused = paused{pc: pc + 1, sp: sp, host: host, offset: uint32(m.word(pc)), stream: a&flag != 0}
 	return sp, exitHost
 }
 
@@ -773,7 +773,7 @@ func opRule(m *machine, w uint32, sp, pc int) (int, int) {
 	if read := top.get(checkRead); read&isRead == 0 {
 		node, ok := top.get(checkNode), true
 		if read == isTarget {
-			node, ok = m.r.b.elem(node), m.pay(1)
+			node, ok = m.r.nodes[node].elem, m.pay(1)
 		}
 		var v slot
 		if ok {
@@ -809,16 +809,15 @@ func opRule(m *machine, w uint32, sp, pc int) (int, int) {
 // take the frame of their value, as tail calls.
 func opCheck(m *machine, w uint32, sp, pc int) (int, int) {
 	top := m.topCheck()
-	b := m.r.b
-	n, off := &b.nodes[top.get(checkNode)], top.get(checkOff)
+	n, off := &m.r.nodes[top.get(checkNode)], top.get(checkOff)
 	c := &m.r.p.checks[w>>8]
 	x := uint32(m.word(pc))
 	pc++
 	switch j := x >> 2; x & 3 {
 	case 0:
-		return m.enterCheck(c, off+b.fields[n.fields+j].offset, stepField|j, sp, pc)
+		return m.enterCheck(c, off+n.fields[j].offset, stepField|j, sp, pc)
 	case 1:
-		return m.enterCheck(c, off+b.fields[n.fields+j].offset, stepIndex|j, sp, pc)
+		return m.enterCheck(c, off+n.fields[j].offset, stepIndex|j, sp, pc)
 	case 2:
 		if disc(n, m.mems[0], off) != 1 {
 			return sp, pc
@@ -833,7 +832,7 @@ func opCheck(m *machine, w uint32, sp, pc int) (int, int) {
 
 func opCheckCase(m *machine, w uint32, sp, pc int) (int, int) {
 	top := m.topCheck()
-	n, off := &m.r.b.nodes[top.get(checkNode)], top.get(checkOff)
+	n, off := &m.r.nodes[top.get(checkNode)], top.get(checkOff)
 	i, k := disc(n, m.mems[0], off), w>>8&^flag
 	to := 0
 	if i < k {
@@ -859,7 +858,7 @@ func opEach(m *machine, w uint32, sp, pc int) (int, int) {
 		this := m.get(m.locals)
 		ptr, count = m.start(this), this.a()
 	} else {
-		ptr, count = span(&m.r.b.nodes[top.get(checkNode)], m.mems[0], top.get(checkOff))
+		ptr, count = span(&m.r.nodes[top.get(checkNode)], m.mems[0], top.get(checkOff))
 	}
 	if count == 0 {
 		return sp, pc + 1
@@ -878,7 +877,7 @@ func opCheckEnd(m *machine, _ uint32, _, _ int) (int, int) {
 	}
 	below := m.checkBelow()
 	if k := below.get(checkK); k != c.get(checkK) {
-		m.r.p = &m.r.b.programs[k]
+		m.r.p = &m.r.programs[k]
 	}
 	sp, pc := m.leave(c)
 	if w := uint32(m.word(pc)); program.Opcode(w&0xff) == program.OpcodeEach {
@@ -886,7 +885,7 @@ func opCheckEnd(m *machine, _ uint32, _, _ int) (int, int) {
 		if m.nextElement(below, c, x) {
 			// The next element takes the frame of the last, whose stack holds its func's slots.
 			if x.k != below.get(checkK) {
-				m.r.p = &m.r.b.programs[x.k]
+				m.r.p = &m.r.programs[x.k]
 			}
 			return m.enter(x.fn, sp)
 		}

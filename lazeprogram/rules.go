@@ -12,31 +12,24 @@ import (
 	meta "laze.build/laze/internal/schema"
 )
 
-// Rules are the rules of a type and of the types inside it, as the check funcs of their schemas'
-// programs run them. They are never written after NewRules, so goroutines may share them.
+// Rules are the rules of a type and of the types inside it. They are safe for concurrent use.
 type Rules struct {
-	b    *bundles
-	id   uint32 // the type's global id
+	p    *Packages
+	id   uint32 // the node of the type
 	root *check // its check, or nil for a type whose values can't break a rule
 }
 
-// NewRules returns the rules of t, from the programs of its schema and of everything it imports.
-// It fails with a *LoadError if one of those programs is of another version, as in a file that an
-// older laze gen wrote, or links a schema that is not among them.
-func NewRules(t laze.Type) (*Rules, error) {
-	b, err := loadBundles(t.Linked)
-	if err != nil {
-		return nil, err
-	}
-	r := &Rules{b: b, id: b.id(t)}
+// Rules returns the rules of t, a type of a loaded package. It panics for a type of another.
+func (p *Packages) Rules(t laze.Type) *Rules {
+	r := &Rules{p: p, id: p.id(t)}
 	// A type without rules of its own takes the check of the type it is based on.
-	for g := r.id; g != noNode; g = b.nodes[g].base {
-		if n := &b.nodes[g]; n.check != noNode {
-			r.root = &check{k: n.owner, fn: n.check, node: b.data[g]}
+	for g := r.id; g != noNode; g = p.nodes[g].base {
+		if n := &p.nodes[g]; n.check != noNode {
+			r.root = &check{k: n.owner, fn: n.check, node: n.data}
 			break
 		}
 	}
-	return r, nil
+	return r
 }
 
 // Violation is a rule a value broke, as a check yields it.
@@ -50,7 +43,7 @@ type Violation struct {
 	// The message is still the rule's own. The spec reports such a violation with the message
 	// eval_error (laze spec/rules.md Checking).
 	EvalError bool
-	b         *bundles
+	p         *Packages
 	trail     []byte // the frames from the checked value to the value whose rule this is
 	mem       []byte
 }
@@ -65,7 +58,7 @@ func (v Violation) Path() string {
 
 // AppendPath appends the path that Path returns to dst and returns the extended slice. It
 // allocates only if dst has no room.
-func (v Violation) AppendPath(dst []byte) []byte { return v.b.appendPath(dst, v.trail, v.mem) }
+func (v Violation) AppendPath(dst []byte) []byte { return v.p.appendPath(dst, v.trail, v.mem) }
 
 // CheckError is a check that ran out of steps (laze spec/rules.md Cost). Path is the RFC 6901 pointer of the
 // value whose rule was running. It unwraps to laze.ErrCostLimit.
@@ -108,11 +101,11 @@ func (r *Rules) Check[T laze.Typed](a *laze.Arena, v T) iter.Seq2[Violation, err
 }
 
 func (r *Rules) check(a *laze.Arena, v laze.Value, yield func(Violation, error) bool) {
-	for g := r.id; ; g = r.b.nodes[g].base {
+	for g := r.id; ; g = r.p.nodes[g].base {
 		if g == noNode {
 			panic("lazeprogram: a value of another type than the rules'")
 		}
-		if t := r.b.typeOf(g); t.Index == v.Type.Index && t.Linked.Hash == v.Type.Linked.Hash {
+		if t := r.p.typeOf(g); t.Index == v.Type.Index && t.Linked.Hash == v.Type.Linked.Hash {
 			break
 		}
 	}
@@ -142,18 +135,18 @@ func (r *Rules) run(a *laze.Arena, v laze.Value, yield func(Violation, error) bo
 	}
 	m := begin(a)
 	defer m.end(a)
-	m.r = run{b: r.b}
+	m.r = run{Packages: r.p}
 	if v.Arg.Arena != nil {
 		m.setMem(0, v.Arg.Arena)
 	}
-	if m.ready(a, r.b.sizes, 0) {
+	if m.ready(a, r.p.sizes, 0) {
 		r.exec(m, v, yield)
 	}
 	switch m.stop {
 	case stopArena:
 		return laze.ErrTooLarge
 	case stopCost:
-		return &CheckError{string(r.b.appendPath(nil, m.piece, m.mems[0]))}
+		return &CheckError{string(r.p.appendPath(nil, m.piece, m.mems[0]))}
 	}
 	return nil
 }
@@ -164,7 +157,7 @@ func (r *Rules) exec(m *machine, v laze.Value, yield func(Violation, error) bool
 	if r.root == nil {
 		return
 	}
-	m.r.p = &r.b.programs[r.root.k]
+	m.r.p = &r.p.programs[r.root.k]
 	c := m.pushCheck(0, 0)
 	if c == nil {
 		return
@@ -176,20 +169,20 @@ func (r *Rules) exec(m *machine, v laze.Value, yield func(Violation, error) bool
 	switch {
 	case pass == laze.PassRange:
 		c.put(checkRead, isRead)
-	case r.b.nodes[r.root.node].kind == layout.NodeKindBox:
+	case r.p.nodes[r.root.node].kind == layout.NodeKindBox:
 		c.put(checkRead, isTarget)
 	}
 	c.put(checkOff, v.Arg.View().Offset)
 	sp, pc := m.enter(r.root.fn, 0)
 	if pass == laze.PassRange && pc >= 0 {
-		this, _, _ := m.passed(0, r.root.node, pass, v.Arg)
+		this, _, _ := m.passed(0, param{r.root.node, pass}, v.Arg)
 		m.set(m.locals, this)
 	}
 	for pc >= 0 && m.exec(sp, pc) == exitRule {
 		q := &m.paused
 		x := &m.r.p.rules[q.rule]
 		m.a.Shut(func() error {
-			if !yield(Violation{x.id, x.message, q.failed, r.b, m.piece, m.mems[0]}, nil) {
+			if !yield(Violation{x.id, x.message, q.failed, r.p, m.piece, m.mems[0]}, nil) {
 				m.stop = stopRefused
 			}
 			return nil
@@ -201,7 +194,7 @@ func (r *Rules) exec(m *machine, v laze.Value, yield func(Violation, error) bool
 	}
 }
 
-// checkFrame is a frame of a check in the trail of the machine: where its caller goes on, the bundle whose program
+// checkFrame is a frame of a check in the trail of the machine: where its caller goes on, the package whose program
 // runs in it, and its value with the step to it (laze spec/program.md Checks). A rule's frame has no
 // value of its own. Its fields are 4 bytes each, at the offsets below.
 type checkFrame [16 * checkCells]byte
@@ -214,7 +207,7 @@ const (
 	checkPc   = 4
 	checkBase = 8
 	checkSp   = 12
-	checkK    = 16 // the bundle
+	checkK    = 16 // the package
 	// checkNode and checkOff are the value's data node and offset. An option's payload or a box's
 	// target replaces them.
 	checkNode  = 20
@@ -278,7 +271,7 @@ func (m *machine) enterCheck(c *check, off, step uint32, sp, pc int) (int, int) 
 	f.put(checkK, c.k)
 	f.put(checkNode, c.node)
 	f.put(checkOff, off)
-	m.r.p = &m.r.b.programs[c.k]
+	m.r.p = &m.r.programs[c.k]
 	return m.enter(c.fn, sp)
 }
 
@@ -295,7 +288,7 @@ func (m *machine) replaceCheck(f *checkFrame, c *check, off uint32, less uint16)
 		this := m.get(m.locals)
 		m.set(m.locals, this.withSomes(this.somes()-less))
 	}
-	m.r.p = &m.r.b.programs[c.k]
+	m.r.p = &m.r.programs[c.k]
 	return m.enter(c.fn, m.locals)
 }
 
@@ -340,7 +333,7 @@ func (m *machine) nextElement(f, c *checkFrame, x *check) bool {
 
 // token returns what the step of f, a frame below above, adds to a path after a /, unescaped, or false if
 // it adds nothing. A field of a map's entry adds nothing, as the entry's key did.
-func (b *bundles) token(above, f *checkFrame, mem []byte, buf *[21]byte) ([]byte, bool) {
+func (p *Packages) token(above, f *checkFrame, mem []byte, buf *[21]byte) ([]byte, bool) {
 	if above.get(checkStep)&^stepIndexBits == stepKey {
 		return nil, false
 	}
@@ -348,34 +341,34 @@ func (b *bundles) token(above, f *checkFrame, mem []byte, buf *[21]byte) ([]byte
 	i := step & stepIndexBits
 	switch step &^ stepIndexBits {
 	case stepField, stepCase:
-		if b.nodes[node].kind == layout.NodeKindResult {
+		if p.nodes[node].kind == layout.NodeKindResult {
 			return append(buf[:0], [2]string{"ok", "error"}[i]...), true
 		}
-		box, _ := meta.NodeOf(b.typeOf(node)).Json().Get()
+		box, _ := meta.NodeOf(p.typeOf(node)).Json().Get()
 		j := box.Get()
 		rest, ok := j.Rest().Get()
 		return j.Names().At(i).Bytes(), !ok || rest != i
 	case stepIndex:
 		return strconv.AppendUint(buf[:0], uint64(i), 10), true
 	case stepKey:
-		return b.key(b.elem(node), f.get(checkAt), mem, buf), true
+		return p.key(p.nodes[node].elem, f.get(checkAt), mem, buf), true
 	}
 	return nil, false
 }
 
 // key returns the text of the key of the entry of data node e at off: a string's bytes, or the decimal
 // text of a number, or true or false.
-func (b *bundles) key(e, off uint32, mem []byte, buf *[21]byte) []byte {
+func (p *Packages) key(e, off uint32, mem []byte, buf *[21]byte) []byte {
 	unbox := func(t, off uint32) (uint32, uint32) {
-		for ; b.nodes[t].kind == layout.NodeKindBox; t = b.elem(t) {
+		for ; p.nodes[t].kind == layout.NodeKindBox; t = p.nodes[t].elem {
 			off = u32At(mem, off)
 		}
 		return t, off
 	}
 	t, off := unbox(e, off)
-	kt, ko := b.field(t, 0)
-	kt, off = unbox(kt, off+ko)
-	n := &b.nodes[kt]
+	key := p.nodes[t].fields[0]
+	kt, off := unbox(key.node, off+key.offset)
+	n := &p.nodes[kt]
 	switch n.kind {
 	case layout.NodeKindString:
 		ptr, k := u32At(mem, off), u32At(mem, off+4)
@@ -392,12 +385,12 @@ func (b *bundles) key(e, off uint32, mem []byte, buf *[21]byte) []byte {
 }
 
 // appendPath appends the RFC 6901 pointer that the frames of trail lead to.
-func (b *bundles) appendPath(dst, trail, mem []byte) []byte {
+func (p *Packages) appendPath(dst, trail, mem []byte) []byte {
 	var buf [21]byte
 	above := new(checkFrame)
 	for ; len(trail) > 0; trail = trail[16*checkCells:] {
 		f := (*checkFrame)(trail)
-		token, ok := b.token(above, f, mem, &buf)
+		token, ok := p.token(above, f, mem, &buf)
 		above = f
 		if !ok {
 			continue
@@ -425,7 +418,7 @@ func (m *machine) pathBytes() uint64 {
 	var n uint64
 	for trail := m.piece; len(trail) > 0; trail = trail[16*checkCells:] {
 		f := (*checkFrame)(trail)
-		if token, ok := m.r.b.token(above, f, m.mems[0], &buf); ok {
+		if token, ok := m.r.token(above, f, m.mems[0], &buf); ok {
 			n += 1 + uint64(len(token))
 		}
 		above = f

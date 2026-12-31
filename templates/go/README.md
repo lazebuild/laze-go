@@ -209,12 +209,13 @@ err = lazejson.Marshal(w, a, laze.Value{Type: shop.TypeName, Arg: name.Arg()})
 The bytes of a value that was kept or sent are in an arena of `laze.OpenArena`. `shop.TypeOrder.Open(a, v)`
 checks the value at the view `v` there and returns it as a `laze.Value`.
 
-`lazeprogram.NewRules(bookstore.TypeBook)` loads the rules of a type. Its `Check` takes a value of that
-type, or of one that it is based on, and panics on any other.
+`lazeprogram.Load(&bookstore.Compiled)` loads a package, once for the whole program. The `Rules(bookstore.TypeBook)`
+of what it returns are the rules of a type. Their `Check` takes a value of that type, or of one that it is based on,
+and panics on any other.
 
 A declaration that names another type, or refines it with rules, is an alias of it, `type Tagged =
 api.Book`. So the `VALUE()` of a `library.Tagged` has `api.TypeBook`. Only `library.TypeTagged` carries
-the rules of `tagged`, and `NewRules(library.TypeTagged)` checks a `library.Tagged` with them.
+the rules of `tagged`, and `Rules(library.TypeTagged)` checks a `library.Tagged` with them.
 
 Containers that no declaration names share one Go type for each structure. Their JSON is the same, but the
 `VALUE()` of one may carry another's type and rules. So declare a list, `shop.Tags`, to check it on its own.

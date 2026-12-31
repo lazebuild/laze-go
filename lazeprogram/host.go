@@ -13,19 +13,10 @@ import (
 	"laze.build/laze/internal/layout"
 )
 
-// callee is a func that a set calls: the implementation, the member's index in its interface, the
-// global ids of the member's params before its sinks and of its result as the set's interface declares
-// them, how each of those params and the result passes, how many params it has with its sinks, and its name as
-// an error gives it, such as "site.price". The result is noNode for a func that renders.
+// callee is a member that a set uses: the implementation, and the index of the member in its interface.
 type callee struct {
 	impl   laze.Implementation
 	member uint32
-	params []uint32
-	passes []laze.Pass
-	total  uint32
-	result uint32
-	pass   laze.Pass
-	name   string
 }
 
 // alloc adds size zeroed bytes to the arena's values, and pays for them.
@@ -39,7 +30,7 @@ func (m *machine) alloc(size, align uint32) (uint32, bool) {
 
 // copyAt copies x, a value of data node d in memory, to its place at off in the arena.
 func (m *machine) copyAt(off, d uint32, x laze.Arg) bool {
-	err := m.r.b.typeOf(d).CopyAt(laze.View{Arena: m.arenas[self], Offset: off}, x)
+	err := m.r.typeOf(d).CopyAt(laze.View{Arena: m.arenas[self], Offset: off}, x)
 	return m.paid(err != laze.ErrCostLimit) && m.fail(err == nil)
 }
 
@@ -48,7 +39,7 @@ func (m *machine) inMemory(s slot) laze.Arg {
 	return laze.Arg{Arena: m.arenas[s.mem()], Bits: uint64(m.start(s)) | uint64(s.a())<<32}
 }
 
-// callFail stops the run at host call h from source position pos, with code and message.
+// callFail stops the run at the host call that it paused for, with code and message.
 func (m *machine) callFail(code, message string) bool {
 	m.stop, m.code, m.msg = stopCall, code, message
 	return false
@@ -60,39 +51,40 @@ func (m *machine) callFail(code, message string) bool {
 // if the call streams, and its result is then an empty string. Else its text is gathered in the arena.
 func (m *machine) callHost(ctx context.Context, callees []callee, args *[laze.MaxParams]laze.Arg) (slot, bool) {
 	q, o := &m.paused, &m.render
-	m.host, m.pos = q.host, q.offset
-	c := &callees[q.host]
-	stream := q.stream && m.held == 0 && c.result == noNode
+	c, f := &callees[q.host], &m.r.p.hosts[q.host]
+	renders := f.result.node == noNode
+	stream := q.stream && m.held == 0 && renders
 	if stream && !m.pass() {
 		return slot{}, false
 	}
 	m.lend()
 	a, start := m.arenas[self], m.a.Len()
-	for i := range q.args {
-		if !m.arg(&args[i], c, i, m.get(q.sp+i)) {
+	for i, p := range f.params {
+		if !m.arg(&args[i], p, i, m.get(q.sp+i)) {
 			return slot{}, false
 		}
 	}
-	if c.result != noNode {
-		bits, err := laze.Call(ctx, a, c.impl, c.member, args[:c.total])
+	if !renders {
+		bits, err := laze.Call(ctx, a, c.impl, c.member, args[:f.total])
 		if err != nil {
 			return slot{}, m.callError(err)
 		}
-		return m.result(c, start, bits)
+		return m.result(f.result, start, bits)
 	}
-	if n := q.args + 1; uint32(n) < c.total {
+	out := len(f.params)
+	if n := out + 1; uint32(n) < f.total {
 		args[n] = laze.Arg{Stream: o.reports}
 	}
 	if stream {
-		args[q.args] = laze.Arg{Stream: o.out}
-		if _, err := laze.Call(ctx, a, c.impl, c.member, args[:c.total]); err != nil {
+		args[out] = laze.Arg{Stream: o.out}
+		if _, err := laze.Call(ctx, a, c.impl, c.member, args[:f.total]); err != nil {
 			return slot{}, m.callError(err)
 		}
 		return strSlot(self, 0, 0), true
 	}
 	from, text := m.hold(), m.room()
-	args[q.args] = laze.Arg{Stream: text}
-	if _, err := laze.Call(ctx, a, c.impl, c.member, args[:c.total]); err != nil {
+	args[out] = laze.Arg{Stream: text}
+	if _, err := laze.Call(ctx, a, c.impl, c.member, args[:f.total]); err != nil {
 		return slot{}, m.callError(err)
 	}
 	m.piece = m.piece[:from+len(text.B)]
@@ -126,17 +118,17 @@ func (m *machine) callError(err error) bool {
 	return m.callFail(ce.Code, ce.Message)
 }
 
-// arg sets x, argument i of a call of c, from s, a value of its param's type (spec/template.md Calls).
+// arg sets x, argument i of a call, from s, a value of the type of its param p (spec/template.md Calls).
 // A string, or an object or a list or map in memory of the param's type, passes in place. Another value is written to
 // the arena. It pays a step, and for what encode does.
-func (m *machine) arg(x *laze.Arg, c *callee, i int, s slot) bool {
+func (m *machine) arg(x *laze.Arg, p param, i int, s slot) bool {
 	if !m.pay(1) {
 		return false
 	}
-	b := m.r.b
-	d := b.data[c.params[i]]
+	d := p.node
+	n := &m.r.nodes[d]
 	var code, msg string
-	switch n := &b.nodes[d]; c.passes[i] {
+	switch p.pass {
 	case laze.PassBits:
 		*x = laze.Arg{}
 		x.Bits, code, msg = m.scalarBits(s, d)
@@ -144,7 +136,7 @@ func (m *machine) arg(x *laze.Arg, c *callee, i int, s slot) bool {
 		switch {
 		case s.kind() == kindStr:
 			return m.textArg(x, s)
-		case (s.kind() == kindListMem || s.kind() == kindMapMem) && uint32(s.b>>32) == b.elem(d):
+		case (s.kind() == kindListMem || s.kind() == kindMapMem) && uint32(s.b>>32) == n.elem:
 			*x = m.inMemory(s)
 			return true
 		}
@@ -154,7 +146,7 @@ func (m *machine) arg(x *laze.Arg, c *callee, i int, s slot) bool {
 		}
 	default:
 		if n.kind == layout.NodeKindBox {
-			d = b.elem(d)
+			d = n.elem
 		}
 		v, ok := m.inPlace(s, d)
 		if !ok {
@@ -184,7 +176,7 @@ func (m *machine) textArg(x *laze.Arg, s slot) bool {
 	case sp == m.r.p.space:
 		*x = laze.Arg{Arena: m.r.p.view.VIEW.Arena, Bits: uint64(uint32(s.b)) | n}
 	default:
-		*x = laze.Arg{Arena: m.r.b.programs[sp-spaceProgram].view.VIEW.Arena, Bits: uint64(uint32(s.b)) | n}
+		*x = laze.Arg{Arena: m.r.programs[sp-spaceProgram].view.VIEW.Arena, Bits: uint64(uint32(s.b)) | n}
 	}
 	return true
 }
@@ -192,12 +184,11 @@ func (m *machine) textArg(x *laze.Arg, s slot) bool {
 // inPlace returns the place of s if it is a value of data node d in memory: an object of d, or a list of
 // d's elements and fixed length.
 func (m *machine) inPlace(s slot, d uint32) (laze.View, bool) {
-	b := m.r.b
-	n := &b.nodes[d]
+	n := &m.r.nodes[d]
 	at := uint32(s.b)
 	switch {
 	case s.kind() == kindObject && s.a() == d:
-	case s.kind() == kindListMem && n.kind == layout.NodeKindList && n.length > 0 && n.length == s.a() && uint32(s.b>>32) == b.elem(d):
+	case s.kind() == kindListMem && n.kind == layout.NodeKindList && n.length > 0 && n.length == s.a() && uint32(s.b>>32) == n.elem:
 		at = m.start(s)
 	default:
 		return laze.View{}, false
@@ -208,7 +199,7 @@ func (m *machine) inPlace(s slot, d uint32) (laze.View, bool) {
 // scalarBits returns the bits of s as a scalar of data node d, or the code and message of why it
 // is not one.
 func (m *machine) scalarBits(s slot, d uint32) (bits uint64, code, msg string) {
-	n := &m.r.b.nodes[d]
+	n := &m.r.nodes[d]
 	switch n.kind {
 	case layout.NodeKindS8, layout.NodeKindS16, layout.NodeKindS32:
 		if v, spare := int64(s.b), 64-8*n.size; v<<spare>>spare != v {
@@ -231,8 +222,8 @@ func (m *machine) scalarBits(s slot, d uint32) (bits uint64, code, msg string) {
 	case layout.NodeKindEnum:
 		var buf, nb [4]byte
 		t := m.text(s, &buf)
-		for i := range n.length {
-			if string(m.text(m.r.b.name(d, i), &nb)) == string(t) {
+		for i, name := range n.names {
+			if string(m.text(name, &nb)) == string(t) {
 				return uint64(i), "", ""
 			}
 		}
@@ -256,16 +247,15 @@ func excerpt(t []byte) []byte {
 	return append(t[:end:end], "..."...)
 }
 
-// result returns the slot of the result of a call of c that bits hold. A value in memory is then one of the
+// result returns the slot of the result of a call that bits hold, a value of p. A value in memory is then one of the
 // built values. Anything else gives back what the call added to the arena from start on, but the text of a
 // string, which moves down.
-func (m *machine) result(c *callee, start uint32, bits uint64) (slot, bool) {
-	d := m.r.b.data[c.result]
+func (m *machine) result(p param, start uint32, bits uint64) (slot, bool) {
 	x := laze.Arg{Arena: m.arenas[self], Bits: bits}
-	if c.pass == laze.PassBits {
+	if p.pass == laze.PassBits {
 		m.a.Truncate(start)
 	}
-	s, somes, ok := m.passed(self, d, c.pass, x)
+	s, somes, ok := m.passed(self, p, x)
 	switch {
 	case !ok || !m.pay(uint64(somes)+1):
 		return slot{}, false
@@ -288,19 +278,20 @@ func (m *machine) result(c *callee, start uint32, bits uint64) (slot, bool) {
 	return s, true
 }
 
-// passed returns the value of data node d that x, valid, passes as pass, in memory k, and how many optionals
-// are around it, for which it pays nothing.
-func (m *machine) passed(k uint8, d uint32, pass laze.Pass, x laze.Arg) (s slot, somes uint32, ok bool) {
-	b := m.r.b
-	if pass == laze.PassPlace {
-		if b.nodes[d].kind == layout.NodeKindBox {
-			d = b.elem(d)
+// passed returns the value of p that x, valid, holds in memory k, and how many optionals are around it, for which it
+// pays nothing.
+func (m *machine) passed(k uint8, p param, x laze.Arg) (s slot, somes uint32, ok bool) {
+	n := &m.r.nodes[p.node]
+	if p.pass == laze.PassPlace {
+		d := p.node
+		if n.kind == layout.NodeKindBox {
+			d = n.elem
 		}
 		s, somes, _ = m.peek(k, d, x.View().Offset)
 		return s, somes, true
 	}
 	l := x.List()
-	switch b.nodes[d].kind {
+	switch n.kind {
 	case layout.NodeKindFlags:
 		// Flags are an object, which is read in memory.
 		at, ok := m.a.Alloc(8, 8)
@@ -308,15 +299,19 @@ func (m *machine) passed(k uint8, d uint32, pass laze.Pass, x laze.Arg) (s slot,
 			return slot{}, 0, false
 		}
 		binary.LittleEndian.PutUint64(m.mems[k][at:], x.Bits)
-		return mk(kindObject, k<<1, 0, d, uint64(at)), 0, true
+		return mk(kindObject, k<<1, 0, p.node, uint64(at)), 0, true
 	case layout.NodeKindString, layout.NodeKindTrusted:
 		return strSlot(uint64(k), l.Offset(), l.Len()), 0, true
 	case layout.NodeKindList:
-		return mk(kindListMem, k<<1, 0, l.Len(), uint64(b.elem(d))<<32|uint64(l.Offset())), 0, true
+		return mk(kindListMem, k<<1, 0, l.Len(), uint64(n.elem)<<32|uint64(l.Offset())), 0, true
 	case layout.NodeKindMap:
-		return mk(kindMapMem, k<<1, 0, l.Len(), uint64(b.elem(d))<<32|uint64(l.Offset())), 0, true
+		return mk(kindMapMem, k<<1, 0, l.Len(), uint64(n.elem)<<32|uint64(l.Offset())), 0, true
+	case layout.NodeKindEnum:
+		return n.names[uint32(x.Bits)], 0, true
 	}
-	return scalarSlot(b, d, x.Bits), 0, true
+	var b [8]byte
+	binary.LittleEndian.PutUint64(b[:], x.Bits)
+	return decode(b[:], 0, n.load, n.loadTy, 0), 0, true
 }
 
 // encode writes s to the arena as a value of data node d, and returns its view, or the code and message
@@ -324,8 +319,8 @@ func (m *machine) passed(k uint8, d uint32, pass laze.Pass, x laze.Arg) (s slot,
 // object in it is copied, with all it points to, and so is a list or map in memory of the elements it needs. It pays
 // a step for each item that it visits, for the bytes of each region that it adds, and for each copy.
 func (m *machine) encode(s slot, d uint32) (laze.View, string, string) {
-	b := m.r.b
-	root, ok := m.alloc(b.nodes[d].size, b.nodes[d].align)
+	nodes := m.r.nodes
+	root, ok := m.alloc(nodes[d].size, nodes[d].align)
 	if !ok {
 		return laze.View{}, "", ""
 	}
@@ -338,7 +333,7 @@ func (m *machine) encode(s slot, d uint32) (laze.View, string, string) {
 				return laze.View{Arena: m.arenas[self], Offset: root}, "", ""
 			}
 			f := m.frameAt(m.frames - 1)
-			j, isMap := uint32(f.i), b.nodes[f.t].kind == layout.NodeKindMap
+			j, isMap := uint32(f.i), nodes[f.t].kind == layout.NodeKindMap
 			if j == f.x.a()<<b2u(isMap) {
 				m.frames--
 				continue
@@ -347,9 +342,9 @@ func (m *machine) encode(s slot, d uint32) (laze.View, string, string) {
 			if !m.pay(1) {
 				return laze.View{}, "", ""
 			}
-			nd, noff, has = b.elem(f.t), uint32(f.y.lo), true
+			nd, noff, has = nodes[f.t].elem, uint32(f.y.lo), true
 			ok := true
-			switch size := b.nodes[nd].size; {
+			switch size := nodes[nd].size; {
 			case !isMap:
 				next, ok = m.item(f.x, j)
 				noff += j * size
@@ -362,14 +357,14 @@ func (m *machine) encode(s slot, d uint32) (laze.View, string, string) {
 				return laze.View{}, "", ""
 			}
 			if isMap {
-				field, off := b.field(nd, j%2)
-				nd, noff = field, noff+j/2*b.nodes[nd].size+off
+				part := nodes[nd].fields[j%2]
+				nd, noff = part.node, noff+j/2*nodes[nd].size+part.offset
 			}
 			continue
 		}
 		has = false
 		v, d, off := next, nd, noff
-		n := &b.nodes[d]
+		n := &nodes[d]
 		mem := m.buf
 		switch k := n.kind; {
 		case k <= layout.NodeKindChar || k == layout.NodeKindEnum:
@@ -405,24 +400,22 @@ func (m *machine) encode(s slot, d uint32) (laze.View, string, string) {
 				next, has = v, true
 			}
 			mem[off] = set
-			nd, noff = b.elem(d), off+n.align
+			nd, noff = n.elem, off+n.align
 		case k == layout.NodeKindBox:
-			e := b.elem(d)
-			at, ok := m.alloc(b.nodes[e].size, b.nodes[e].align)
+			at, ok := m.alloc(nodes[n.elem].size, nodes[n.elem].align)
 			if !ok {
 				return laze.View{}, "", ""
 			}
 			binary.LittleEndian.PutUint32(m.buf[off:], at)
-			next, nd, noff, has = v, e, at, true
+			next, nd, noff, has = v, n.elem, at, true
 		case k == layout.NodeKindList && (v.kind() == kindListMem || v.kind() == kindListBuilt),
 			k == layout.NodeKindMap && (v.kind() == kindMapMem || v.kind() == kindMapBuilt):
-			e := b.elem(d)
-			en := &b.nodes[e]
+			en := &nodes[n.elem]
 			count := v.a()
 			if n.length > 0 && count != n.length {
 				return laze.View{}, "argument_range", "a list of " + strconv.FormatUint(uint64(count), 10) + " is not a list of " + strconv.FormatUint(uint64(n.length), 10)
 			}
-			if (v.kind() == kindListMem || v.kind() == kindMapMem) && uint32(v.b>>32) == e {
+			if (v.kind() == kindListMem || v.kind() == kindMapMem) && uint32(v.b>>32) == n.elem {
 				x := m.inMemory(v)
 				if n.length > 0 {
 					x.Bits = uint64(m.start(v))
@@ -449,7 +442,7 @@ func (m *machine) encode(s slot, d uint32) (laze.View, string, string) {
 				return laze.View{}, "", ""
 			}
 		case v.kind() == kindObject && v.a() == d:
-			if !m.copyAt(off, d, b.typeOf(d).At(laze.View{Arena: m.arenas[v.mem()], Offset: uint32(v.b)}).Arg) {
+			if !m.copyAt(off, d, m.r.typeOf(d).At(laze.View{Arena: m.arenas[v.mem()], Offset: uint32(v.b)}).Arg) {
 				return laze.View{}, "", ""
 			}
 		default:

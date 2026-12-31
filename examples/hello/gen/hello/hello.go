@@ -21,7 +21,7 @@ var file []byte
 // Compiled is this package, compiled and linked to its imports.
 var Compiled = laze.Link(file, nil)
 
-// The declared types, as lazeprogram.NewRules and a laze.Value take them.
+// The declared types, as laze.Value and lazeprogram's Rules take them.
 var (
 	TypeReply = laze.Type{Linked: &Compiled, Index: 2}
 	TypeUser  = laze.Type{Linked: &Compiled, Index: 3}
@@ -99,15 +99,12 @@ func (x greeterHost) Run(ctx context.Context, a *laze.Arena, member uint32, args
 }
 
 // NewGreeter returns InterfaceGreeter as Go code that calls impl. It finds impl's members by name, and compares
-// their func hashes with those of the interface, with laze.Bind.
+// their func hashes with those of the interface. It fails with a *laze.BindError if they don't match.
 func NewGreeter(impl laze.Implementation) (Greeter, error) {
-	need := laze.Need{Interface: InterfaceGreeter, Members: []uint32{0}}
-	bound, err := laze.Bind([]laze.Need{need}, []laze.Implementation{impl})
-	if err != nil {
+	c := &greeterCaller{impl: impl}
+	if err := InterfaceGreeter.Bind(impl, c.members[:]); err != nil {
 		return nil, err
 	}
-	c := &greeterCaller{impl: impl}
-	copy(c.members[:], bound[0].Members)
 	return c, nil
 }
 

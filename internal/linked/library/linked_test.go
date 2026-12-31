@@ -201,12 +201,12 @@ func TestOptionOfImportedBox(t *testing.T) {
 
 // violations checks v with the rules of t and returns each violation as its path and rule.
 func violations(t laze.Type, v laze.Value) ([]string, error) {
-	r, err := lazeprogram.NewRules(t)
+	p, err := lazeprogram.Load(t.Linked)
 	if err != nil {
 		return nil, err
 	}
 	var out []string
-	for x, err := range r.Check(lazetest.Arena(), v) {
+	for x, err := range p.Rules(t).Check(lazetest.Arena(), v) {
 		if err != nil {
 			return out, err
 		}

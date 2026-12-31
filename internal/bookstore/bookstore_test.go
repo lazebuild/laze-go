@@ -71,10 +71,7 @@ func TestBuildReadCopy(t *testing.T) {
 	if err := laze.Validate(lazetest.Arena(), c); err != nil {
 		t.Fatal(err)
 	}
-	r, err := lazeprogram.NewRules(TypeBook)
-	if err != nil {
-		t.Fatal(err)
-	}
+	r := lazetest.Must(lazeprogram.Load(&Compiled)).Rules(TypeBook)
 	c.SetPrice(-1)
 	var vs []string
 	for v, err := range r.Check(lazetest.Arena(), c) {
@@ -125,10 +122,10 @@ func TestCompiled(t *testing.T) {
 	}
 }
 
-// BenchmarkRules loads book's rules.
-func BenchmarkRules(b *testing.B) {
+// BenchmarkLoad loads the package.
+func BenchmarkLoad(b *testing.B) {
 	for b.Loop() {
-		if _, err := lazeprogram.NewRules(TypeBook); err != nil {
+		if _, err := lazeprogram.Load(&Compiled); err != nil {
 			b.Fatal(err)
 		}
 	}

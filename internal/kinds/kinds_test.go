@@ -25,7 +25,7 @@ func violations[T laze.Typed](rules *lazeprogram.Rules, a *laze.Arena, v T) []st
 func check[T laze.Generated[T]](t *testing.T, ty laze.Type, text string, want ...string) {
 	t.Helper()
 	a, work := lazetest.Arena(), lazetest.Arena()
-	rules := lazetest.Must(lazeprogram.NewRules(ty))
+	rules := lazetest.Must(lazeprogram.Load(ty.Linked)).Rules(ty)
 	v, err := lazejson.Unmarshal[T](a, strings.NewReader(text))
 	if err != nil {
 		t.Fatalf("%T: %s: %v", v, text, err)

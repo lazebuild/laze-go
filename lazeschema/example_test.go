@@ -35,11 +35,11 @@ func ExampleBuild() {
 	if err != nil {
 		panic(err)
 	}
-	rules, err := lazeprogram.NewRules(item)
+	packages, err := lazeprogram.Load(shop)
 	if err != nil {
 		panic(err)
 	}
-	for violation, err := range rules.Check(a, v) {
+	for violation, err := range packages.Rules(item).Check(a, v) {
 		if err != nil {
 			panic(err)
 		}
