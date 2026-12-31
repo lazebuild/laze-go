@@ -45,30 +45,28 @@ type encFrame struct {
 }
 
 const (
-	// pieceSize is the most bytes of the text that an encode has at a time.
-	pieceSize = 4 << 10
-	// tokens is more than the bytes that a step appends to a piece beside the strings that wait for room: numbers,
+	// tokens is more than the bytes that a step appends to the text beside the strings that wait for room: numbers,
 	// punctuation, and a key and a value of at most 21 bytes each.
 	tokens = 64
+	// spillSize is the least room that the text is written to. A caller's slice with less gets it from the spill.
+	spillSize = 2 * tokens
 )
 
-// An Encoder encodes one valid value as compact JSON. Reset starts it, and each Next gives a piece of the text,
-// of at most 4 KiB. It calls no code, so each piece can go anywhere, once its destination is ready for it.
-// Marshal is the loop that writes them to an io.Writer, and says what an encode takes of the arena.
+// An Encoder encodes one valid value as compact JSON. Reset starts it, and it is then an io.Reader of the text, for
+// what takes one, and for a program that sends the text when it can. Marshal writes the text to an io.Writer.
 //
-// Between two pieces the encoder keeps the piece and its working state in the arena's free bytes, and adds
-// nothing to the arena's values. Code that adds values to the arena meanwhile is fine. What else works in the
-// arena meanwhile, such as a Decoder, has to end before the next piece. The encoder gives back what it took
-// after its last piece. One that is given up before that keeps it until the arena is reset.
+// Until its end, the encoder keeps its working state in the arena's free bytes: 149 bytes, 36 for each level of
+// the value, and what Marshal says of a list of entries. It adds nothing to the arena's values. Code that adds
+// values to the arena meanwhile is fine. What else works in the arena meanwhile, such as a Decoder, has to end
+// before the next Read. The encoder gives back what it took when Read returns an error, such as io.EOF. One that is
+// given up before that keeps it until the arena is reset.
 type Encoder struct {
 	// HTML makes the text safe in the script of an HTML page, as MarshalHTML does. Set it after Reset.
 	HTML bool
 
-	a     *arena.Arena
-	out   []byte    // the piece, at the end of the arena, whose capacity is fixed
-	short *[21]byte // the text of a key or a character that the value doesn't have as a string
-	given int       // how much of the piece the caller has
-	sent  int64     // how much of the text the caller had before that
+	a     *arena.Arena // nil once the encoder has given back what it took
+	out   []byte       // what a Read has written, whose capacity is fixed
+	short *[21]byte    // the text of a key or a character that the value doesn't have as a string
 	t     models
 	v     laze.Value
 	mem   []byte // the block of the value's arena
@@ -76,7 +74,8 @@ type Encoder struct {
 	depth uint32 // the open frames, and 1 before the value starts
 	rest  []byte // what the open string still has to write
 	then  []byte // the string that follows the open one, if queued
-	open  bool   // whether a string is open, which the piece had no room for
+	last  byte   // the last byte of the text before out
+	open  bool   // whether a string is open, which the text had no room for
 	colon bool   // whether the open string is a key
 	keyed bool   // whether the member that the frame is at has its key
 	// queued is whether then follows. b64 is whether the open string is the base64 of rest in the alphabet.
@@ -85,39 +84,62 @@ type Encoder struct {
 	code        code // why the encode fails once the open string is written
 	meter       meter
 	err         error
+	sent        int64  // how much of the text is before out
+	spill       []byte // spillSize bytes at the end of the arena, for a Read with less room
+	left        []byte // what the spill has that no Read has taken
 	end         uint32 // the arena's End before the encoder
 }
 
 // Reset starts e on the text of v, such as order.VALUE(), and works in a.
 func (e *Encoder) Reset(a *laze.Arena, v laze.Value) {
 	in := (*arena.Arena)(a)
-	free := in.Free()
-	n := min(pieceSize, len(free)/4)
 	// Each field but t, which the root resets, is set. Clearing the encoder through its pointer takes longer.
-	e.HTML, e.a, e.out, e.short, e.given, e.sent, e.v, e.mem = false, in, nil, nil, 0, 0, v, nil
+	e.HTML, e.a, e.out, e.last, e.sent, e.spill, e.left, e.short, e.v, e.mem = false, in, nil, 0, 0, nil, nil, nil, v, nil
 	e.fr, e.depth, e.rest, e.then, e.open, e.colon, e.keyed = encFrame{op: encRoot}, 1, nil, nil, false, false, false
 	e.queued, e.b64, e.alphabet, e.code, e.meter, e.err, e.end = false, false, 0, 0, meter{}, nil, in.End()
 	if v.Arg.Arena != nil {
 		e.mem = (*arena.Arena)(v.Arg.Arena).Buf()
 	}
-	if n < tokens+8 {
+	free := in.Free()
+	at := len(free) - spillSize - 21
+	if at < 0 {
 		e.err = &Error{codeTooLarge.String(), 0}
 		return
 	}
-	e.out, e.short = free[len(free)-n:][:0], (*[21]byte)(free[len(free)-n-21:])
-	in.SetEnd(e.end - uint32(n) - 21)
+	e.spill, e.short = free[at:][:spillSize], (*[21]byte)(free[at+spillSize:])
+	in.SetEnd(e.end - spillSize - 21)
 }
 
-// Next returns the next piece of the text, which is not empty and is good until the call after. After the last
-// piece it returns io.EOF, or what the encode fails with: an *Error, whose Offset is the length of the pieces, or
-// laze.ErrCostLimit if the arena has too few steps.
-func (e *Encoder) Next() ([]byte, error) {
-	if e.out == nil {
-		return nil, e.err
+// Read writes the next piece of the text to p, as much as surely fits, so it may be up to 64 bytes less than p. Only a
+// p of less than 128 bytes gets a copy. After the text, Read returns io.EOF, or what the encode fails with: an
+// *Error, whose Offset is the length of the text that was read, or laze.ErrCostLimit if the arena has too few steps.
+func (e *Encoder) Read(p []byte) (n int, err error) {
+	if len(e.left) == 0 && len(p) >= spillSize {
+		n = e.fill(p)
+	} else {
+		if len(e.left) == 0 && len(p) > 0 {
+			e.left = e.spill[:e.fill(e.spill)]
+		}
+		n = copy(p, e.left)
+		e.left = e.left[n:]
 	}
-	// The last byte of a piece stays, for comma to read.
-	e.sent += int64(e.given)
-	e.out = append(e.out[:0], e.out[e.given:]...)
+	if n > 0 || e.err == nil {
+		return n, nil
+	}
+	if e.a != nil {
+		e.a.SetEnd(e.end)
+		e.a = nil
+	}
+	return 0, e.err
+}
+
+// fill writes the next piece of the text to p, which has room for a step, and returns its length: 0 only if the
+// encode has ended.
+func (e *Encoder) fill(p []byte) int {
+	if e.err != nil {
+		return 0
+	}
+	e.out = p[:0:len(p)]
 	for e.err == nil && cap(e.out)-len(e.out) > tokens {
 		if e.open {
 			if e.more(); e.open {
@@ -155,18 +177,18 @@ func (e *Encoder) Next() ([]byte, error) {
 			e.code = c
 		}
 	}
-	if !e.meter.pay(e.a, uint64(e.sent)+uint64(len(e.out))) {
-		e.out, e.err = e.out[:0], laze.ErrCostLimit
+	n := len(e.out)
+	if cap(e.out) != len(p) {
+		panic("lazejson: a step wrote more than tokens")
 	}
-	switch e.given = len(e.out); {
-	case e.err == nil:
-		e.given--
-	case e.given == 0:
-		e.a.SetEnd(e.end)
-		e.out = nil
-		return nil, e.err
+	if e.sent += int64(n); !e.meter.pay(e.a, uint64(e.sent)) {
+		n, e.err = 0, laze.ErrCostLimit
 	}
-	return e.out[:e.given], nil
+	if n > 0 {
+		e.last = p[n-1]
+	}
+	e.out = nil
+	return n
 }
 
 // root is begin for the value x of node n, which has a place only if it passes by one.
@@ -385,7 +407,11 @@ func (e *Encoder) pop(c byte) code {
 // comma writes a comma unless this is the container's first item. A finished value never ends in
 // `[` or `{`, so the last byte tells which.
 func (e *Encoder) comma() {
-	if last := e.out[len(e.out)-1]; last != '[' && last != '{' {
+	last := e.last
+	if n := len(e.out); n > 0 {
+		last = e.out[n-1]
+	}
+	if last != '[' && last != '{' {
 		e.out = append(e.out, ',')
 	}
 }
@@ -713,7 +739,7 @@ func (e *Encoder) untagged(n node, off uint32) code {
 	return e.begin(u, uo)
 }
 
-// flagsStep writes the names of the flags that are set, as far as the piece has room.
+// flagsStep writes the names of the flags that are set, as far as the text has room.
 func (e *Encoder) flagsStep() code {
 	fr := e.fr
 	n := e.node(fr.ty)
@@ -730,7 +756,7 @@ func (e *Encoder) flagsStep() code {
 	return e.pop(']')
 }
 
-// string starts the string s, which is UTF-8, and writes as much of it as the piece has room for. A string that
+// string starts the string s, which is UTF-8, and writes as much of it as there is room for. A string that
 // starts while one is open waits for it.
 func (e *Encoder) string(s []byte) {
 	if e.open {
@@ -752,7 +778,7 @@ func (e *Encoder) base64(alphabet meta.Base64, b []byte) {
 	e.more()
 }
 
-// more writes on in the open string, and closes it if the piece has room for all of it.
+// more writes on in the open string, and closes it if there is room for all of it.
 func (e *Encoder) more() {
 	if e.b64 {
 		// Every part but the last is whole groups, so only the last is padded.
@@ -776,7 +802,7 @@ func (e *Encoder) more() {
 	}
 }
 
-// text writes the start of s, the body of a string, quoted as spec/json.md says, as far as the piece has room
+// text writes the start of s, the body of a string, quoted as spec/json.md says, as far as there is room
 // for it beside tokens. It returns the rest of s.
 func (e *Encoder) text(s []byte) []byte {
 	for len(s) > 0 {

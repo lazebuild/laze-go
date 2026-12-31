@@ -178,8 +178,8 @@ func (c *calls) do(a *laze.Arena, s streams, o op) error {
 	case o.Encode != nil:
 		var e lazejson.Encoder
 		e.Reset(a, c.one.At(laze.View{Arena: laze.OpenArena([]byte{8: 1}), Offset: laze.Reserved}))
-		for {
-			_, err := e.Next()
+		for piece := make([]byte, 128); ; {
+			_, err := e.Read(piece)
 			if err == io.EOF {
 				return nil
 			}

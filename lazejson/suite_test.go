@@ -221,8 +221,9 @@ func TestCostStops(t *testing.T) {
 	encode := func(n uint64) (took []uint64, err error) {
 		a := laze.NewArena(make([]byte, 1<<20), n)
 		var e lazejson.Encoder
+		piece := make([]byte, 4<<10)
 		for e.Reset(a, v); ; took = append(took, n-a.Steps()) {
-			if _, err = e.Next(); err != nil {
+			if _, err = e.Read(piece); err != nil {
 				return took, err
 			}
 		}
@@ -245,7 +246,7 @@ type suiteRun struct {
 	m     *laze.Linked
 	block []byte // for the decodes that read in parts
 	at    int64  // the offset of the error of the last decode
-	small [600]byte
+	small [768]byte
 }
 
 // failure is err's code, and the pointer of its offset in text.
@@ -289,9 +290,9 @@ func (r *suiteRun) decode(ty uint32, in []byte, a *laze.Arena) (laze.Arg, string
 	return v.Arg, ""
 }
 
-// encode encodes a value, checking that it adds nothing to the arena that it works in, that each piece has a
-// byte, that a small arena gives the same text in smaller pieces for the same steps, and that on failure the pieces
-// are the text up to the offset of the error.
+// encode encodes a value a byte at a time, checking that it adds nothing to the arena that it works in, that each read
+// has a byte, that a Marshal in a small arena gives the same text for the same steps, and that on failure the text is
+// that up to the offset of the error.
 func (r *suiteRun) encode(ty uint32, x laze.Arg) string {
 	v := laze.Value{Type: typ(r.m, ty), Arg: x}
 	a := lazetest.Arena()
@@ -300,12 +301,13 @@ func (r *suiteRun) encode(ty uint32, x laze.Arg) string {
 	var out, small bytes.Buffer
 	var e lazejson.Encoder
 	e.Reset(a, v)
-	piece, err := e.Next()
-	for ; err == nil; piece, err = e.Next() {
-		if len(piece) == 0 {
-			return "an empty piece"
+	var piece [1]byte
+	k, err := e.Read(piece[:])
+	for ; err == nil; k, err = e.Read(piece[:]) {
+		if k == 0 {
+			return "an empty read"
 		}
-		out.Write(piece)
+		out.Write(piece[:k])
 	}
 	if err == io.EOF {
 		err = nil
@@ -319,6 +321,9 @@ func (r *suiteRun) encode(ty uint32, x laze.Arg) string {
 		if scode, sat := codeAt(serr); scode != code || sat != at || !bytes.Equal(small.Bytes(), out.Bytes()) || less.Steps() != a.Steps() {
 			return fmt.Sprintf("in small pieces: %s, %v, not %v, with %d steps left, not %d", &small, serr, err, less.Steps(), a.Steps())
 		}
+	}
+	if _, err := less.New(uint32(len(r.small))-less.Len(), 1); err != nil {
+		return "an encode keeps some of the arena"
 	}
 	if err != nil {
 		if at != int64(out.Len()) {

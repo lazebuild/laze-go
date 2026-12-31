@@ -96,12 +96,12 @@ func TestLongZeros(t *testing.T) {
 func TestDeepWithoutRoom(t *testing.T) {
 	m := fileModel(t, filepath.Join(suiteDir, "schema.json"), suiteDir, nil)
 	const depth = 60
-	text := strings.Repeat("[", depth) + strings.Repeat("]", depth)
+	text := "[" + strings.Repeat("[],", 100) + strings.Repeat("[", depth) + strings.Repeat("]", depth+1)
 	v := lazetest.Must(newCodec(m, lookup(t, m, "dList")).Decode([]byte(text), lazetest.Arena()))
 	for size := 300; size < 36*depth; size += 100 {
 		var out strings.Builder
 		err := lazejson.Marshal(&out, laze.NewArena(make([]byte, size), 1<<24), v)
-		if code, at := codeAt(err); code != "too_large" || at != int64(out.Len()) {
+		if code, at := codeAt(err); code != "too_large" || at != int64(out.Len()) || at < 300 {
 			t.Errorf("in %d bytes: %v after %d bytes", size, err, out.Len())
 		}
 	}

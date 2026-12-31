@@ -47,7 +47,7 @@ func ExampleDecoder() {
 	// Output: Ada
 }
 
-// An Encoder gives the text a piece at a time, for the program to send when it can.
+// An Encoder is an io.Reader of the text, here for a program that sends it in frames of its own.
 func ExampleEncoder() {
 	a := laze.NewArena(make([]byte, 4<<10), 5<<18)
 	user, err := lazejson.Unmarshal[hello.User](a, strings.NewReader(`{ "name": "Ada" }`))
@@ -56,15 +56,16 @@ func ExampleEncoder() {
 	}
 	var e lazejson.Encoder
 	e.Reset(a, user.VALUE())
+	frame := make([]byte, 4<<10)
 	for {
-		piece, err := e.Next()
+		n, err := e.Read(frame)
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
 			panic(err)
 		}
-		fmt.Printf("%s\n", piece)
+		fmt.Printf("%s\n", frame[:n])
 	}
 	// Output: {"name":"Ada"}
 }

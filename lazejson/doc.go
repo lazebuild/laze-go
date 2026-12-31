@@ -3,8 +3,9 @@
 // nothing built ahead.
 //
 // Unmarshal decodes a value of a generated type, and Decode one of any type. They read the text from an io.Reader,
-// and Marshal writes it to an io.Writer, a small piece at a time. None of them has all of it. A Decoder and an
-// Encoder are the same codec for a program that is handed the text in pieces, or that sends each piece itself.
+// and Marshal writes it to an io.Writer, a small piece at a time. None of them has all of it. A Decoder is
+// an io.Writer that the text is written to, and an Encoder an io.Reader that it is read from, for a program that is
+// handed the text in pieces, or that sends each piece itself.
 // All the memory that they take is in the laze.Arena that they are given, so its length bounds the memory of a
 // request and of its response.
 //

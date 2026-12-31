@@ -153,7 +153,7 @@ func Unmarshal[T laze.Generated[T]](a *laze.Arena, r io.Reader) (T, error) {
 //	err := lazejson.Marshal(response, a, order)
 //
 // It works in a, and adds nothing there. It never has all of the text. a holds a piece of 4 KiB, or a quarter of
-// a's free bytes if that is less, and 36 bytes for each level of the value. A list of entries whose keys are
+// a's free bytes if that is less, 149 bytes, and 36 for each level of the value. A list of entries whose keys are
 // not in ascending order also takes 4 bytes for each entry, while it is checked for a repeated key. If a has no
 // room for that, Marshal fails with too_large. A value that no JSON text decodes to, such as one of a trusted
 // type, fails with unrepresentable. It pays a step for each 8 bytes of the text and the value together, as Decode
@@ -174,22 +174,28 @@ func MarshalHTML[T laze.Typed](w io.Writer, a *laze.Arena, v T) error {
 	return marshal(w, a, v.VALUE(), true)
 }
 
+// pieceSize is the most bytes of the text that Marshal has at a time.
+const pieceSize = 4 << 10
+
 // marshal writes each piece of v's text to w, whose code has no use of a.
 func marshal(w io.Writer, a *laze.Arena, v laze.Value, html bool) error {
 	in := (*arena.Arena)(a)
+	end, free := in.End(), in.Free()
+	defer in.SetEnd(end) // also if w panics
+	piece := free[len(free)-min(pieceSize, len(free)/4):]
+	in.SetEnd(end - uint32(len(piece)))
 	var e Encoder
 	e.Reset(a, v)
 	e.HTML = html
-	defer in.SetEnd(e.end) // also if w panics
 	for {
-		piece, err := e.Next()
-		switch {
-		case err == io.EOF:
+		n, err := e.Read(piece)
+		if err == io.EOF {
 			return nil
-		case err != nil:
+		}
+		if err != nil {
 			return err
 		}
-		if _, err := in.Write(w, piece); err != nil {
+		if _, err := in.Write(w, piece[:n]); err != nil {
 			return err
 		}
 	}

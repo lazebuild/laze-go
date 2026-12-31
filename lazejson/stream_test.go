@@ -198,20 +198,23 @@ func TestValuesBetweenSteps(t *testing.T) {
 		}
 		v := lazetest.Must(d.Value())
 		lazetest.Check(laze.Validate(lazetest.Arena(), v))
-		var e lazejson.Encoder
-		e.Reset(a, v)
-		var out []byte
-		for {
-			piece, err := e.Next()
-			if err == io.EOF {
-				break
+		for _, size := range []int{7, 128, 200} {
+			var e lazejson.Encoder
+			e.Reset(a, v)
+			var out []byte
+			for piece := make([]byte, size, 2*size); ; {
+				n, err := e.Read(piece)
+				if err == io.EOF {
+					break
+				}
+				lazetest.Check(err)
+				out = append(out, piece[:n]...)
+				clear(piece)
+				add()
 			}
-			lazetest.Check(err)
-			out = append(out, piece...)
-			add()
-		}
-		if string(out) != string(want) {
-			t.Errorf("%s: %s, want %s", c.ty, out, want)
+			if string(out) != string(want) {
+				t.Errorf("%s in pieces of %d: %s, want %s", c.ty, size, out, want)
+			}
 		}
 		for i, s := range added {
 			if want := fmt.Sprintf("added %d", i); s.String() != want {
@@ -232,22 +235,24 @@ func TestSteps(t *testing.T) {
 	lazetest.Must(d.Write([]byte(text)))
 	lazetest.Must(d.Value())
 	var e lazejson.Encoder
-	pull := func() (out []byte) {
+	e.Reset(a, v)
+	lazetest.Check(iotest.TestReader(&e, []byte(text)))
+	pull := func() []byte {
 		e.Reset(a, v)
-		for range len(text) {
-			piece, err := e.Next()
-			if err != nil {
-				break
-			}
-			out = append(out, piece...)
-		}
-		return out
+		return lazetest.Must(io.ReadAll(&e))
 	}
 	out := pull()
+	little := laze.NewArena(make([]byte, 1<<10), 1<<20)
+	e.Reset(little, v)
+	lazetest.Must(io.ReadAll(&e))
+	if _, err := little.New(1<<10-laze.Reserved, 1); err != nil {
+		t.Errorf("an encoder that ended keeps some of the arena: %v", err)
+	}
+	pull()
 	later.Reset(a, ty)
 	lazetest.Must(later.Write([]byte(text[:len(text)/2])))
 	again, err := d.Value()
-	if _, end := e.Next(); err != nil || end != io.EOF || string(out) != text || cap(d.AvailableBuffer()) != 0 {
+	if _, end := e.Read(make([]byte, 1)); err != nil || end != io.EOF || string(out) != text || cap(d.AvailableBuffer()) != 0 {
 		t.Errorf("after the ends: %v, %v, %d bytes of %d", err, end, len(out), len(text))
 	}
 	lazetest.MustPanic(t, "Write after Value", func() { d.Write([]byte(" ")) })
