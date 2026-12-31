@@ -312,8 +312,9 @@ The arena never grows, and all that a call leads to takes its memory and its ste
 that needs more fails with `laze.ErrTooLarge` or `laze.ErrCostLimit`. What host code allocates and doesn't return
 stays in `a` until its owner gives it back, with `Truncate` or `Reset`.
 
-Host code may return a value of another arena too, and the call copies it to `a`. An argument is one, unless the
-caller's value is in `a`:
+Host code may return a value that it didn't add to `a` itself, such as an argument, and the call copies it to `a`.
+A value that it did add points only to others that it added. So a field of a result is set to a copy of the
+argument's title, which `a.NewString` makes, and not to the title itself:
 
 ```go
 func (s shop) Label(ctx context.Context, a *laze.Arena, key laze.String) (laze.String, error) {

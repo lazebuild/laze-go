@@ -385,8 +385,8 @@ type Tagged = api.Book
 var InterfacePacker = laze.Interface{Linked: &Compiled, Index: 0}
 
 // Packer is InterfacePacker as Go code. Host code implements it, and NewPacker returns one that calls any
-// laze.Implementation. A func works in a, and adds its result to a's values. Host code may return a value of
-// another arena too, such as an argument, which is then copied to a. Goroutines may share one, each with a
+// laze.Implementation. A func works in a, and adds its result to a's values. Host code may return a value that
+// it did not add there, such as an argument, which is then copied to a. Goroutines may share one, each with a
 // laze.Arena of its own.
 type Packer interface {
 	// Pack is the func "pack".

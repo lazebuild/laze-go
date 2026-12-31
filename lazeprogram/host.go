@@ -372,14 +372,11 @@ func (m *machine) result(c *callee, start uint32, bits uint64) (slot, bool) {
 	if s.kind() != kindStr {
 		return s, true
 	}
-	if at, n, low := uint32(s.b), s.a(), m.a.Len(); s.b>>32 == self {
-		// The text stays in place if it is one of the values that stay.
-		if at > low {
-			copy(m.buf[low:], m.buf[at:][:n])
-			s.b -= uint64(at - low)
-			at = low
-		}
-		m.a.SetLen(max(low, at+n))
+	if s.b>>32 == self {
+		// The text is all that stays of what the call added.
+		n := copy(m.buf[start:], m.buf[uint32(s.b):][:s.a()])
+		s.b = self<<32 | uint64(start)
+		m.a.SetLen(start + uint32(n))
 	}
 	return s, m.payBytes(uint64(s.a()))
 }

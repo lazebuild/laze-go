@@ -19,7 +19,7 @@ import (
 
 // op is an operation of laze/conformance/interfaces/calls.json, which its README.md describes.
 type op struct {
-	Add, Write, Log                                     *string
+	Add, Write, Log, Echo                               *string
 	Times, Depth                                        int
 	Most                                                uint32
 	Call, Text, Violations, Encode, Decode, Instantiate []op
@@ -214,6 +214,12 @@ func (c *calls) do(a *laze.Arena, s streams, o op) error {
 			_, err := a.NewBytes(lazetest.Unhex(c.t, o.Give.Arena)[laze.Reserved:])
 			return uint64(o.Give.Root), err
 		})
+	case o.Echo != nil:
+		s, err := a.NewString(*o.Echo)
+		if err != nil {
+			return err
+		}
+		return call("echo", []laze.Arg{s.Arg()}, func(_ *laze.Arena, _ uint32, args []laze.Arg) (uint64, error) { return args[0].Bits, nil })
 	case o.Stage:
 		return call("give", nil, func(a *laze.Arena, _ uint32, _ []laze.Arg) (uint64, error) {
 			b := a.Build(16, 4)
@@ -386,8 +392,8 @@ func TestEmptyListArgument(t *testing.T) {
 	}
 }
 
-// The call checks the bits that its code returns, whatever Type.Result gave the code before. An argument that a builder
-// staged is not one of the values, so Type.Result copies it.
+// Type.Result copies an argument, whose place is no result, and the call checks the bits that its code returns, whatever
+// Type.Result gave the code before. An element that a builder staged is no argument yet.
 func TestTypeResult(t *testing.T) {
 	x, _ := lazetest.Must(lazetest.Build(`{"$schema":"laze:schema","$package":"example:case","r":{"$type":"record","s":"string"},
 		"i":{"$type":"interface","f":{"$type":"func","params":{"x":"r"},"result":"r"}}}`, lazetest.NoDocuments)).Interface("i")
@@ -397,8 +403,6 @@ func TestTypeResult(t *testing.T) {
 		v.PutStr(0, lazetest.Must(v.Arena.NewString(s)))
 		return v.Arg()
 	}
-	b := a.Build(8, 4)
-	staged := name(lazetest.Must(b.Append()), "Bob")
 	call := func(arg laze.Arg, past uint64) (string, error) {
 		bits, err := laze.Call(t.Context(), a, impl{x, func(a *laze.Arena, _ uint32, args []laze.Arg) (uint64, error) {
 			bits, err := r.Result(a, args[0])
@@ -410,13 +414,18 @@ func TestTypeResult(t *testing.T) {
 		return laze.View{Arena: a, Offset: uint32(bits)}.Str(0).String(), nil
 	}
 	ada := name(lazetest.Must(r.New(other)), "Ada")
-	for want, arg := range map[string]laze.Arg{"Ada": ada, "Bob": staged} {
+	for want, arg := range map[string]laze.Arg{"Ada": ada, "Bob": name(lazetest.Must(r.New(a)), "Bob")} {
 		if got, err := call(arg, 0); err != nil || got != want {
 			t.Errorf("%q, %v, want %s", got, err, want)
 		}
 	}
-	if _, err := call(ada, 1000); err == nil || !strings.HasPrefix(err.Error(), "call_failed: the result is not valid: out_of_bounds") {
-		t.Errorf("the bits of another place: %v", err)
+	b := a.Build(8, 4)
+	_, staged := call(name(lazetest.Must(b.Append()), "Cy"), 0)
+	_, past := call(ada, 1000)
+	for err, want := range map[error]string{staged: "i.f's argument x: out_of_bounds", past: "the result is not valid: out_of_bounds"} {
+		if err == nil || !strings.HasPrefix(err.Error(), "call_failed: "+want) {
+			t.Errorf("%v, want %s", err, want)
+		}
 	}
 }
 

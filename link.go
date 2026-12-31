@@ -138,8 +138,9 @@ type Implementation interface {
 	// scalar's bits, or where in a the value is, each as an Arg's Bits hold it, or 0 for a func without a
 	// result. Type.Result gives those of a value in memory.
 	//
-	// Only the func Call calls it, which guards what is in a, and checks args and the result. It adds the
-	// result to a's values, and works in a. An error that is not a *CallError, ErrTooLarge or ErrCostLimit is
+	// Only the func Call calls it, which guards what is in a, and checks args and the result. It works in a. The
+	// result, and all that it points to, is among the values that it adds to a. So it copies what it returns of an
+	// argument, as Type.Result does. An error that is not a *CallError, ErrTooLarge or ErrCostLimit is
 	// a call_failed with its text. The func may change args, but may not use them, or what is in them, after it
 	// returns. Arg.Stream says what it may count on for a sink or a source.
 	Run(ctx context.Context, a *Arena, member uint32, args []Arg) (uint64, error)
@@ -181,10 +182,8 @@ func Call(ctx context.Context, a *Arena, impl Implementation, member uint32, arg
 	if t, ok := x.typeOf(m); !ok {
 		bits = 0
 	} else if err == nil && !c.Checked {
-		// It is one of the values, and not what a builder staged.
 		in.Pop()
-		values := Arena(*arena.Open(a.Bytes()))
-		err = t.checkResult(a, Arg{Arena: &values, Bits: bits})
+		err = t.checkResult(a, Arg{Arena: a, Bits: bits})
 	}
 	c.OK = err == nil
 	return bits, err
@@ -258,7 +257,7 @@ func (s *call) take(a *Arena, x Interface, m View, args []Arg) error {
 		case PassSink, PassValues, PassSource:
 			arg.Stream, err = s.give(a.in(), t, pass, arg.Stream)
 		default:
-			err = t.check(a, pass, arg)
+			err = t.check(a, pass, arg, Reserved)
 		}
 		if err != nil {
 			return callFailed(name()+"'s argument "+p.Str(offsets.MemberParamName).String(), ": ", err)
@@ -309,41 +308,42 @@ var (
 	errNotValue = errors.New(" is not a value of its type")
 )
 
-// checkResult returns nil if x is a result of a call of type t, or the error of the call. It works in a.
+// checkResult returns nil if x, and all that it points to, is among the values that the call in a added and is of type
+// t. Else it returns the error of the call.
 func (t Type) checkResult(a *Arena, x Arg) error {
-	if err := t.check(a, t.Pass(), x); err != nil {
+	if err := t.check(a, t.Pass(), x, a.in().Call().Start); err != nil {
 		return callFailed("the result", " is not valid: ", err)
 	}
 	return nil
 }
 
-// Result returns the bits of x, a value of type t in memory, as the result of the call that runs in a. If x is not one
-// of a's values, as an argument may not be, it is checked where it is and copied to them. An error is that of the
-// call. It panics if x is of no arena, as a handle of an allocation that failed is.
+// Result returns the bits of x, a value of type t in memory, as the result of the call that runs in a. If the call did
+// not add x to a, as it didn't add an argument, x is checked where it is and copied. An error is that of the call. It
+// panics if x is of no arena, as a handle of an allocation that failed is.
 func (t Type) Result(a *Arena, x Arg) (uint64, error) {
 	switch {
 	case x.Arena == nil:
 		panic(noArena)
-	case x.Arena == a && uint32(x.Bits) < a.Len():
+	case x.Arena == a && uint32(x.Bits) >= a.in().Call().Start:
 		return x.Bits, nil
 	}
-	if err := t.checkResult(a, x); err != nil {
-		return 0, err
+	if err := t.check(a, t.Pass(), x, Reserved); err != nil {
+		return 0, callFailed("the result", " is not valid: ", err)
 	}
 	x, err := t.Copy(a, x)
 	return x.Bits, err
 }
 
 // check returns nil if x is a value of the data type t, which passes as pass, or why it isn't: errNotType,
-// errNotValue, or the error of Validate. It works in a.
-func (t Type) check(a *Arena, pass Pass, x Arg) error {
+// errNotValue, or the error of Validate. What is before from is out of bounds. It works in a.
+func (t Type) check(a *Arena, pass Pass, x Arg, from uint32) error {
 	switch {
 	case pass == PassBits:
 		if !t.ValidBits(x.Bits) {
 			return errNotValue
 		}
 	case x.Arena != nil:
-		v := validator{a: a.in()}
+		v := validator{a: a.in(), from: from}
 		v.arg(t.Deref(), pass, x)
 		return v.err
 	case pass == PassPlace || x.List().n != 0:

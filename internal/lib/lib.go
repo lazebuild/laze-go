@@ -1277,8 +1277,8 @@ func (x ValuesCheckResult) SetError() LayoutError {
 var InterfaceJson = laze.Interface{Linked: &Compiled, Index: 0}
 
 // Json is InterfaceJson as Go code. Host code implements it, and NewJson returns one that calls any
-// laze.Implementation. A func works in a, and adds its result to a's values. Host code may return a value of
-// another arena too, such as an argument, which is then copied to a. Goroutines may share one, each with a
+// laze.Implementation. A func works in a, and adds its result to a's values. Host code may return a value that
+// it did not add there, such as an argument, which is then copied to a. Goroutines may share one, each with a
 // laze.Arena of its own.
 type Json interface {
 	// Decode is the func "decode".
@@ -1383,8 +1383,8 @@ func (c *jsonCaller) EncodeTo(ctx context.Context, a *laze.Arena, schemas Linked
 var InterfaceSchemas = laze.Interface{Linked: &Compiled, Index: 1}
 
 // Schemas is InterfaceSchemas as Go code. Host code implements it, and NewSchemas returns one that calls any
-// laze.Implementation. A func works in a, and adds its result to a's values. Host code may return a value of
-// another arena too, such as an argument, which is then copied to a. Goroutines may share one, each with a
+// laze.Implementation. A func works in a, and adds its result to a's values. Host code may return a value that
+// it did not add there, such as an argument, which is then copied to a. Goroutines may share one, each with a
 // laze.Arena of its own.
 type Schemas interface {
 	// Build is the func "build".
@@ -1441,8 +1441,8 @@ func (c *schemasCaller) Build(ctx context.Context, a *laze.Arena, roots MetaSche
 var InterfaceTemplates = laze.Interface{Linked: &Compiled, Index: 2}
 
 // Templates is InterfaceTemplates as Go code. Host code implements it, and NewTemplates returns one that calls any
-// laze.Implementation. A func works in a, and adds its result to a's values. Host code may return a value of
-// another arena too, such as an argument, which is then copied to a. Goroutines may share one, each with a
+// laze.Implementation. A func works in a, and adds its result to a's values. Host code may return a value that
+// it did not add there, such as an argument, which is then copied to a. Goroutines may share one, each with a
 // laze.Arena of its own.
 type Templates interface {
 	// Compile is the func "compile".
@@ -1515,8 +1515,8 @@ func (c *templatesCaller) Generate(ctx context.Context, a *laze.Arena, generator
 var InterfaceValues = laze.Interface{Linked: &Compiled, Index: 3}
 
 // Values is InterfaceValues as Go code. Host code implements it, and NewValues returns one that calls any
-// laze.Implementation. A func works in a, and adds its result to a's values. Host code may return a value of
-// another arena too, such as an argument, which is then copied to a. Goroutines may share one, each with a
+// laze.Implementation. A func works in a, and adds its result to a's values. Host code may return a value that
+// it did not add there, such as an argument, which is then copied to a. Goroutines may share one, each with a
 // laze.Arena of its own.
 type Values interface {
 	// Validate is the func "validate".

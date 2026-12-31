@@ -40,8 +40,8 @@ func _() {
 var InterfacePages = laze.Interface{Linked: &Compiled, Index: 0}
 
 // Pages is InterfacePages as Go code. Host code implements it, and NewPages returns one that calls any
-// laze.Implementation. A func works in a, and adds its result to a's values. Host code may return a value of
-// another arena too, such as an argument, which is then copied to a. Goroutines may share one, each with a
+// laze.Implementation. A func works in a, and adds its result to a's values. Host code may return a value that
+// it did not add there, such as an argument, which is then copied to a. Goroutines may share one, each with a
 // laze.Arena of its own.
 type Pages interface {
 	// Home is the func "home".

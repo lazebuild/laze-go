@@ -226,8 +226,8 @@ func (b *Uint8ListBuilder) Finish() (Uint8List, error) {
 var InterfaceCatalog = laze.Interface{Linked: &Compiled, Index: 0}
 
 // Catalog is InterfaceCatalog as Go code. Host code implements it, and NewCatalog returns one that calls any
-// laze.Implementation. A func works in a, and adds its result to a's values. Host code may return a value of
-// another arena too, such as an argument, which is then copied to a. Goroutines may share one, each with a
+// laze.Implementation. A func works in a, and adds its result to a's values. Host code may return a value that
+// it did not add there, such as an argument, which is then copied to a. Goroutines may share one, each with a
 // laze.Arena of its own.
 type Catalog interface {
 	// Find is the func "find".

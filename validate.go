@@ -2,7 +2,6 @@ package laze
 
 import (
 	"encoding/binary"
-	"math"
 	"strconv"
 	"unicode/utf8"
 
@@ -35,7 +34,7 @@ func (e *ValidateError) Error() string {
 // a layout or a link there is wrong.
 func Validate[T Typed](a *Arena, v T) error {
 	x := v.VALUE()
-	switch err := x.Type.check(a, x.Type.Pass(), x.Arg); err {
+	switch err := x.Type.check(a, x.Type.Pass(), x.Arg, Reserved); err {
 	case errNotValue:
 		return verr(badBits(x.Type.Deref().node(), x.Arg.Bits), 0)
 	case errNotType:
@@ -58,17 +57,15 @@ func (t Type) Open(a *Arena, v View) (Value, error) {
 type validator struct {
 	a   *arena.Arena // where it works: the claims from start on, and the frames on the stack
 	buf []byte
-	// front is where the values in buf end, and back where the stack after them starts. The gap bytes between are
-	// free, and marks don't count them. For a value that is not on the stack, buf ends at front.
-	front, back, gap uint32
-	// claims are the claim words, all of which are of a: bit j%64 of word j/64 - lo is for byte j of buf without
-	// the gap.
+	// from is where the bytes start that the value may use, or 0 for Reserved.
+	from uint32
+	// claims are the claim words, all of which are of a: bit j%64 of word j/64 - lo is for byte j of buf.
 	claims     []byte
 	start, end uint32 // of a, before the walk
 	lo         uint32 // the word that claims start at
 	err        error
 	// measure is whether the value validated before, so that the walk only measures its regions, and claims
-	// nothing: their bytes, the start of the lowest and the end of the highest, without the gap.
+	// nothing: their bytes, the start of the lowest and the end of the highest.
 	measure   bool
 	size      uint64
 	low, high uint32
@@ -157,11 +154,11 @@ func (v *validator) arg(t Type, pass Pass, x Arg) {
 		// A handle of no arena is empty.
 	case isText(k) || k == offsets.KindList && t.child(n.Elem()).node().Kind() == offsets.KindU8:
 		// One region of bytes shares with none, and may start at 0, as text that passes to wasm does.
-		b, end := p.arena.in().Side(p.ptr), uint64(p.ptr)+uint64(p.n)
+		b, end := p.arena.Bytes(), uint64(p.ptr)+uint64(p.n)
 		switch {
 		case p.n > arena.MaxListBytes:
 			v.err = verr("too_large", p.ptr)
-		case end > uint64(len(b)):
+		case end > uint64(len(b)) || p.n > 0 && v.from > Reserved && p.ptr < v.from:
 			v.err = verr("out_of_bounds", p.ptr)
 		case isText(k) && !v.measure && !utf8.Valid(b[p.ptr:end]):
 			v.err = verr("bad_utf8", p.ptr)
@@ -177,16 +174,10 @@ func (v *validator) arg(t Type, pass Pass, x Arg) {
 // open readies v for a walk from p, and returns t's data node and its schema, or false if p's arena can't
 // hold a value.
 func (v *validator) open(t Type, p View) (*Linked, uint32, bool) {
-	in := p.Arena.in()
-	v.buf = in.Side(p.Offset)
+	v.buf = p.Arena.Bytes()
 	if len(v.buf) < Reserved {
 		v.err = verr("out_of_bounds", 0)
 		return nil, 0, false
-	}
-	v.front, v.back = uint32(len(v.buf)), math.MaxUint32
-	if p.Offset >= in.End() {
-		v.front, v.back = in.Len(), in.End()
-		v.gap = v.back - v.front
 	}
 	v.start, v.end = v.a.Len(), v.a.End()
 	v.links[0] = t.Linked
@@ -471,25 +462,19 @@ func (v *validator) text(ptr, n, off uint32) *ValidateError {
 
 // region checks and claims the bytes a pointer refers to.
 func (v *validator) region(off uint32, n uint64, align uint32) *ValidateError {
-	at := off
 	switch end := uint64(off) + n; {
 	case off&(align-1) != 0:
 		return verr("misaligned", off)
-	case end > uint64(v.front):
-		if off < v.back || end > uint64(len(v.buf)) {
-			return verr("out_of_bounds", off)
-		}
-		at -= v.gap
-	}
-	if n == 0 {
+	case end > uint64(len(v.buf)):
+		return verr("out_of_bounds", off)
+	case n == 0:
 		return nil
-	}
-	if v.measure {
+	case v.measure:
 		v.size += n
-		v.low, v.high = min(v.low, at), max(v.high, at+uint32(n))
+		v.low, v.high = min(v.low, off), max(v.high, uint32(end))
 		return nil
 	}
-	return v.claim(off, at, uint32(n))
+	return v.claim(off, uint32(n))
 }
 
 // full stops the walk with ErrTooLarge.
@@ -500,22 +485,25 @@ func (v *validator) full() *ValidateError {
 
 var errFull ValidateError
 
-// claim marks the n > 0 bytes at off as used, which are at at without the gap. It fails overlap if any byte
-// already was or is below Reserved. On overlap the error ends validation, so leaving the conflicting word
+// claim marks the n > 0 bytes at off as used. It fails overlap if any byte already was or is below Reserved, and
+// out_of_bounds if one is below from. On overlap the error ends validation, so leaving the conflicting word
 // unclaimed doesn't matter.
-func (v *validator) claim(off, at, n uint32) *ValidateError {
-	if off < Reserved {
+func (v *validator) claim(off, n uint32) *ValidateError {
+	switch {
+	case off < Reserved:
 		return verr("overlap", off)
+	case off < v.from:
+		return verr("out_of_bounds", off)
 	}
-	end := uint64(at) + uint64(n)
-	first, last := at/64, uint32((end+63)/64)
+	end := uint64(off) + uint64(n)
+	first, last := off/64, uint32((end+63)/64)
 	// Words outside the window, below it too as the subtraction wraps, grow it.
 	if words := uint32(len(v.claims) / 8); first-v.lo >= words || last-v.lo > words {
 		if !v.cover(first, last) {
 			return v.full()
 		}
 	}
-	k, i := 8*int(first-v.lo), uint64(at)
+	k, i := 8*int(first-v.lo), uint64(off)
 	if last-first == 1 {
 		// Most regions are in one word.
 		word := v.claims[k : k+8]

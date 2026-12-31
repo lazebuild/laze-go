@@ -59,7 +59,8 @@ func everyOp(t *testing.T) []op {
 			case "text":
 				return text(a, string(args[0].List().Bytes())+"!")
 			case "same":
-				return args[0].Bits, nil
+				s, _ := iface.MemberType(member)
+				return s.Result(a, args[0])
 			case "count":
 				return uint64(args[0].List().Len()), nil
 			}

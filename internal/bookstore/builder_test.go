@@ -170,26 +170,3 @@ func TestUnmarshalDuringBuild(t *testing.T) {
 		t.Errorf("authors %q", got)
 	}
 }
-
-// TestStagedValue checks that a staged element is a value before Finish, and a book allocated while a
-// builder that staged nothing was dropped.
-func TestStagedValue(t *testing.T) {
-	a := lazetest.Arena()
-	b := lazetest.Must(NewBook(a))
-	au := BuildAuthorList(a)
-	e := lazetest.Must(au.Append())
-	e.SetGivenName(str(a, "x"))
-	if err := laze.Validate(a, e); err != nil {
-		t.Errorf("Validate: %v", err)
-	}
-	var text strings.Builder
-	if err := lazejson.Marshal(&text, a, e); err != nil || text.String() != `{"givenName":"x","familyName":""}` {
-		t.Errorf("Marshal: %s, %v", &text, err)
-	}
-	b.SetAuthor(lazetest.Must(au.Finish()))
-	d := lazetest.Must(NewBook(a))
-	_ = BuildAuthorList(a)
-	if err := laze.Validate(a, d); err != nil {
-		t.Errorf("book with a dropped empty builder: %v", err)
-	}
-}

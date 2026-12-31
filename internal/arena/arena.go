@@ -91,15 +91,6 @@ func (a *Arena) End() uint32 { return a.hi }
 func (a *Arena) SetLen(n uint32) { a.lo = n }
 func (a *Arena) SetEnd(n uint32) { a.hi = n }
 
-// Side returns the bytes that a value at off may point into: the values, or for a value on the stack, the
-// whole block.
-func (a *Arena) Side(off uint32) []byte {
-	if off < a.hi {
-		return a.Bytes()
-	}
-	return a.buf
-}
-
 // Unshut runs f, a walk of a value, with the room that a has when it is not shut.
 func (a *Arena) Unshut(f func() error) error {
 	if a.shut == 0 {

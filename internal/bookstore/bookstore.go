@@ -658,8 +658,8 @@ func (x RackBox) Get() Rack { return Rack{VIEW: x.VIEW} }
 var InterfaceBookstore = laze.Interface{Linked: &Compiled, Index: 0}
 
 // Bookstore is InterfaceBookstore as Go code. Host code implements it, and NewBookstore returns one that calls any
-// laze.Implementation. A func works in a, and adds its result to a's values. Host code may return a value of
-// another arena too, such as an argument, which is then copied to a. Goroutines may share one, each with a
+// laze.Implementation. A func works in a, and adds its result to a's values. Host code may return a value that
+// it did not add there, such as an argument, which is then copied to a. Goroutines may share one, each with a
 // laze.Arena of its own.
 type Bookstore interface {
 	// GetBook is the func "getBook".
@@ -714,8 +714,8 @@ func (c *bookstoreCaller) GetBook(ctx context.Context, a *laze.Arena, request Ge
 var InterfaceShelf = laze.Interface{Linked: &Compiled, Index: 1}
 
 // Shelf is InterfaceShelf as Go code. Host code implements it, and NewShelf returns one that calls any
-// laze.Implementation. A func works in a, and adds its result to a's values. Host code may return a value of
-// another arena too, such as an argument, which is then copied to a. Goroutines may share one, each with a
+// laze.Implementation. A func works in a, and adds its result to a's values. Host code may return a value that
+// it did not add there, such as an argument, which is then copied to a. Goroutines may share one, each with a
 // laze.Arena of its own.
 type Shelf interface {
 	// Find is the func "find".

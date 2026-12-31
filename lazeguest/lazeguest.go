@@ -149,8 +149,8 @@ func (b *FuncInfoListBuilder) Finish() (FuncInfoList, error) {
 var InterfaceInfo = laze.Interface{Linked: &Compiled, Index: 0}
 
 // Info is InterfaceInfo as Go code. Host code implements it, and NewInfo returns one that calls any
-// laze.Implementation. A func works in a, and adds its result to a's values. Host code may return a value of
-// another arena too, such as an argument, which is then copied to a. Goroutines may share one, each with a
+// laze.Implementation. A func works in a, and adds its result to a's values. Host code may return a value that
+// it did not add there, such as an argument, which is then copied to a. Goroutines may share one, each with a
 // laze.Arena of its own.
 type Info interface {
 	// Funcs is the value "funcs".
