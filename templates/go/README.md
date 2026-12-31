@@ -313,9 +313,7 @@ The arena never grows, and all that a call leads to takes its memory and its ste
 that needs more fails with `laze.ErrTooLarge` or `laze.ErrCostLimit`. What host code allocates and doesn't return
 stays in `a` until its owner gives it back, with `Truncate` or `Reset`.
 
-Host code may return a value that it didn't add to `a` itself, such as an argument, and the call copies it to `a`.
-A value that it did add points only to others that it added. So a field of a result is set to a copy of the
-argument's title, which `a.NewString` makes, and not to the title itself:
+Host code may return a value that it didn't add to `a` itself, such as an argument, and the call copies it to `a`:
 
 ```go
 func (s shop) Label(ctx context.Context, a *laze.Arena, key laze.String) (laze.String, error) {
@@ -325,6 +323,9 @@ func (s shop) Label(ctx context.Context, a *laze.Arena, key laze.String) (laze.S
 	return key, nil
 }
 ```
+
+A value that it did add points only to others that it added. So a field of a result is set to a copy of the
+argument's title, which `a.NewString` makes, and not to the title itself.
 
 A call checks the arguments before the code runs, and the result after it. `NewCatalog` finds each member by
 name, and fails if a func hash differs. Goroutines may share a `Catalog`, each with an arena of its own.
