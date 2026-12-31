@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -20,7 +21,6 @@ import (
 	"laze.build/laze/examples/bookstore/wasmhost"
 	"laze.build/laze/internal/abi"
 	"laze.build/laze/internal/lazetest"
-	"laze.build/laze/lazeguest"
 	"laze.build/laze/lazejson"
 )
 
@@ -28,13 +28,9 @@ import (
 type suite struct {
 	Schema, Interface string
 	Cases             []struct {
-		Name, WAT, Error, Interface string
-		Info                        []struct {
-			Name, Hash string
-			Import     bool
-		}
-		Host  bool
-		Calls []struct {
+		Name, WASM, Error, Interface string
+		Host                         bool
+		Calls                        []struct {
 			Member, Result, Error string
 			Args, Written         []json.RawMessage
 		}
@@ -77,34 +73,6 @@ func must[T any](v T, err error) T {
 		panic(err)
 	}
 	return v
-}
-
-// withInfo returns the module wat with the export of link info info, a list of funcInfo whose
-// hash is that of the member of x it names, or zero, at 4096 with its pair at 4088.
-func withInfo(wat string, x laze.Interface, entries []funcInfo) []byte {
-	a := lazetest.Arena()
-	h := must(a.New(8, 4))
-	list := must(lazeguest.NewFuncInfoList(a, uint32(len(entries))))
-	h.PutList(0, list.L)
-	for i, e := range entries {
-		f := list.At(uint32(i))
-		f.SetName(must(a.NewString(e.name)))
-		f.SetImport(e.imported)
-		if j, ok := x.Member(e.hash); ok {
-			for k, b := range x.Hash(j) {
-				f.Hash().Set(uint32(k), b)
-			}
-		}
-	}
-	end := strings.LastIndexByte(wat, ')')
-	return assemble(wat[:end] + `  (func (export "laze:guest/info#funcs") (result i32) (i32.const 4088))
-  (data (i32.const 4088) "` + info(a.Bytes()) + `")
-)`)
-}
-
-type funcInfo struct {
-	name, hash string
-	imported   bool
 }
 
 // errGone is the error of a sink that refuses its writes.
@@ -175,19 +143,11 @@ func TestSuites(t *testing.T) {
 		for _, c := range s.Cases {
 			x, _ := l.Interface(cmp.Or(c.Interface, s.Interface))
 			t.Run(strings.TrimSuffix(name, ".json")+"/"+c.Name, func(t *testing.T) {
-				module := assemble(c.WAT)
-				if c.Info != nil {
-					var entries []funcInfo
-					for _, f := range c.Info {
-						entries = append(entries, funcInfo{f.Name, f.Hash, f.Import})
-					}
-					module = withInfo(c.WAT, x, entries)
-				}
 				var imports []laze.Implementation
 				if c.Host {
 					imports = append(imports, echo{x})
 				}
-				in, err := wasmhost.Instantiate(ctx, module, imports...)
+				in, err := wasmhost.Instantiate(ctx, must(hex.DecodeString(c.WASM)), imports...)
 				var export laze.Implementation
 				if err == nil {
 					defer in.Close(ctx)
@@ -417,22 +377,19 @@ func (b *back) Run(ctx context.Context, a *laze.Arena, member uint32, args []laz
 	return laze.Call(ctx, a, b.export, member, args)
 }
 
-var probeInfo = []funcInfo{{"example:abi/probe#echo", "echo", false}, {"example:abi/probe#point", "point", false}}
-
-// Host code that calls back into the guest that called it fails busy.
+// Host code that calls back into the guest that called it fails busy. The guest's echo calls the echo
+// that it imports.
 func TestBusy(t *testing.T) {
 	ctx := context.Background()
-	wat := `(module
-  (import "example:abi/probe" "echo" (func $echo (param i32 i32 i32)))
-  (memory (export "memory") 1)
-  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32) (i32.const 1024))
-  (func (export "example:abi/probe#echo") (param $p i32) (param $n i32) (result i32)
-    (call $echo (local.get $p) (local.get $n) (i32.const 16))
-    (i32.const 16))
-  (func (export "example:abi/probe#point") (result i32) (unreachable))
-)`
+	s, _ := readSuite("guests.json")
+	var module []byte
+	for _, c := range s.Cases {
+		if c.Name == "a guest without room for the result of an import, which stays usable" {
+			module = must(hex.DecodeString(c.WASM))
+		}
+	}
 	b := new(back)
-	in, err := wasmhost.Instantiate(ctx, withInfo(wat, probe, probeInfo), b)
+	in, err := wasmhost.Instantiate(ctx, module, b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -443,79 +400,5 @@ func TestBusy(t *testing.T) {
 	_, err = laze.Call(ctx, lazetest.Arena(), b.export, 0, []laze.Arg{must(lazetest.Arena().NewString("hi")).Arg()})
 	if err == nil || err.Error() != "busy" {
 		t.Errorf("%v, want busy", err)
-	}
-}
-
-// A guest whose cabi_realloc calls an import as it allocates, while the host serves one, fails busy.
-func TestBusyInRealloc(t *testing.T) {
-	ctx := context.Background()
-	wat := `(module
-  (import "example:abi/probe" "echo" (func $echo (param i32 i32 i32)))
-  (memory (export "memory") 1)
-  (func (export "cabi_realloc") (param $old i32) (param $size i32) (param $align i32) (param $new i32) (result i32)
-    (if (i32.eqz (local.get $old)) (then (call $echo (i32.const 0) (i32.const 0) (i32.const 16))))
-    (i32.const 1024))
-  (func (export "example:abi/probe#echo") (param i32 i32) (result i32) (unreachable))
-  (func (export "example:abi/probe#point") (result i32) (call $echo (i32.const 0) (i32.const 0) (i32.const 16)) (i32.const 16))
-)`
-	in, err := wasmhost.Instantiate(ctx, withInfo(wat, probe, probeInfo), echo{probe})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer in.Close(ctx)
-	export, err := in.Export(probe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := laze.Call(ctx, lazetest.Arena(), export, 1, []laze.Arg{}); err == nil || err.Error() != "busy" {
-		t.Errorf("%v, want busy", err)
-	}
-}
-
-// An argument that is not valid fails before the guest holds a buffer of the call, so any number of
-// such calls leaves the guest as it was.
-func TestRefusedArgumentsLeaveNoBuffer(t *testing.T) {
-	ctx := context.Background()
-	doc := `{"$schema":"laze:schema","$package":"example:two","flag":{"$type":"record","on":"bool"},` +
-		`"two":{"$type":"interface","f":{"$type":"func","params":{"text":"string","flag":"flag"}}}}`
-	x, _ := must(lazetest.Build(doc, lazetest.NoDocuments)).Interface("two")
-	// The guest traps when it holds more buffers than its one call has.
-	wat := `(module
-  (memory (export "memory") 1)
-  (global $held (mut i32) (i32.const 0))
-  (func (export "cabi_realloc") (param $old i32) (param $size i32) (param $align i32) (param $new i32) (result i32)
-    (if (i32.eqz (local.get $new)) (then
-      (global.set $held (i32.add (global.get $held) (i32.const 0xffffffff)))
-      (return (i32.const 0))))
-    (global.set $held (i32.add (global.get $held) (i32.const 1)))
-    (if (i32.gt_u (global.get $held) (i32.const 2)) (then unreachable))
-    (i32.const 1024))
-  (func (export "example:two/two#f") (param i32 i32 i32 i32))
-)`
-	in, err := wasmhost.Instantiate(ctx, withInfo(wat, x, []funcInfo{{"example:two/two#f", "f", false}}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer in.Close(ctx)
-	export, err := in.Export(x)
-	if err != nil {
-		t.Fatal(err)
-	}
-	work := lazetest.Arena()
-	call := func(on byte) error {
-		flag := laze.View{Arena: laze.OpenArena([]byte{0, 0, 0, 0, 0, 0, 0, 0, on}), Offset: laze.Reserved}
-		_, err := laze.Call(ctx, work, export, 0, []laze.Arg{must(work.NewString("hi")).Arg(), flag.Arg()})
-		return err
-	}
-	for range 3 {
-		var e *laze.CallError
-		if err := call(2); !errors.As(err, &e) || err.Error() != "call_failed: two.f's argument flag: bad_bool at offset 8" {
-			t.Errorf("%v", err)
-		}
-	}
-	for range 3 {
-		if err := call(1); err != nil {
-			t.Error(err)
-		}
 	}
 }

@@ -29,6 +29,6 @@ go run ./go-host $L/bookstore_rust.wasm bookstore_go.wasm < $L/requests.jsonl
 go test -count=1 ./... # laze/conformance/abi, and both guests
 ```
 
-The output is that of `laze/examples/bookstore`, with a line for each guest. The tests assemble the
-WAT guests of `guests.json` and `ports.json` in `laze/conformance/abi` themselves, build the Go
-guest, and read the Rust guest from `$L`. The guest wasm is 158 KB in Rust and 2.6 MB in Go.
+The output is that of `laze/examples/bookstore`, with a line for each guest. The tests run the
+guests of `guests.json` and `ports.json` in `laze/conformance/abi`, build the Go guest, and read the
+Rust guest from `$L`. The guest wasm is 158 KB in Rust and 2.6 MB in Go.

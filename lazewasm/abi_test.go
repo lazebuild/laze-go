@@ -185,7 +185,7 @@ func (g *guest) Func(_ context.Context, _ laze.Interface, _ uint32, params []uin
 }
 
 // An argument that is not valid fails its call before the guest, which would trap, so the instance
-// takes later calls.
+// takes later calls. The guest holds no buffer of such a call.
 func TestBadArguments(t *testing.T) {
 	x, _ := link(t, `{"$schema":"laze:schema","$package":"example:case","e":{"$type":"enum","cases":["a","b"]},"f":{"$type":"flags","flags":["a","b"]},
 		"i":{"$type":"interface","text":{"$type":"func","params":{"x":"string"}},"enum":{"$type":"func","params":{"x":"e"}},"flags":{"$type":"func","params":{"x":"f"}},
@@ -203,8 +203,8 @@ func TestBadArguments(t *testing.T) {
 			_, err := laze.Call(context.Background(), lazetest.Arena(), h.Export(x), uint32(i), []laze.Arg{x0})
 			return err
 		}
-		if err := call(c.bad); err == nil || g.calls != i {
-			t.Errorf("%s: a bad argument: %v after %d calls", x.MemberName(uint32(i)), err, g.calls)
+		if err := call(c.bad); err == nil || g.calls != i || g.held != 0 {
+			t.Errorf("%s: a bad argument: %v after %d calls, with %d buffers held", x.MemberName(uint32(i)), err, g.calls, g.held)
 		}
 		if err := call(c.good); err != nil || g.calls != i+1 {
 			t.Errorf("%s: the next call: %v after %d calls", x.MemberName(uint32(i)), err, g.calls)
