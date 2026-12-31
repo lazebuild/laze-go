@@ -137,7 +137,8 @@ func (h *Host) run(ctx context.Context, x laze.Interface, member uint32, args []
 			return 0, err
 		}
 	}
-	for _, g := range given {
+	// The last region first, so a guest that gives its regions from a stack takes each back at once.
+	for _, g := range slices.Backward(given[:]) {
 		if g.ptr != 0 {
 			if _, err := h.guest.Realloc(ctx, g.ptr, g.n, 1, 0); err != nil {
 				return 0, err
@@ -176,7 +177,8 @@ func (h *Host) give(ctx context.Context, t laze.Type, x laze.Arg) (region, error
 }
 
 // result returns the bits of the result of member of x whose core result is r, and the region that the guest holds for
-// one in memory, which it adds to the values of the arena. A call that failed does not read its result.
+// one in memory, which it adds to the values of the arena. A call that failed does not read its result, and its guest
+// may give 0 for one in memory, which is then no pair.
 func (h *Host) result(x laze.Interface, member uint32, r uint64) (bits uint64, held region, err error) {
 	a, c := (*laze.Arena)(h.a), h.a.Call()
 	t, ok := x.MemberType(member)
@@ -188,6 +190,9 @@ func (h *Host) result(x laze.Interface, member uint32, r uint64) (bits uint64, h
 			err = abi.Failed("the result is not a value of its type")
 		}
 		return bits, held, err
+	}
+	if c.Err != nil && r == 0 {
+		return 0, held, nil
 	}
 	held, b, err := pair(h.guest.Memory(), uint32(r))
 	if err != nil || c.Err != nil {

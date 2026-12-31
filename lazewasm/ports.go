@@ -79,7 +79,7 @@ func (h *Host) FdRead(mem []byte, fd, iovs, n, read uint32) (uint32, error) {
 }
 
 // Write takes the next bytes that the guest writes to a sink of values. Each value is an arena whose first 4 bytes
-// hold its length, and a write may end inside one.
+// hold its length, and a write may end inside one. The call pays for the copy of each arena, a step for each 8 bytes.
 func (p *port) Write(b []byte) (int, error) {
 	a := p.h.a
 	c := a.Call()
@@ -95,6 +95,11 @@ func (p *port) Write(b []byte) (int, error) {
 		case p.have == 4:
 			if p.n = binary.LittleEndian.Uint32(to); p.n < laze.Reserved || p.n >= abi.MaxLen {
 				c.Err = abi.Failed("a value of " + strconv.FormatUint(uint64(p.n), 10) + " bytes")
+				return 0, c.Err
+			}
+			// The copy out of the guest is paid before it has room, so the steps bound what a length makes the host do.
+			if !a.PayBytes(uint64(p.n)) {
+				c.Err = laze.ErrCostLimit
 				return 0, c.Err
 			}
 			var ok bool

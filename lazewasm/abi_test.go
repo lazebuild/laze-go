@@ -346,20 +346,20 @@ func TestCallSteps(t *testing.T) {
 	g := new(importing)
 	h := lazewasm.NewHost(g)
 	g.run = func() (uint64, error) {
-		// The iovec at 0 has the value at 16, which is the result too.
-		g.mem = append(make([]byte, 16), 12, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0)
-		g.mem[0], g.mem[4] = 16, 12
-		if _, err := h.FdWrite(g.mem, lazewasm.FirstPort, 0, 1, 8); err != nil {
+		// The iovec at 32 has the value at 16, which is the result too.
+		g.mem = []byte{16: 12, 24: 7, 32: 16, 36: 12, 39: 0}
+		if _, err := h.FdWrite(g.mem, lazewasm.FirstPort, 32, 1, 8); err != nil {
 			return 0, err
 		}
 		g.mem[16] = 0
 		g.held++
-		return 0, nil
+		return 32, nil
 	}
 	v := laze.View{Arena: laze.OpenArena([]byte{8: 7, 11: 0}), Offset: laze.Reserved}
 	s := lazetest.Must(lazetest.Arena().NewString("nine byte"))
-	// Each n takes 2 steps to check, and 1 to copy as an argument or a result. The text takes 3 and 2.
-	const steps = 3*2 + 2 + 3 + 2
+	// Each n takes 2 steps to check, and 1 to copy as an argument or a result. The arena of 12 bytes that the guest
+	// writes to the sink takes 2 to copy. The text takes 3 and 2.
+	const steps = 3*2 + 2 + 2 + 3 + 2
 	for n := range uint64(steps + 1) {
 		a := laze.NewArena(make([]byte, 100), n)
 		_, err := laze.Call(t.Context(), a, h.Export(x), 0, []laze.Arg{v.Arg(), s.Arg(), {Stream: laze.ValuesFunc(func(laze.Arg) error { return nil })}})
@@ -866,6 +866,30 @@ func TestSinksOfValues(t *testing.T) {
 	for range 2 {
 		if _, err := laze.Call(t.Context(), a, h.Export(x), 0, args); err == nil || !errors.Is(err, own) || err.Error() != "refused: call_failed: the sink's own" {
 			t.Errorf("%v", err)
+		}
+	}
+}
+
+// A guest that is refused may give 0 for a result in memory. The host then reads no pair and frees nothing, and
+// the instance takes later calls.
+func TestRefusedResult(t *testing.T) {
+	x, _ := link(t, `{"$schema":"laze:schema","$package":"example:case","i":{"$type":"interface","f":{"$type":"func","params":{"to":{"$type":"sink","of":"u8"}},"result":"string"}}}`).Interface("i")
+	g := new(importing)
+	h := lazewasm.NewHost(g)
+	g.run = func() (uint64, error) {
+		// The iovec at 0 would pass as the pair of a result.
+		g.mem = []byte{0: 16, 4: 1, 16: 'x'}
+		if errno, err := h.FdWrite(g.mem, lazewasm.FirstPort, 0, 1, 8); errno != 29 || err != nil {
+			t.Errorf("a refused write: errno %d, %v", errno, err)
+		}
+		return 0, nil
+	}
+	gone := errors.New("gone")
+	sink := writerFunc(func([]byte) (int, error) { return 0, gone })
+	for range 2 {
+		_, err := laze.Call(t.Context(), lazetest.Arena(), h.Export(x), 0, []laze.Arg{{Stream: sink}})
+		if !errors.Is(err, gone) || g.held != 0 {
+			t.Errorf("%v, and the guest holds %d regions", err, g.held)
 		}
 	}
 }
