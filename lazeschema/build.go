@@ -2,6 +2,7 @@ package lazeschema
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -39,14 +40,15 @@ func Parse(text []byte) (Document, error) {
 	doc := meta.Schema{VIEW: laze.View{Arena: laze.OpenArena(bytes.Clone(a.Bytes())), Offset: schema.VIEW.Offset}}
 	// In a list, the document is a level deeper, as it is in the file.
 	list := lib.InterfaceSchemas.ParamType(0, 0)
-	if err := laze.Validate(a, laze.Value{Type: list, Arg: schema.VIEW.Elements(1).Arg()}); err != nil {
+	if invalid := laze.Validate(a, laze.Value{Type: list, Arg: schema.VIEW.Elements(1).Arg()}); invalid != nil {
+		// The decode of the list says where the text is too deep. If it finds nothing, the validation had no room.
 		a.Reset()
 		_, err := lazejson.Decode(a, list, io.MultiReader(strings.NewReader("["), bytes.NewReader(text), strings.NewReader("]")))
 		var e *lazejson.Error
 		if errors.As(err, &e) {
 			e.Offset--
 		}
-		return Document{}, err
+		return Document{}, cmp.Or(err, invalid)
 	}
 	return Document{schema: doc}, nil
 }
