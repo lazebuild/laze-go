@@ -185,20 +185,17 @@ func (d *decoder) casedStep() fault {
 	return d.mismatch(d.level)
 }
 
-// tagged opens a tagged variant's object. It finds the tag, looking ahead if it isn't first, writes
-// the case, and opens its payload record. If the tag was first, its bit is set and pos is after its
-// value. Otherwise pos is at the first member and the tag member is skipped when met. The object's
-// members are in the payload record, two levels below what holds the variant, with or without a
-// payload.
+// tagged opens a tagged variant's object, whose first member is its tag. It writes the case and opens its
+// payload record, with pos after the tag's value. The object's members are in the payload record, two levels
+// below what holds the variant, with or without a payload. A tag that names no case is the tag field of the
+// fallback's record.
 func (d *decoder) tagged(t uint32, s uint32) fault {
 	at := d.here()
 	n := d.node(t)
-	first, e := d.findTag(n.tag())
-	if !e.Ok() {
+	if e := d.tagKey(n.tag()); !e.Ok() {
 		return e
 	}
 	if d.peek() != '"' {
-		d.endLook()
 		return d.mismatch(d.level + 2)
 	}
 	v := d.here()
@@ -207,132 +204,88 @@ func (d *decoder) tagged(t uint32, s uint32) fault {
 		return e
 	}
 	i, named := n.find(k.b)
-	fallback := !named
-	if fallback {
+	var tag uint64
+	if named {
+		d.drop(k)
+	} else {
 		if i = n.fallback(); i == none {
 			return fault{codeUnknownCase, v}
 		}
-	}
-	var tagText uint64
-	if fallback && first {
-		tagText = d.place(k)
-	} else {
-		d.drop(k)
+		tag = d.place(k)
 	}
 	d.put(s, uint64(i), n.DiscSize())
-	var kept, ok bool
-	if !first {
-		if kept, ok = d.goBack(); !ok {
-			return fault{codeTooLarge, at}
-		}
-	}
-	if e := d.openTagged(n, t, s, i, fallback, at); !e.Ok() {
-		return e
-	}
-	d.fr.kept = kept
-	if first {
-		return d.tagFirst(n, fallback, tagText)
-	}
-	return fault{}
-}
-
-// openTagged opens the payload record of case i of the tagged variant n, whose `{` is at at.
-func (d *decoder) openTagged(n node, t uint32, s uint32, i uint32, fallback bool, at uint32) fault {
-	rt, rs := none, s
+	rt, rs, fields := none, s, uint32(0)
 	if p := d.t.caseTy(n, i); p != none {
-		var e fault
 		if rt, rs, e = d.unbox(p, s+n.Payload(), at); !e.Ok() {
 			return e
 		}
 		if d.level+1+d.node(rt).Height() > maxDepth {
 			return fault{codeDepthLimit, at}
 		}
+		fields = d.node(rt).FieldCount()
 	}
 	o := opTagged
-	if fallback {
+	if !named {
 		o = opRecord
 	}
 	if e := d.openAt(o, rt, rs, t, 0, at); !e.Ok() {
 		return e
 	}
 	d.fr.level++
-	fields := uint32(0)
-	if rt != none {
-		fields = d.node(rt).FieldCount()
+	d.fr.count = 1
+	if d.fr.base, e = d.push((fields+7)/8, at); !e.Ok() || named {
+		return e
 	}
-	w, e := d.push(d.fr.bitsetLen(fields), at)
-	d.fr.base = w
-	return e
-}
-
-// tagFirst marks the tag, the payload's first member, as read. It sets its bit and the fallback's tag
-// field.
-func (d *decoder) tagFirst(n node, fallback bool, tagText uint64) fault {
-	fr := d.fr
-	bit := uint32(0)
-	if fr.ty != none {
-		bit = d.node(fr.ty).FieldCount()
-	}
-	if fallback {
-		bit, _ = d.node(fr.ty).find(n.tag())
-	}
+	bit, _ := d.node(rt).find(n.tag())
 	d.seen(bit)
-	d.fr.count, d.fr.next = 1, bit+1
-	if !fallback {
-		return fault{}
-	}
-	f := d.t.field(d.node(fr.ty), bit)
-	_, fs, e := d.unbox(f.ty, fr.off+f.offset, fr.at)
+	d.fr.next = bit + 1
+	f := d.t.field(d.node(rt), bit)
+	_, fs, e := d.unbox(f.ty, rs+f.offset, at)
 	if e.Ok() {
-		d.put(fs, tagText, 8)
+		d.put(fs, tag, 8)
 	}
 	return e
 }
 
-// findTag reads the object at pos up to the value of its member tag, and reports whether that is the first
-// member. If not, it has looked ahead from the first member on, skipping the members before the tag. It leaves
-// pos at the value. Each tagged object is looked through once.
-func (d *decoder) findTag(tag []byte) (bool, fault) {
+// tagKey reads the `{` at pos, the key tag and its `:`, and leaves pos at the tag's value. An object that starts
+// with another member, or has none, fails missing_field once it is read to its end, as skipped JSON is.
+func (d *decoder) tagKey(tag []byte) fault {
 	at := d.here()
 	d.pos++
-	for i := uint32(0); i <= d.here(); i++ {
-		c := d.peek()
-		if c == '}' {
-			return false, fault{codeMissingField, at}
+	switch d.peek() {
+	case '}':
+		return fault{codeMissingField, at}
+	case '"':
+	default:
+		return d.syntax()
+	}
+	k, e := d.text()
+	if !e.Ok() {
+		return e
+	}
+	hit := bytes.Equal(k.b, tag)
+	d.drop(k)
+	if d.peek() != ':' {
+		return d.syntax()
+	}
+	d.pos++
+	d.peek()
+	if hit {
+		return fault{}
+	}
+	depth, objects := uint32(1), uint64(1)
+	for i := uint32(0); depth > 0; i++ {
+		if i > d.here() {
+			panic("laze: a member read no byte")
 		}
-		if i == 0 {
-			d.look = d.pos
-		} else {
-			if c != ',' {
-				return false, d.syntax()
-			}
-			d.pos++
+		if e = d.skip(d.level + 2); !e.Ok() {
+			return e
 		}
-		if d.peek() != '"' {
-			return false, d.syntax()
-		}
-		k, e := d.text()
-		if !e.Ok() {
-			return false, e
-		}
-		hit := bytes.Equal(k.b, tag)
-		d.drop(k)
-		if hit && i == 0 {
-			d.endLook()
-		}
-		if d.peek() != ':' {
-			return false, d.syntax()
-		}
-		d.pos++
-		d.peek()
-		if hit {
-			return i == 0, fault{}
-		}
-		if e := d.skip(d.level + 2); !e.Ok() {
-			return false, e
+		if depth, objects, e = d.skipAfter(depth, objects); !e.Ok() {
+			return e
 		}
 	}
-	panic("laze: a look ahead read no member")
+	return fault{codeMissingField, at}
 }
 
 // shorthand decodes a shorthand string as that case with an empty payload record.
@@ -401,19 +354,15 @@ func (d *decoder) recordStep() fault {
 	return d.recordMember(k)
 }
 
-// recordMember decodes one member of a record or tagged payload: the tag, a field by prediction
-// or by names, else a rest entry. A member that repeats the tag or a field is noted in dup for
+// recordMember decodes one member of a record or tagged payload: a field by prediction or by names,
+// else a rest entry. A member that repeats the tag, which came first, or a field is noted in dup for
 // the close to report. A repeated field's bytes are zeroed first, so its value decodes as the
 // first did.
 func (d *decoder) recordMember(k text) fault {
 	fr := d.fr
-	fields := uint32(0)
-	if fr.ty != none {
-		fields = d.node(fr.ty).FieldCount()
-	}
 	if fr.op == opTagged && bytes.Equal(k.b, d.node(fr.aux).tag()) {
 		d.drop(k)
-		if d.seen(fields) && fr.dup == 0 {
+		if fr.dup == 0 {
 			d.fr.dup = d.here()
 		}
 		return d.skip(uint32(fr.level))

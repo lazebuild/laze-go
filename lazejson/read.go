@@ -111,8 +111,7 @@ func (d *decoder) number() (x []byte, integer bool, e fault) {
 		i++
 		digits = i
 	}
-	if i >= len(d.window) {
-		// Only a look ahead has more, and what fits doesn't depend on it.
+	if i >= cap(d.in) {
 		return nil, false, fault{codeTooLarge, d.here()}
 	}
 	d.pos += uint32(i)

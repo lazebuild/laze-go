@@ -29,7 +29,6 @@ type frame struct {
 	op    op
 	floor uint8  // the models' slots in use when it opened
 	level uint8  // the container's level (spec layout.md Validation)
-	kept  bool   // Record, Tagged: whether the arena's stack has what a look ahead kept, over the parent's frame
 	ty    uint32 // the container's node; Record, Tagged: the record's, or none for a case without payload
 	off   uint32
 	at    uint32 // offset of the `[` or `{`
@@ -40,24 +39,13 @@ type frame struct {
 	dup   uint32 // Record, Tagged: offset of the first repeated member's value, or 0
 }
 
-func (f *frame) bitsetLen(fields uint32) uint32 {
-	if f.op == opTagged {
-		fields++
-	}
-	return (fields + 7) / 8
-}
-
 // pushFrame keeps the frame f, a parent of the open one, on the arena's stack.
 func (d *decoder) pushFrame(f *frame) bool {
 	b := d.a.PushFrame()
 	if b == nil {
 		return false
 	}
-	w := uint32(f.op) | uint32(f.floor)<<8 | uint32(f.level)<<16
-	if f.kept {
-		w |= 1 << 24
-	}
-	b.Put(0, w)
+	b.Put(0, uint32(f.op)|uint32(f.floor)<<8|uint32(f.level)<<16)
 	b.Put(1, f.ty)
 	b.Put(2, f.off)
 	b.Put(3, f.at)
@@ -72,7 +60,7 @@ func (d *decoder) pushFrame(f *frame) bool {
 func (d *decoder) popFrame() frame {
 	b := d.a.PopFrame()
 	w := b.Word(0)
-	return frame{op(w), uint8(w >> 8), uint8(w >> 16), w>>24 != 0, b.Word(1), b.Word(2), b.Word(3), b.Word(4), b.Word(5), b.Word(6), b.Word(7), b.Word(8)}
+	return frame{op(w), uint8(w >> 8), uint8(w >> 16), b.Word(1), b.Word(2), b.Word(3), b.Word(4), b.Word(5), b.Word(6), b.Word(7), b.Word(8)}
 }
 
 // decoder is one Decode call's state. What it stages, and the frames that the open one is in, are on

@@ -45,8 +45,8 @@ func TestEscapedRoom(t *testing.T) {
 	}
 }
 
-// TestTagRoom checks what a decode doesn't hold: the spaces around the colon of a tag that is first, and a tag's
-// value of a wrong type.
+// TestTagRoom checks what a decode doesn't hold: the spaces around the colon of a tag, a tag's value of a wrong
+// type, and an object whose first member is not its tag.
 func TestTagRoom(t *testing.T) {
 	m := fileModel(t, filepath.Join(suiteDir, "schema.json"), suiteDir, nil)
 	c := newCodec(m, lookup(t, m, "tv"))
@@ -57,7 +57,7 @@ func TestTagRoom(t *testing.T) {
 	}{
 		{`{"kind"` + long + `:` + long + `"b"}`, "", 0},
 		{`{"kind":[` + long + `]}`, "wrong_type", 8},
-		{`{"x":1,"kind":[` + long + `]}`, "wrong_type", 14},
+		{`{"x":1,"kind":[` + long + `]}`, "missing_field", 0},
 	} {
 		_, err := c.Decode([]byte(x.in), laze.NewArena(make([]byte, 1<<10), 0))
 		if code, at := codeAt(err); code != x.code || at != x.at {
@@ -66,18 +66,16 @@ func TestTagRoom(t *testing.T) {
 	}
 }
 
-// TestLongNumber checks that a number has at most 16 KiB, also in a look ahead for a tag, which has more of the text.
-// The numbers are of a wrong type, which is the error of one that fits.
+// TestLongNumber checks that a number has at most 16 KiB. The numbers are of a wrong type, which is the error of
+// one that fits.
 func TestLongNumber(t *testing.T) {
 	m := fileModel(t, filepath.Join(suiteDir, "schema.json"), suiteDir, nil)
 	c := newCodec(m, lookup(t, m, "tv"))
+	const start = `{"kind":"a","x":`
 	for n, want := range map[int]string{16 << 10: "wrong_type", 16<<10 + 1: "too_large", 40 << 10: "too_large"} {
-		number := "1." + strings.Repeat("0", n-2)
-		for _, start := range []string{`{"kind":"a","x":`, `{"x":`} {
-			_, err := c.Decode([]byte(start+number+`,"kind":"a"}`), lazetest.Arena())
-			if code, at := codeAt(err); code != want || at != int64(len(start)) {
-				t.Errorf("%s and a number of %d bytes: %v, want %s", start, n, err, want)
-			}
+		_, err := c.Decode([]byte(start+"1."+strings.Repeat("0", n-2)+`}`), lazetest.Arena())
+		if code, at := codeAt(err); code != want || at != int64(len(start)) {
+			t.Errorf("a number of %d bytes: %v, want %s", n, err, want)
 		}
 	}
 }

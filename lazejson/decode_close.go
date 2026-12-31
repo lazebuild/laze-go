@@ -91,9 +91,6 @@ func (d *decoder) closeRecord() fault {
 	if fr.ty != none {
 		r := d.node(fr.ty)
 		n, ri = r.FieldCount(), r.rest()
-		if fr.op == opTagged && d.buf[bits+n/8]>>(n%8)&1 == 0 {
-			panic("laze: tag not seen")
-		}
 	}
 	switch {
 	case ri != none:
@@ -118,11 +115,7 @@ func (d *decoder) closeRecord() fault {
 		}
 		i++
 	}
-	d.close(fr.base + fr.bitsetLen(n))
-	if fr.kept {
-		// The stack goes on from before what the look ahead kept.
-		d.a.SetEnd(le32(d.buf[d.a.End():]))
-	}
+	d.close(fr.base + (n+7)/8)
 	return fault{}
 }
 

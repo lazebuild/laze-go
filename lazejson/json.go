@@ -84,14 +84,15 @@ func (e *Error) Unwrap() error {
 //
 // It never has all of the text, which has at most 2^32 - 1 bytes. Beside the value, a holds what the decoder can't
 // place yet, such as the items of a list that is still open, and a window on the text of 16 KiB, or a quarter of
-// a's free bytes if that is less. A string of any length goes straight into the value. Three things need more than
+// a's free bytes if that is less. A string of any length goes straight into the value. Two things need more than
 // that:
 //
 //   - A number has to fit in the window, so it has at most 16 KiB.
 //   - A key, and a string that isn't one in the value, such as the name of a case or base64, take their length in
 //     a's free bytes until they are read.
-//   - A tagged variant whose tag isn't its first member takes the length of the text up to the tag. Write the
-//     tag first, as Marshal does.
+//
+// The tag of a tagged variant has to be the first member of its object, as Marshal writes it. An object that
+// starts with another member fails with missing_field.
 //
 // What a has no room for fails with too_large. So the length of a bounds the memory of a decode, whatever the
 // length of the text. A short text can decode to a much larger value, as {} does to a record of many options.
