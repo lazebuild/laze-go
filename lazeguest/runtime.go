@@ -247,6 +247,9 @@ func Export(impl laze.Implementation, member uint32, raw []uint64) uint64 {
 		panic("laze: " + err.Error())
 	}
 	if !inMemory {
+		if ok {
+			bits = abi.Core(t, bits)
+		}
 		return bits
 	}
 	// What crosses is the whole arena, or the text or the bytes in it.

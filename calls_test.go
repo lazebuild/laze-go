@@ -409,6 +409,9 @@ func TestTypeResult(t *testing.T) {
 			return bits + past, err
 		}}, 0, []laze.Arg{arg})
 		if err != nil {
+			if bits != 0 {
+				t.Errorf("a call that failed gives the bits %d", bits)
+			}
 			return "", err
 		}
 		return laze.View{Arena: a, Offset: uint32(bits)}.Str(0).String(), nil

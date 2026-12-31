@@ -197,6 +197,16 @@ func TestImportScalars(t *testing.T) {
 	}
 }
 
+// A scalar result leaves extended to 32 bits too, whatever the implementation left above it. Here the func at the
+// place of size gives an s8.
+func TestExportScalars(t *testing.T) {
+	doc := `{"$schema":"laze:schema","$package":"example:abi","probe":{"$type":"interface","a":{"$type":"func"},"b":{"$type":"func"},"c":{"$type":"func","result":"s8"}}}`
+	probe, _ := lazetest.Must(lazetest.Build(doc, lazetest.NoDocuments)).Interface("probe")
+	if got := Export(fill{probe, 0x1ff}, number, nil); got != 0xffffffff {
+		t.Errorf("an s8 of -1 leaves as %#x", got)
+	}
+}
+
 // forward is host code whose funcs call the import that it holds, in the arena own if it has one.
 type forward struct {
 	*Import

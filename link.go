@@ -171,8 +171,11 @@ func Call(ctx context.Context, a *Arena, impl Implementation, member uint32, arg
 		in.Pop()
 		err = t.checkResult(a, Arg{Arena: a, Bits: bits})
 	}
-	c.OK = err == nil
-	return bits, err
+	if err != nil {
+		return 0, err
+	}
+	c.OK = true
+	return bits, nil
 }
 
 // call is what a call keeps in its arena: the arguments as the func has them, of which there are n, and the sinks

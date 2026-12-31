@@ -149,8 +149,6 @@ func (v *validator) arg(t Type, pass Pass, x Arg) {
 		v.place(t.child(n.Elem()), x.View())
 	case pass == PassPlace:
 		v.place(t, x.View())
-	case x.Arena == nil:
-		// A handle of no arena is empty.
 	case isText(k) || k == offsets.KindList && t.child(n.Elem()).node().Kind() == offsets.KindU8:
 		// One region of bytes shares with none, and may start at 0, as text that passes to wasm does.
 		b, end := p.arena.Bytes(), uint64(p.ptr)+uint64(p.n)
