@@ -91,16 +91,14 @@ func (e *CheckError) Unwrap() error { return laze.ErrCostLimit }
 //
 // The check works in a, which may be v's arena, and takes its steps from it. A *CheckError means that a
 // has none left, and laze.ErrTooLarge that a has no room for what the check needs, which says nothing about
-// v. A sink that fails in the loop ends the check with its error, unless the loop breaks. An error is always
-// the last item, after the violations found before it. Each violation costs a step per byte of its path,
-// whether or not the loop reads it.
+// v. An error is always the last item, after the violations found before it. Each violation costs a step per byte of
+// its path, whether or not the loop reads it.
 //
 // A check needs some hundred bytes of a, 48 more for each value that the one it checks is in, and room for the
 // strings and lists that a rule builds, until the rule ends.
 //
-// The loop may use a too. What it adds stays if the check ends without an error, or the loop breaks. Truncate and
-// Reset in it drop only that. A laze.Builder that was started before the loop can't be used in it: it panics, but
-// only once a value breaks a rule. Collect in a slice instead, and build after the loop.
+// The loop has no use of a, which has no room until the loop is over (laze.Arena). To keep violations as values, collect
+// them in a slice or in another arena.
 //
 // Check panics if v is of any other type. Lists of one structure that no declaration names share a Go type, which
 // has the type and the rules of one of them, and so do maps, options and boxes. So declare a list to check it on its
@@ -156,16 +154,12 @@ func (r *Rules) run(a *laze.Arena, v laze.Value, yield func(Violation, error) bo
 		return laze.ErrTooLarge
 	case stopCost:
 		return &CheckError{string(r.b.appendPath(nil, m.piece, m.mems[0]))}
-	case stopRefused:
-		mark.OK = m.err == nil
-		return m.err
 	}
-	mark.OK = true
 	return nil
 }
 
 // exec runs the check of v in m, until it ends, or m.stop says why it stopped, with the
-// frames those of the rule's path. That is stopRefused if yield returned false, or if the loop failed with m.err.
+// frames those of the rule's path. That is stopRefused if yield returned false.
 func (r *Rules) exec(m *machine, v laze.Value, yield func(Violation, error) bool) {
 	if r.root == nil {
 		return
@@ -194,16 +188,13 @@ func (r *Rules) exec(m *machine, v laze.Value, yield func(Violation, error) bool
 	for pc >= 0 && m.exec(sp, pc) == exitRule {
 		q := &m.paused
 		x := &m.r.p.rules[q.rule]
-		more := true
-		err := m.a.Run(func() error {
-			if more = yield(Violation{x.id, x.message, q.failed, r.b, m.piece, m.mems[0]}, nil); !more {
-				m.a.Call().Err = nil // A loop that is over takes no error.
+		m.a.Shut(func() error {
+			if !yield(Violation{x.id, x.message, q.failed, r.b, m.piece, m.mems[0]}, nil) {
+				m.stop = stopRefused
 			}
 			return nil
 		})
-		// What the loop added stays.
-		if m.base = m.a.Len(); err != nil || !more {
-			m.stop, m.err = stopRefused, err
+		if m.stop != stopNone {
 			return
 		}
 		sp, pc = q.sp, q.pc

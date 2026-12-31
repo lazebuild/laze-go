@@ -74,7 +74,7 @@ func (e *Error) Unwrap() error {
 }
 
 // Decode decodes the JSON text that r reads, up to its end, as a value of t, and adds the value to a's values. On
-// failure a's values are as they were. An error of r is returned as it is.
+// failure a's values are as they were. An error of r is returned as it is. The code of r has no use of a (laze.Arena).
 //
 // Use Unmarshal for a generated type. Decode is for a type that only the running program knows, and for one that is
 // a string or a number. Marshal writes the value of either:
@@ -129,7 +129,7 @@ func Unmarshal[T laze.Generated[T]](a *laze.Arena, r io.Reader) (T, error) {
 }
 
 // Marshal writes v, a valid value, to w as compact JSON, in pieces of at most 4 KiB. A type reached through
-// links has its target's JSON mapping. An error of w is returned as it is.
+// links has its target's JSON mapping. An error of w is returned as it is. The code of w has no use of a (laze.Arena).
 //
 //	err := lazejson.Marshal(response, a, order)
 //
@@ -142,7 +142,7 @@ func Unmarshal[T laze.Generated[T]](a *laze.Arena, r io.Reader) (T, error) {
 // On failure, w has the start of the text, up to the Offset of an *Error. To send nothing before the whole
 // text is known to be good, or to keep it as a value, write it to a's values first:
 //
-//	text, err := a.NewText(func(w io.Writer) error { return lazejson.Marshal(w, a, order) })
+//	text, err := a.NewText(16<<10, func(w io.Writer) error { return lazejson.Marshal(w, a, order) })
 func Marshal[T laze.Typed](w io.Writer, a *laze.Arena, v T) error {
 	return marshal(w, a, v.VALUE(), false)
 }
@@ -154,7 +154,7 @@ func MarshalHTML[T laze.Typed](w io.Writer, a *laze.Arena, v T) error {
 	return marshal(w, a, v.VALUE(), true)
 }
 
-// marshal writes each piece of v's text to w, whose code runs as a call.
+// marshal writes each piece of v's text to w, whose code has no use of a.
 func marshal(w io.Writer, a *laze.Arena, v laze.Value, html bool) error {
 	in := (*arena.Arena)(a)
 	var e Encoder

@@ -154,8 +154,8 @@ type Implementation interface {
 // *CallError.
 //
 // While impl runs, it can't drop the values that a has. What it adds stays after the call, beside the
-// result, until the caller calls Truncate or Reset. If it fails or panics, what it added is dropped, and so is what
-// the caller's sinks added. The caller has at most the steps left that it had.
+// result, until the caller calls Truncate or Reset. If it fails or panics, what it added is dropped. The caller has at
+// most the steps left that it had.
 //
 // A call allocates nothing, but the first at each depth in an arena.
 func Call(ctx context.Context, a *Arena, impl Implementation, member uint32, args []Arg) (bits uint64, err error) {
@@ -215,21 +215,21 @@ type values struct {
 
 func (s *values) Given() any { return s.to }
 
-// Put checks x before the caller has it, as a call checks an argument. One that is not valid fails only the call that
-// puts it.
+// Put checks x before the caller has it, as a call checks an argument. One that is not valid fails the call that was
+// given s, and does not reach the calls further out.
 func (s *values) Put(x Arg) error {
-	return s.Use(func(a *arena.Arena) error {
-		if err := Validate((*Arena)(a), Value{s.of, x}); err != nil {
-			a.Call().Err = callFailed("a value that is not valid", ": ", err)
-			return nil
-		}
-		return a.Run(func() error {
-			if s.to == nil {
-				return nil
-			}
-			return s.to.Put(x)
-		})
-	})
+	a, c, err := s.Of()
+	if err != nil {
+		return err
+	}
+	if err := a.Unshut(func() error { return Validate((*Arena)(a), Value{s.of, x}) }); err != nil {
+		c.Err = callFailed("a value that is not valid", ": ", err)
+		return c.Err
+	}
+	if s.to == nil {
+		return nil
+	}
+	return c.Refuse(a.Shut(func() error { return s.to.Put(x) }))
 }
 
 func stateOf(c *arena.Call) *call {
@@ -268,35 +268,22 @@ func (s *call) take(a *Arena, x Interface, m View, args []Arg) error {
 	return nil
 }
 
-// give returns the stream of the call in a for x, the argument of a param of type t that passes as pass. A stream of
-// a call further out is passed on as a copy, which ends with this call as any other.
+// give returns the stream of the call in a for x, the argument of a param of type t that passes as pass.
 func (s *call) give(a *arena.Arena, t Type, pass Pass, x any) (any, error) {
 	to := &s.streams[s.k]
 	s.k++
 	switch pass {
 	case PassSink:
-		if old, ok := x.(*arena.Writer); ok && old.In(a) {
-			to.w = *old
-			return &to.w, nil
-		}
 		if w, ok := x.(io.Writer); ok {
 			to.w = arena.Writer{Stream: a.NewStream(), To: w}
 			return &to.w, nil
 		}
 	case PassSource:
-		if old, ok := x.(*arena.Reader); ok && old.In(a) {
-			to.r = *old
-			return &to.r, nil
-		}
 		if r, ok := x.(io.Reader); ok {
 			to.r = arena.Reader{Stream: a.NewStream(), From: r}
 			return &to.r, nil
 		}
 	case PassValues:
-		if old, ok := x.(*values); ok && old.In(a) {
-			to.v = *old
-			return &to.v, nil
-		}
 		if v, ok := x.(Values); ok || x == nil {
 			to.v = values{a.NewStream(), v, t.Elem()}
 			return &to.v, nil
@@ -434,7 +421,7 @@ type Arg struct {
 	// The caller gives its own, and the func gets one that leads there. The func may count on this:
 	//
 	//   - The caller gets a write in pieces of at most 16 KiB, and a value only if it is valid.
-	//   - The caller's code runs as a call. What it adds to the arena is the caller's, and the func can't drop it.
+	//   - The caller's code has no use of the arena, as Arena says, so nothing there changes.
 	//   - The first error is final. Each later use of a sink or a source fails with it, and so does the call, whatever
 	//     the func returns: as a *CallError of the code refused, but for ErrTooLarge and ErrCostLimit. So the func
 	//     returns at the first error, and has nothing to undo.

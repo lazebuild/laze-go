@@ -244,9 +244,8 @@ func (e *Export) Interface() laze.Interface { return e.iface }
 // what the render needs, laze.ErrCostLimit if it had no steps left, and the error of the sink or of the host code
 // that failed.
 //
-// The calls that a render makes and its sinks have the same arena, and so the memory and the steps that the
-// render has left. What a sink or a func without a result adds to it stays, and all else is given back. The
-// package doc says what memory a render needs.
+// The funcs that a render calls have the same arena, and so the memory and the steps that the render has left. A
+// render gives back all that it took of the memory. The package doc says what it needs.
 func (e *Export) Run(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	return 0, e.run(ctx, a, member, args)
 }
@@ -261,8 +260,8 @@ func (e *Export) run(ctx context.Context, a *laze.Arena, member uint32, args []l
 	defer m.end(a)
 	f := s.p.Exports().At(e.funcs[member]).Func()
 	values := s.bound.funcs[f].params
-	m.render = render{out: args[values].Stream.(io.Writer), set: s.p, text: &(*arena.Arena)(a).Call().Text}
-	if n := values + 1; n < uint32(len(args)) && args[n].Stream.(arena.Given).Given() != nil {
+	m.render = render{out: args[values].Stream.(io.Writer), set: s.p}
+	if n := values + 1; n < uint32(len(args)) && arena.Origin(args[n].Stream) != nil {
 		m.render.reports = args[n].Stream.(laze.Values)
 	}
 	m.r = run{b: s.b, p: &s.bound, values: in.slots}

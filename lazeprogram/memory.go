@@ -9,7 +9,7 @@ import (
 // values is anywhere else.
 //
 // Built values are values of the arena like any other: list and map blocks, each at a cell of 16 bytes, the
-// bytes of strings, the output of the calls that are values, and the results of calls. They never move, so a
+// bytes of strings, also of the output of a call that is a value, and the results of calls. They never move, so a
 // slot and a slice of one stay good.
 //
 // The rest is on the arena's stack, from its end down: the scratch of regexes, the slot stack, and then the piece,
@@ -32,6 +32,9 @@ type memory struct {
 	// piece is the last part of the arena's stack, and its capacity is the room that it has. It is the output that a
 	// render has not passed on, or the frames of the checks and the rule that a check has open, innermost last.
 	piece []byte
+	// held is how many calls are open whose output is a value. It is at the end of the piece, which keeps its room
+	// meanwhile.
+	held uint32
 
 	arenas [spaceMems]*laze.Arena // the arena of each memory
 	mems   [spaceMems][]byte      // the block of each memory's arena
@@ -66,8 +69,12 @@ func (m *memory) place(size, n int) {
 	m.a.SetEnd(uint32(at))
 }
 
-// pack gives back the room that the piece has.
-func (m *memory) pack() { m.place(len(m.piece), 0) }
+// pack gives back the room that the piece has, unless it holds the output of a call.
+func (m *memory) pack() {
+	if m.held == 0 {
+		m.place(len(m.piece), 0)
+	}
+}
 
 // lend is pack before code is called, unless that would give the code only a little more.
 func (m *memory) lend() {

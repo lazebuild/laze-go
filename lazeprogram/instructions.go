@@ -655,8 +655,7 @@ func opCallDefine(m *machine, w uint32, sp, pc int) (int, int) {
 	}
 	m.set(sp, slot{uint64(m.fn) | uint64(pc+1)<<32, uint64(m.locals) | b2u(stream)<<32})
 	if !stream {
-		t := m.hold()
-		m.set(sp+1, slot{uint64(t.At) | uint64(t.End)<<32, uint64(t.N)})
+		m.set(sp+1, slot{lo: uint64(m.hold())})
 	}
 	return m.enter(f, sp+callSlots)
 }
@@ -749,7 +748,6 @@ func (m *machine) failRender(v slot) int {
 // opEnd ends a define call, or the render, whose func is the only one with its locals from slot 0.
 func opEnd(m *machine, _ uint32, sp, _ int) (int, int) {
 	if m.locals == 0 {
-		// The built values make room for an output that goes to the same arena.
 		m.a.Truncate(m.base)
 		if !m.pass() {
 			return sp, exitStop
@@ -760,10 +758,8 @@ func opEnd(m *machine, _ uint32, sp, _ int) (int, int) {
 	c, s := m.get(sp), strSlot(self, 0, 0)
 	if c.b>>32 == 0 {
 		// The bytes it wrote are its result.
-		t := m.get(sp + 1)
-		outer, ok := m.a.NewText(), false
-		outer.At, outer.End, outer.N = uint32(t.lo), uint32(t.lo>>32), uint32(t.b)
-		if s, ok = m.release(outer); !ok {
+		ok := false
+		if s, ok = m.release(int(m.get(sp + 1).lo)); !ok {
 			return sp, exitStop
 		}
 	}

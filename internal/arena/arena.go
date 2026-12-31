@@ -29,6 +29,8 @@ type Arena struct {
 	lo, hi uint32
 	// base is the end of the values that code outside a call can't drop.
 	base uint32
+	// shut is where the stack starts while a is shut, and else 0. Then hi is lo.
+	shut uint32
 	// depth is how many calls run, and outside how many more are around an arena from Sub.
 	depth, outside uint8
 	// steps are left of the budget.
@@ -37,7 +39,7 @@ type Arena struct {
 	calls []*Call
 	// Machine is what package lazeprogram keeps.
 	Machine any
-	_       [32]byte // up to a multiple of cacheLine
+	_       [24]byte // up to a multiple of cacheLine
 }
 
 // cacheLine is the most bytes that a processor of today keeps together. An arena and its calls are written all the
@@ -80,6 +82,15 @@ func (a *Arena) Buf() []byte { return a.buf }
 // Free returns the free bytes.
 func (a *Arena) Free() []byte { return a.buf[a.lo:a.hi:a.hi] }
 
+// Len returns the end of the values, and End the start of the stack.
+func (a *Arena) Len() uint32 { return a.lo }
+func (a *Arena) End() uint32 { return a.hi }
+
+// SetLen ends the values at n, and SetEnd starts the stack at n. Both are for an earlier Len or End, or
+// one within the free bytes.
+func (a *Arena) SetLen(n uint32) { a.lo = n }
+func (a *Arena) SetEnd(n uint32) { a.hi = n }
+
 // Side returns the bytes that a value at off may point into: the values, or for a value on the stack, the
 // whole block.
 func (a *Arena) Side(off uint32) []byte {
@@ -89,14 +100,15 @@ func (a *Arena) Side(off uint32) []byte {
 	return a.buf
 }
 
-// Len returns the end of the values, and End the start of the stack.
-func (a *Arena) Len() uint32 { return a.lo }
-func (a *Arena) End() uint32 { return a.hi }
-
-// SetLen ends the values at n, and SetEnd starts the stack at n. Both are for an earlier Len or End, or
-// one within the free bytes.
-func (a *Arena) SetLen(n uint32) { a.lo = n }
-func (a *Arena) SetEnd(n uint32) { a.hi = n }
+// Unshut runs f, a walk of a value, with the room that a has when it is not shut.
+func (a *Arena) Unshut(f func() error) error {
+	if a.shut == 0 {
+		return f()
+	}
+	a.hi = a.shut
+	defer func() { a.hi = a.lo }()
+	return f()
+}
 
 // Truncate drops the values from n on, but for those that the code that runs can't drop.
 func (a *Arena) Truncate(n uint32) {
@@ -108,7 +120,7 @@ func (a *Arena) Truncate(n uint32) {
 // code is called.
 func (a *Arena) Reset() {
 	a.lo, a.hi = a.kept()
-	if a.depth == 0 {
+	if a.depth == 0 && a.shut == 0 {
 		a.steps = a.budget
 	}
 }
@@ -118,11 +130,14 @@ func (a *Arena) Pop() { _, a.hi = a.kept() }
 
 // kept returns the end of the values and the start of the stack that the code that runs can't drop.
 func (a *Arena) kept() (base, top uint32) {
-	if a.depth == 0 {
+	switch {
+	case a.shut != 0:
+		return a.lo, a.lo
+	case a.depth == 0:
 		return a.base, uint32(len(a.buf))
 	}
 	c := a.calls[a.depth-1]
-	return c.base, c.top
+	return c.Start, c.top
 }
 
 // Mark is what an arena was before an operation. OK is whether the operation succeeded.
@@ -155,26 +170,21 @@ func (a *Arena) Pay(n uint64) bool {
 }
 
 // Alloc adds size zeroed bytes to the values, aligned to align, a power of two, and returns their offset,
-// or false if they don't fit. The padding is zeroed too, so stale bytes never reach a value.
+// or false if they don't fit or are more than MaxListBytes. The padding is zeroed too, so stale bytes never reach a
+// value.
 func (a *Arena) Alloc(size, align uint32) (uint32, bool) {
-	start, ok := a.Reserve(size, align)
-	if !ok {
-		return 0, false
-	}
-	clear(a.buf[a.lo : start+size])
-	a.lo = start + size
-	return start, true
-}
-
-// Reserve returns the aligned offset past the values where size bytes fit. The values still end at Len. It
-// reports false for more than MaxListBytes.
-func (a *Arena) Reserve(size, align uint32) (uint32, bool) {
 	if align == 0 || align&(align-1) != 0 {
 		panic("laze: alignment not a power of two")
 	}
 	mask := uint64(align) - 1
 	start := (uint64(a.lo) + mask) &^ mask
-	return uint32(start), start+uint64(size) <= uint64(a.hi) && size <= MaxListBytes && start != 0
+	if start+uint64(size) > uint64(a.hi) || size > MaxListBytes || start == 0 {
+		return 0, false
+	}
+	at := uint32(start)
+	clear(a.buf[a.lo : at+size])
+	a.lo = at + size
+	return at, true
 }
 
 // Push pushes size zeroed bytes on the stack, aligned to align, a power of two, and returns their offset,

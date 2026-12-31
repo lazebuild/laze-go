@@ -181,11 +181,7 @@ func FuzzGuest(f *testing.F) {
 			t.Fatalf("a call leaves a stack of %d bytes", len(a.Buf())-int(a.End()))
 		}
 		if ty, _ := exports.MemberType(member); err == nil && ty.Pass() != laze.PassBits {
-			to := lazetest.Arena()
-			if err := (*arena.Arena)(to).Run(func() error {
-				_, err := ty.Result(to, laze.Arg{Arena: a, Bits: bits})
-				return err
-			}); err != nil {
+			if err := laze.Validate(lazetest.Arena(), laze.Value{Type: ty, Arg: laze.Arg{Arena: a, Bits: bits}}); err != nil {
 				t.Fatal(err)
 			}
 		}

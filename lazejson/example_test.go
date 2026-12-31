@@ -76,7 +76,7 @@ func ExampleMarshal_text() {
 	if err != nil {
 		panic(err)
 	}
-	text, err := a.NewText(func(w io.Writer) error { return lazejson.Marshal(w, a, user) })
+	text, err := a.NewText(1<<10, func(w io.Writer) error { return lazejson.Marshal(w, a, user) })
 	if err != nil {
 		panic(err)
 	}

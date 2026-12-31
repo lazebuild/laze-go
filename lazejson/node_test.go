@@ -3,7 +3,6 @@ package lazejson_test
 import (
 	"bytes"
 	"encoding/json"
-	"io"
 	"os"
 	"sync"
 	"testing"
@@ -86,15 +85,17 @@ func TestNameHash(t *testing.T) {
 // typ returns type i of m.
 func typ(m *laze.Linked, i uint32) laze.Type { return laze.Type{Linked: m, Index: i} }
 
-// codec is the JSON codec of one type, as the tests call it on a text in memory. It has a reader and an arena
-// of its own for the text.
+// codec is the JSON codec of one type, as the tests call it on a text in memory.
 type codec struct {
 	t    laze.Type
 	in   *bytes.Reader
-	text *laze.Arena
+	out  *bytes.Buffer
+	work *laze.Arena // of an encode
 }
 
-func codecOf(t laze.Type) codec { return codec{t, new(bytes.Reader), lazetest.Arena()} }
+func codecOf(t laze.Type) codec {
+	return codec{t, new(bytes.Reader), new(bytes.Buffer), lazetest.Arena()}
+}
 
 func newCodec(m *laze.Linked, ty uint32) codec { return codecOf(typ(m, ty)) }
 
@@ -105,9 +106,9 @@ func (c codec) Decode(in []byte, a *laze.Arena) (laze.Value, error) {
 
 // Marshal returns the text of v, which the next call overwrites.
 func (c codec) Marshal(v laze.Value) ([]byte, error) {
-	c.text.Reset()
-	text, err := c.text.NewText(func(w io.Writer) error { return lazejson.Marshal(w, c.text, v) })
-	return text.Bytes(), err
+	c.out.Reset()
+	err := lazejson.Marshal(c.out, c.work, v)
+	return c.out.Bytes(), err
 }
 
 // TestConcurrent runs one schema on several goroutines, each with an arena of its own.

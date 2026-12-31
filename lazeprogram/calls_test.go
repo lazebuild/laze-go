@@ -404,8 +404,8 @@ func TestSteps(t *testing.T) {
 	}
 }
 
-// What a call holds is within the arena of the render: its result, or what it writes when its call is a value,
-// also where the call hides the error of its sink.
+// What a call writes when it is a value takes at most half of the arena of the render, also where the call hides the
+// error of its sink.
 func TestCallsHoldWhatTheArenaAllows(t *testing.T) {
 	written := 0
 	answer := func(_ *laze.Arena, _ uint32, args []laze.Arg) (uint64, error) {
@@ -417,7 +417,7 @@ func TestCallsHoldWhatTheArenaAllows(t *testing.T) {
 		}
 	}
 	decls := `"h":{"$type":"interface","f":{"$type":"func","params":{"out":{"$type":"sink","of":"u8"}}}}`
-	if err := renderMain(t, decls, "{{ size(h.f()) }}", answer, lazetest.Arena(), io.Discard); !errors.Is(err, laze.ErrTooLarge) || written < 1<<19 || written > 1<<20 {
+	if err := renderMain(t, decls, "{{ size(h.f()) }}", answer, lazetest.Arena(), io.Discard); !errors.Is(err, laze.ErrTooLarge) || written < 1<<18 || written > 1<<19 {
 		t.Errorf("%v after %d bytes", err, written)
 	}
 }
@@ -595,59 +595,6 @@ func TestArgumentAfterACall(t *testing.T) {
 	}
 }
 
-// The code that an operation runs may use its arena: a sink, and the body of a loop over violations, whose values
-// stay.
-func TestArenaInUse(t *testing.T) {
-	a := lazetest.Arena()
-	page := chain(t, "xxxx", "a{{ ui.ui.pad() }}{{ size(ui.ui.pad()) }}")
-	rules := lazetest.Must(lazeprogram.NewRules(hello.TypeUser))
-	user := lazetest.Must(hello.NewUser(lazetest.Arena())).VALUE()
-	violations := func(body func()) (got []string) {
-		for v, err := range rules.Check(a, user) {
-			if body(); err != nil {
-				t.Fatal(err)
-			}
-			got = append(got, fmt.Sprint(v.Path(), ": ", v.Message))
-		}
-		return got
-	}
-	render := func(sink io.Writer) {
-		if err := render(page, a, laze.Arg{Stream: sink}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	want := violations(func() {})
-	var kept []laze.String
-	use := func() {
-		clear((*arena.Arena)(a).Free())
-		if got := violations(func() {}); len(got) == 0 || !slices.Equal(got, want) {
-			t.Errorf("a check in use of its arena: %q, want %q", got, want)
-		}
-		kept = append(kept, lazetest.Must(a.NewString("kept")))
-		var out strings.Builder
-		render(&out)
-		if out.String() != "axxxx4" {
-			t.Errorf("a render in use of its arena: %q", &out)
-		}
-	}
-	var out strings.Builder
-	render(writerFunc(func(b []byte) (int, error) { use(); return out.Write(b) }))
-	if out.String() != "axxxx4" {
-		t.Errorf("a render whose sink uses its arena: %q", &out)
-	}
-	if got := violations(use); !slices.Equal(got, want) {
-		t.Errorf("a check whose loop uses its arena: %q, want %q", got, want)
-	}
-	for _, s := range kept {
-		if s.String() != "kept" {
-			t.Errorf("a value that the code added is then %q", s)
-		}
-	}
-	if n := uint32(4 * len(kept)); a.Len() != laze.Reserved+n || len(kept) < 4 {
-		t.Errorf("the arena holds %d bytes, and the code added %d", a.Len()-laze.Reserved, n)
-	}
-}
-
 // Code behind a value that an instance imports can't reach what the arena holds, during Instantiate or after.
 func TestInstantiateGuardsTheArena(t *testing.T) {
 	pkg, set := loadSet(t, nil, `{"$schema":"laze:schema","$package":"example:set",
@@ -775,20 +722,30 @@ func TestInstanceAndRequestsShareAnArena(t *testing.T) {
 	}
 }
 
-// Two checks in one arena whose loops take turns are out of order, which panics.
+// While a loop over violations is paused, its arena has no room, and a call that ends then panics.
 func TestInterleavedChecks(t *testing.T) {
 	a := lazetest.Arena()
 	rules := lazetest.Must(lazeprogram.NewRules(hello.TypeUser))
 	user := lazetest.Must(hello.NewUser(lazetest.Arena())).VALUE()
-	lazetest.MustPanic(t, "a check that ends inside a later one", func() {
-		next, stop := iter.Pull2(rules.Check(a, user))
-		defer stop()
-		next()
-		other, end := iter.Pull2(rules.Check(a, user))
-		defer end()
-		other()
-		next()
+	next, stop := iter.Pull2(rules.Check(a, user))
+	first, _, _ := next()
+	for _, err := range rules.Check(a, user) {
+		if err != laze.ErrTooLarge {
+			t.Errorf("a check in the loop of another: %v", err)
+		}
+	}
+	if first.Path() == "" {
+		t.Error("a violation without its path")
+	}
+	stop()
+	lazetest.MustPanic(t, "a call that ends in a loop of its arena", func() {
+		_ = renderMain(t, `"h":{"$type":"interface","f":{"$type":"func","result":"u32"}}`, "{{ h.f() }}", func(a *laze.Arena, _ uint32, _ []laze.Arg) (uint64, error) {
+			next, stop = iter.Pull2(rules.Check(a, user))
+			next()
+			return 0, nil
+		}, a, io.Discard)
 	})
+	stop()
 }
 
 // writerFunc is a func as an io.Writer.
@@ -945,8 +902,9 @@ func TestLongObjects(t *testing.T) {
 		// The least one has room for the check of the argument, which takes 4 bytes for each pair.
 		for _, size := range []int{24 << 10, 40 << 10, 1 << 20} {
 			var out strings.Builder
-			writes := 0
+			writes, last := 0, ""
 			sink := writerFunc(func(b []byte) (int, error) {
+				last = string(b)
 				if writes++; len(b) > lazeprogram.Chunk {
 					t.Errorf("a piece of %d bytes", len(b))
 				}
@@ -955,6 +913,9 @@ func TestLongObjects(t *testing.T) {
 			err := render(e, laze.NewArena(make([]byte, size), 1<<24), v.Arg, laze.Arg{Stream: sink})
 			if err != nil || out.String() != before+want.String()+after {
 				t.Errorf("%d pairs in %d bytes: %d bytes, want %d, %v", pairs, size, out.Len(), want.Len()+len(before)+len(after), err)
+			}
+			if pairs == 5000 && last != after {
+				t.Errorf("%d bytes were pending after a long object", len(last)-len(after))
 			}
 			gone := errors.New("gone")
 			for n := range writes {

@@ -62,19 +62,19 @@
 // NewRules, LoadSet and Instantiate allocate their tables once, and Rules, Set and Instance are safe for
 // concurrent use, each goroutine with an arena of its own. Everything that a check or a render needs is taken from
 // its arena: it fails with laze.ErrTooLarge if the arena has no room, and with laze.ErrCostLimit if the arena has
-// no steps left. Host code gets the same arena, so it takes from the same memory and the same steps.
+// no steps left. A func of host code gets the same arena, so it takes from the same memory and the same steps.
 //
 // A record, a list or a map that a render passes to host code, gets from it, or writes as JSON, takes a step for each
 // byte of it. So in a loop, pass the item and not the whole order.
 //
 // Reading a value takes no memory, and most checks and renders fit in 1 KiB. More is needed only for what they
 // build and hold: a string or a list that an expression makes, a result of host code, and the output of a call
-// that is a value, as in {% let card = shop.card(book) %}. A page may be longer than the arena, as its output
-// leaves in pieces.
+// that is a value, as in {% let card = shop.card(book) %}. For that output, the first such call takes half of what is
+// free, which the calls in it share. A page may be longer than the arena, as its output leaves in pieces.
 //
 // A check or a render allocates nothing but an error. The arena itself allocates a little for the first of them,
 // and for the first call at each depth, and keeps it.
 //
-// What a sink adds to the arena stays after the render, as does what a func without a result adds. The bytes and
-// the values that a sink gets are valid until it returns.
+// A render leaves nothing in the arena, also not what a func that it called added. The bytes and the values that a sink
+// gets are valid until it returns. A sink has no use of the arena (laze.Arena).
 package lazeprogram

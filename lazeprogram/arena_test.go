@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -83,6 +84,7 @@ func everyOp(t *testing.T) []op {
 		"{% for i in [1u, 2u, 3u, 4u, 5u] %}{{ h.user(i).name }}<a href=\"{{ h.text('javascript:x') }}\">{% let p = h.part() %}{{ p }}{{ p }}</a>{% end %}",
 		"{% let s = h.user(n).name + '!' %}{{ h.same(s) }}{{ s }}",
 		"{{ h.text('') }}<script type=\"application/json\">{{ es }}</script>",
+		"{% let p = long(n) %}{{ p }}{{ p }}{% end %}{% define long(n: u32) %}" + strings.Repeat("text ", 900) + "{% let q = short(n) %}{{ q }}{% end %}{% define short(n: u32) %}<b>{{ h.text('a') }}</b>",
 		"{% let u = h.user(n) %}<script type=\"application/json\">{{ [u.name, u.name, u.name] }}</script><script type=\"application/json\">{{ u }}</script>",
 	} {
 		pkg, set := loadSetIn(t, lazeschema.HTML, nil, doc, "{% define main %}"+body+"{% end %}")
@@ -262,17 +264,18 @@ func TestLinearWork(t *testing.T) {
 	}
 }
 
-// Operations nest in the code that they call up to the limit, in any order. Past it, or when the innermost code fails
-// or panics, each gives back all that it took.
+// Operations nest in the code that they call up to the limit, in any order, and the code of a sink or a loop has an arena
+// of its own. Past the limit, or when the innermost code fails or panics, each gives back all that it took.
 func TestNestedOperations(t *testing.T) {
 	x := lazetest.Must(lazetest.Build(`{"$schema":"laze:schema","$package":"example:case","s":{"$type":"record","s":"string","$rules":[{"id":"r","expression":"this.s == 'x'"}]}}`, lazetest.NoDocuments))
 	ty, _ := x.Lookup("s")
 	rules := lazetest.Must(lazeprogram.NewRules(ty))
 	value := decode(t, ty, `{"s":"abc"}`)
-	var inner []func() error // what the host code of each render that is open runs
-	renders := func(body string) func(a *laze.Arena, in func() error) error {
+	type code = func(a *laze.Arena) error
+	var inner []code // what the host code of each render that is open runs
+	renders := func(body string) func(a *laze.Arena, in code) error {
 		e := lazetest.Must(exportMain(t, `"h":{"$type":"interface","f":{"$type":"func","result":"string"},"part":{"$type":"func","params":{"out":{"$type":"sink","of":"u8"}}}}`, body, func(a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
-			if err := inner[len(inner)-1](); err != nil {
+			if err := inner[len(inner)-1](a); err != nil {
 				return 0, err
 			}
 			if member == 1 {
@@ -281,31 +284,32 @@ func TestNestedOperations(t *testing.T) {
 			}
 			return text(a, "result")
 		}))
-		return func(a *laze.Arena, in func() error) error {
+		return func(a *laze.Arena, in code) error {
 			inner = append(inner, in)
 			defer func() { inner = inner[:len(inner)-1] }()
 			return render(e, a, laze.Arg{Stream: io.Discard})
 		}
 	}
 	hello := nested(t, "", "hello")
-	// deep is how many calls each is.
+	apart := func() *laze.Arena { return laze.NewArena(make([]byte, 1<<16), 1<<20) }
 	ops := []struct {
-		deep int
-		run  func(a *laze.Arena, in func() error) error
+		calls int  // how many it is
+		apart bool // whether the code in it has an arena of its own
+		run   func(a *laze.Arena, in code) error
 	}{
-		{2, renders("a{{ h.f() }}")},
-		{2, renders("a{{ size(h.part()) }}")},
-		{2, renders("a{{ h.part() }}")},
-		{2, func(a *laze.Arena, in func() error) error {
-			return render(hello, a, laze.Arg{Stream: writerFunc(func(b []byte) (int, error) { return len(b), in() })})
+		{2, false, renders("a{{ h.f() }}")},
+		{2, false, renders("a{{ size(h.part()) }}")},
+		{2, false, renders("a{{ h.part() }}")},
+		{1, true, func(a *laze.Arena, in code) error {
+			return render(hello, a, laze.Arg{Stream: writerFunc(func(b []byte) (int, error) { return len(b), in(apart()) })})
 		}},
-		{1, func(a *laze.Arena, in func() error) error {
-			return lazejson.Marshal(writerFunc(func(b []byte) (int, error) { return len(b), in() }), a, value)
+		{0, true, func(a *laze.Arena, in code) error {
+			return lazejson.Marshal(writerFunc(func(b []byte) (int, error) { return len(b), in(apart()) }), a, value)
 		}},
-		{1, func(a *laze.Arena, in func() error) error {
+		{0, true, func(a *laze.Arena, in code) error {
 			for _, err := range rules.Check(a, value) {
 				if err == nil {
-					err = in()
+					err = in(apart())
 				}
 				if err != nil {
 					return err
@@ -316,23 +320,39 @@ func TestNestedOperations(t *testing.T) {
 	}
 	random := rand.New(rand.NewPCG(1, 2))
 	failure := errors.New("the innermost code failed")
-	for range 1000 {
+	past := 0
+	for k := range 1000 {
 		var chain []int
-		deep := 0
-		for limit := 1 + random.IntN(40); deep < limit; deep += ops[chain[len(chain)-1]].deep {
-			chain = append(chain, random.IntN(len(ops)))
+		deep, deepest, held := 0, 0, 0
+		for range 1 + random.IntN(20) {
+			// In every other chain, all the code is in one arena.
+			i := random.IntN(len(ops) - k%2*3)
+			if i == 1 {
+				// The output that is a value takes half of what is free.
+				if held++; held > 4 {
+					i = 0
+				}
+			}
+			chain = append(chain, i)
+			deep += ops[i].calls
+			if deepest = max(deepest, deep); ops[i].apart {
+				deep = 0
+			}
 		}
-		end := []func() error{
-			func() error { return nil },
-			func() error { return failure },
-			func() error { panic(failure) },
+		if deepest > 32 {
+			past++
+		}
+		end := []code{
+			func(*laze.Arena) error { return nil },
+			func(*laze.Arena) error { return failure },
+			func(*laze.Arena) error { panic(failure) },
 		}[random.IntN(3)]
 		a := lazetest.Arena()
 		mine := lazetest.Must(a.NewString("mine"))
 		n := a.Len()
-		for _, i := range chain {
+		for _, i := range slices.Backward(chain) {
 			next := end
-			end = func() error {
+			end = func(a *laze.Arena) error {
 				if _, err := a.NewString("more"); err != nil {
 					return err
 				}
@@ -340,16 +360,18 @@ func TestNestedOperations(t *testing.T) {
 			}
 		}
 		var err error
-		if r := lazetest.Caught(func() { err = end() }); r != nil {
+		if r := lazetest.Caught(func() { err = end(a) }); r != nil {
 			err = r
 		}
-		// The innermost code may write, which is one call more.
-		if tooDeep := errors.Is(err, laze.ErrTooLarge); deep > 32 && !tooDeep || deep < 31 && tooDeep || !tooDeep && err != nil && !errors.Is(err, failure) {
-			t.Fatalf("%v, %d calls deep: %v", chain, deep, err)
+		if tooDeep := errors.Is(err, laze.ErrTooLarge); tooDeep != (deepest > 32) || !tooDeep && err != nil && !errors.Is(err, failure) {
+			t.Fatalf("%v, %d calls deep: %v", chain, deepest, err)
 		}
 		a.Truncate(n)
 		if free := len((*arena.Arena)(a).Free()); free != 1<<20-int(n) || mine.String() != "mine" {
-			t.Fatalf("%v, %d calls deep: %d bytes are free after it, and mine is %q", chain, deep, free, mine)
+			t.Fatalf("%v, %d calls deep: %d bytes are free after it, and mine is %q", chain, deepest, free, mine)
 		}
+	}
+	if past < 50 {
+		t.Errorf("only %d chains are past the limit", past)
 	}
 }

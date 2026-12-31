@@ -23,7 +23,7 @@ const flag = 1 << 23
 
 // callSlots is the slots that a define call has below its args, which its func's frame starts with. The first holds
 // where its caller goes on: the func, the pc and its locals, and whether the call writes into the output. The
-// second is the text that the render held before, for a call whose output is a value.
+// second is where its output starts in the piece, for a call whose output is a value.
 const callSlots = 2
 
 // remove is the mark of a map literal's key whose entry removes it, until the map is sealed.

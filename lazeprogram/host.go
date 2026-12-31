@@ -124,7 +124,7 @@ func (m *machine) callHost(ctx context.Context, callees []callee, args *[laze.Ma
 	q, o := &m.paused, &m.render
 	m.host, m.pos = q.host, q.offset
 	c := &callees[q.host]
-	stream := q.stream && o.held == 0 && c.result == noNode
+	stream := q.stream && m.held == 0 && c.result == noNode
 	if stream && !m.pass() {
 		return slot{}, false
 	}
@@ -150,28 +150,20 @@ func (m *machine) callHost(ctx context.Context, callees []callee, args *[laze.Ma
 	if n := q.args + 1; uint32(n) < c.total {
 		args[n] = laze.Arg{Stream: o.reports}
 	}
-	var outer arena.Text
 	if stream {
 		args[q.args] = laze.Arg{Stream: o.out}
-	} else {
-		outer = m.hold()
-		args[q.args] = laze.Arg{Stream: o.text}
+		if _, err := laze.Call(ctx, a, c.impl, c.member, args[:c.total]); err != nil {
+			return slot{}, m.callError(err)
+		}
+		return strSlot(self, 0, 0), true
 	}
-	end := m.a.Len()
+	from, text := m.hold(), m.room()
+	args[q.args] = laze.Arg{Stream: text}
 	if _, err := laze.Call(ctx, a, c.impl, c.member, args[:c.total]); err != nil {
 		return slot{}, m.callError(err)
 	}
-	if !stream {
-		end += o.text.N
-	}
-	if m.a.Len() != end {
-		// The func left values of its own, which stay.
-		m.base = m.a.Len()
-	}
-	if stream {
-		return strSlot(self, 0, 0), true
-	}
-	s, ok := m.release(outer)
+	m.piece = m.piece[:from+len(text.B)]
+	s, ok := m.release(from)
 	if !ok {
 		return slot{}, false
 	}

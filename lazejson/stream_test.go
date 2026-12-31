@@ -172,43 +172,11 @@ func TestBounds(t *testing.T) {
 	}
 }
 
-// guest is a reader and a writer of code that works in the arena too. It adds a string there each time, and
-// passes on what it reads and writes.
-type guest struct {
-	a     *laze.Arena
-	in    io.Reader
-	out   bytes.Buffer
-	n     int
-	added laze.String
-}
-
-func (g *guest) add() (err error) {
-	g.added, err = g.a.NewString(fmt.Sprintf("added %d", g.n))
-	g.n++
-	return err
-}
-
-func (g *guest) Read(b []byte) (int, error) {
-	if err := g.add(); err != nil {
-		return 0, err
-	}
-	return g.in.Read(b)
-}
-
-func (g *guest) Write(b []byte) (int, error) {
-	if len(b) > 4<<10 {
-		return 0, fmt.Errorf("a piece of %d bytes", len(b))
-	}
-	if err := g.add(); err != nil {
-		return 0, err
-	}
-	return g.out.Write(b)
-}
-
-// TestGuests decodes from a reader and encodes to a writer that add values to the arena while they are called.
-func TestGuests(t *testing.T) {
+// TestValuesBetweenSteps decodes a byte at a time and encodes a piece at a time, and adds a value to the arena before
+// each. The values stay, and the text and the value are what they are without.
+func TestValuesBetweenSteps(t *testing.T) {
 	m := resolveModel(t, []byte(recordsSchema), lazetest.NoDocuments)
-	const long = "a string that is \u00e9 cut anywhere, and moves when the reader adds values"
+	const long = "a string that is \u00e9 cut anywhere, and moves when the caller adds values"
 	for _, c := range []struct{ ty, text string }{
 		{"rows", records(50)},
 		{"strings", `["", "` + long + `", "\\` + long + `"]`},
@@ -218,20 +186,37 @@ func TestGuests(t *testing.T) {
 		cc := newCodec(m, lookup(t, m, c.ty))
 		want := lazetest.Must(cc.Marshal(lazetest.Must(cc.Decode([]byte(c.text), lazetest.Arena()))))
 		a := lazetest.Arena()
-		g := &guest{a: a, in: iotest.OneByteReader(strings.NewReader(c.text))}
-		v, err := lazejson.Decode(a, cc.t, g)
-		if err != nil {
-			t.Fatalf("%s: %v", c.ty, err)
+		var added []laze.String
+		add := func() { added = append(added, lazetest.Must(a.NewString(fmt.Sprintf("added %d", len(added))))) }
+		var d lazejson.Decoder
+		d.Reset(a, cc.t)
+		for i := range len(c.text) {
+			add()
+			if _, err := d.Write([]byte(c.text[i : i+1])); err != nil {
+				t.Fatalf("%s: %v", c.ty, err)
+			}
 		}
-		if err := laze.Validate(lazetest.Arena(), v); err != nil {
-			t.Fatalf("%s: %v", c.ty, err)
+		v := lazetest.Must(d.Value())
+		lazetest.Check(laze.Validate(lazetest.Arena(), v))
+		var e lazejson.Encoder
+		e.Reset(a, v)
+		var out []byte
+		for {
+			piece, err := e.Next()
+			if err == io.EOF {
+				break
+			}
+			lazetest.Check(err)
+			out = append(out, piece...)
+			add()
 		}
-		before := g.n
-		if err := lazejson.Marshal(g, a, v); err != nil || g.out.String() != string(want) || g.n == before {
-			t.Errorf("%s: %s, %v, want %s", c.ty, &g.out, err, want)
+		if string(out) != string(want) {
+			t.Errorf("%s: %s, want %s", c.ty, out, want)
 		}
-		if got, want := g.added.String(), fmt.Sprintf("added %d", g.n-1); got != want {
-			t.Errorf("%s: what the writer added is %q, want %q", c.ty, got, want)
+		for i, s := range added {
+			if want := fmt.Sprintf("added %d", i); s.String() != want {
+				t.Fatalf("%s: a value reads %q, want %q", c.ty, s, want)
+			}
 		}
 	}
 }

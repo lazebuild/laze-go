@@ -11,16 +11,12 @@ import (
 	"laze.build/laze/lazeprogram"
 )
 
-// note is what the loop of violations adds to the arena for each. No rule may read it as the value that it checks.
-const note = "\x07\x07\x07\x07\x07\x07\x07\x07\x07"
-
 // violations returns the path and the rule of each violation of v, whose check works in a.
 func violations[T laze.Typed](rules *lazeprogram.Rules, a *laze.Arena, v T) []string {
 	var got []string
 	for x, err := range rules.Check(a, v) {
 		lazetest.Check(err)
 		got = append(got, x.Path()+" "+x.Rule.String())
-		lazetest.Must(a.NewString(note))
 	}
 	return got
 }
@@ -45,8 +41,8 @@ func check[T laze.Generated[T]](t *testing.T, ty laze.Type, text string, want ..
 		if got := violations(rules, in, laze.Value{Type: ty, Arg: v.VALUE().Arg}); !slices.Equal(got, want) {
 			t.Errorf("%s as a Value breaks %q, want %q", text, got, want)
 		}
-		if added := int(in.Len() - n); added != 2*len(want)*len(note) {
-			t.Errorf("%T: the checks and their loops add %d bytes", v, added)
+		if in.Len() != n {
+			t.Errorf("%T: the checks add %d bytes", v, in.Len()-n)
 		}
 	}
 	var out strings.Builder

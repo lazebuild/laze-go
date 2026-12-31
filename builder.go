@@ -29,9 +29,8 @@ const (
 // must not be copied. What a builder that never finishes staged is given back by Reset, or when the operation
 // that called the code returns, but not by Truncate.
 //
-// Code that an operation calls, such as a func, a sink, the func of NewText or the loop over the violations of a
-// check, may start builders and finish them. There, a call of a builder that was started before the operation panics.
-// Gather what such code finds in Go, and build the list after the operation.
+// Code that works in the arena while an operation runs, such as a func or the func of NewText, may start builders and
+// finish them. There, a call of a builder that was started before the operation panics.
 //
 // Append fails with ErrTooLarge, staging nothing, if the arena has no room for the element or the
 // elements would reach 2^28 bytes. Finish fails with ErrTooLarge, ending the builder, if the arena

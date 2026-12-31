@@ -26,27 +26,37 @@ type render struct {
 	out     io.Writer       // its sink of output
 	reports laze.Values     // its sink of reports, or nil if it has none
 	set     program.Program // the program of the set, which has the places of its instructions
-	held    uint32          // the calls open whose output is held as a value
-	text    *arena.Text     // the output of the innermost of them
 }
 
-// hold starts to hold the output as the value of a call. It returns the text before, for release.
-func (m *machine) hold() arena.Text {
-	m.lend()
-	o := &m.render
-	outer := *o.text
-	*o.text = m.a.NewText()
-	o.held++
-	return outer
+// hold starts to hold the output as the value of a call, and returns where it starts in the piece. The first call takes
+// half of the free bytes, for its output and that of the calls in it. So the piece never moves to grow, whatever a
+// template does.
+func (m *machine) hold() int {
+	if m.held == 0 {
+		m.pack()
+		m.widen(len(m.a.Free()) / 2)
+	}
+	m.held++
+	return len(m.piece)
 }
 
-// release ends what hold returned outer for, and returns the output as a string.
-func (m *machine) release(outer arena.Text) (slot, bool) {
-	o := &m.render
-	at, n, ok := o.text.Join()
-	*o.text = outer
-	o.held--
-	return strSlot(self, at, n), m.fail(ok)
+// release ends what hold returned start for, and returns the output as a string.
+func (m *machine) release(start int) (slot, bool) {
+	m.held--
+	at, n := m.a.Len(), len(m.piece)-start
+	if !m.fail(n <= arena.MaxListBytes && m.free(n)) {
+		return slot{}, false
+	}
+	m.a.SetLen(at + uint32(copy(m.buf[at:], m.piece[start:])))
+	m.piece = m.piece[:start]
+	return strSlot(self, at, uint32(n)), true
+}
+
+// room returns the room that the piece has as a text, for code that writes while the piece can't move.
+func (m *machine) room() *arena.Text {
+	t := &m.a.Call().Text
+	t.B = m.piece[len(m.piece):]
+	return t
 }
 
 // wrote returns true if err, the error of a write to a sink of the render, is nil, and else stops the run.
@@ -77,20 +87,14 @@ func (m *machine) pass() bool {
 // passed on. The next one takes a small part of what is free then, so the values and the code that the run calls
 // have the rest, and the piece need not move for each call.
 func (m *machine) put(esc int, s []byte) bool {
-	o := &m.render
 	for len(s) > 0 {
-		if o.held > 0 {
-			m.free(2 * slack)
-			b := o.text.Tail()
-			if !m.fail(len(b) >= slack) {
+		if cap(m.piece)-len(m.piece) < slack {
+			if m.held > 0 {
+				return m.fail(false)
+			}
+			if !m.pass() || !m.fail(m.widen(min(Chunk, max(slack, len(m.a.Free())/32)))) {
 				return false
 			}
-			b, s = htmlescape.Append(b[:0:len(b)], esc, s)
-			o.text.Add(len(b))
-			continue
-		}
-		if cap(m.piece)-len(m.piece) < slack && (!m.pass() || !m.fail(m.widen(min(Chunk, max(slack, len(m.a.Free())/32))))) {
-			return false
 		}
 		m.piece, s = htmlescape.Append(m.piece, esc, s)
 	}
@@ -304,9 +308,9 @@ func (m *machine) jsonValue(s slot) bool {
 	return m.put(htmlescape.Verbatim, b)
 }
 
-// jsonObject writes an object of a JSON hole, and nothing of one with an error. If the output streams, the codec
-// runs twice, first where nothing leaves. For an object of at most Chunk bytes it runs once, into a text that is
-// written when the object has paid, if the arena has room for that.
+// jsonObject writes an object of a JSON hole, and nothing of one with an error. So it writes to the room of the piece
+// first. If the text is too large for that and the output streams, the codec runs again to find an error, and then to
+// write.
 func (m *machine) jsonObject(s slot) bool {
 	o, ty, a := &m.render, m.r.b.typeOf(s.a()), m.arenas[self]
 	v := ty.At(laze.View{Arena: m.arenas[s.mem()], Offset: uint32(s.b)})
@@ -314,22 +318,13 @@ func (m *machine) jsonObject(s slot) bool {
 	if !m.fail(err == nil) {
 		return false
 	}
-	streams, top := o.held == 0, m.a.Len()
-	twice := streams && size > Chunk
-	var text slot
-	if !twice {
-		var outer arena.Text
-		if streams {
-			outer = m.hold()
-		}
-		err = lazejson.MarshalHTML(o.text, a, v)
-		if streams {
-			text, _ = m.release(outer) // one piece, which joins without a copy
-			twice = errors.Is(err, laze.ErrTooLarge)
-		}
-	}
+	start := m.hold()
+	text := m.room()
+	err = lazejson.MarshalHTML(text, a, v)
+	n := start + len(text.B)
+	m.held--
+	twice := m.held == 0 && errors.Is(err, laze.ErrTooLarge)
 	if twice {
-		m.a.Truncate(top)
 		m.pack()
 		err = lazejson.MarshalHTML(io.Discard, a, v)
 	}
@@ -337,18 +332,14 @@ func (m *machine) jsonObject(s slot) bool {
 		m.stop, m.msg = stopRender, "can't write JSON: "+je.Code
 		return false
 	}
-	switch {
-	case !m.wrote(err) || !m.pay(size):
+	if !m.wrote(err) || !m.pay(size) {
 		return false
-	case twice:
-		return m.pass() && m.wrote(lazejson.MarshalHTML(o.out, a, v))
-	case streams:
-		if !m.put(htmlescape.Verbatim, m.text(text, nil)) {
-			return false
-		}
-		m.a.Truncate(top)
 	}
-	return true
+	if twice {
+		return m.pass() && m.wrote(lazejson.MarshalHTML(o.out, a, v))
+	}
+	m.piece = m.piece[:n]
+	return m.held > 0 || n < Chunk || m.pass()
 }
 
 // spanAt returns the position in the set's sources of the instruction at pc of func fn, by binary search of the

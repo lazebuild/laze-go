@@ -1,6 +1,7 @@
 package laze_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,7 @@ import (
 type op struct {
 	Add, Write, Log                                     *string
 	Times, Depth                                        int
+	Most                                                uint32
 	Call, Text, Violations, Encode, Decode, Instantiate []op
 	Sink, Logs, Source, Puts, Reports, Part, After      []op
 	Fail, Reset, Check, Read, Stage                     bool
@@ -45,6 +47,7 @@ type streams struct {
 // calls runs the operations of a case of calls.json.
 type calls struct {
 	t          *testing.T
+	served     *laze.Arena // where the lists run that serve a stream
 	host       laze.Interface
 	one, names laze.Type
 	rules      *lazeprogram.Rules
@@ -103,23 +106,21 @@ func (c *calls) do(a *laze.Arena, s streams, o op) error {
 		if ops == nil {
 			return of
 		}
-		return stream(func() error { return c.run(a, s, ops) })
+		return stream(func() error { return c.run(c.served, s, ops) })
 	}
-	text := func(x laze.String, err error) error {
+	switch {
+	case o.Add != nil:
+		x, err := a.NewString(*o.Add)
 		if err == nil && o.Kept != nil {
 			c.kept[x] = *o.Kept
 		}
 		return err
-	}
-	switch {
-	case o.Add != nil:
-		return text(a.NewString(*o.Add))
 	case o.Text != nil:
 		had := s
-		err := text(a.NewText(func(w io.Writer) error {
+		_, err := a.NewText(cmp.Or(o.Most, 64), func(w io.Writer) error {
 			had.to = w
 			return c.run(a, had, o.Text)
-		}))
+		})
 		if err != nil {
 			return err
 		}
@@ -164,7 +165,7 @@ func (c *calls) do(a *laze.Arena, s streams, o op) error {
 		}
 		for _, err := range c.rules.Check(a, c.one.At(laze.View{Arena: laze.OpenArena(v), Offset: laze.Reserved})) {
 			if err == nil {
-				err = c.run(a, s, o.Violations)
+				err = c.run(c.served, s, o.Violations)
 			}
 			if err != nil {
 				return err
@@ -316,6 +317,7 @@ func TestCallsSuite(t *testing.T) {
 			Size        *uint32
 			Run         []op
 			Values      *string
+			Served      *string
 		}
 	}
 	lazetest.ReadSuite(t, "interfaces/calls.json", &suite)
@@ -346,14 +348,17 @@ func TestCallsSuite(t *testing.T) {
 			if c.Size != nil {
 				size = *c.Size
 			}
-			a := laze.NewArena(make([]byte, size), steps)
-			r := &calls{t: t, host: host, one: one, names: names, rules: rules, set: set, kept: map[laze.String]string{}}
+			a, served := laze.NewArena(make([]byte, size), steps), laze.NewArena(make([]byte, size), steps)
+			r := &calls{t: t, served: served, host: host, one: one, names: names, rules: rules, set: set, kept: map[laze.String]string{}}
 			outer := streams{io.Discard, io.Discard, strings.NewReader(""), laze.ValuesFunc(func(laze.Arg) error { return nil })}
 			if err := r.run(a, outer, c.Run); err != nil {
 				t.Fatal(err)
 			}
 			if got := string(a.Bytes()[laze.Reserved:]); c.Values != nil && got != *c.Values {
 				t.Errorf("values %q, want %q", got, *c.Values)
+			}
+			if got := string(served.Bytes()[laze.Reserved:]); c.Served != nil && got != *c.Served {
+				t.Errorf("served %q, want %q", got, *c.Served)
 			}
 			for s, want := range r.kept {
 				if s.String() != want {
@@ -412,6 +417,55 @@ func TestTypeResult(t *testing.T) {
 	}
 	if _, err := call(ada, 1000); err == nil || !strings.HasPrefix(err.Error(), "call_failed: the result is not valid: out_of_bounds") {
 		t.Errorf("the bits of another place: %v", err)
+	}
+}
+
+// Code that an operation gives bytes or a value to has no use of the operation's arena. If it has the arena all the
+// same, it finds no room there, makes no calls, and drops nothing. It can read the values.
+func TestShutArena(t *testing.T) {
+	l := lazetest.Must(lazetest.Build(`{"$schema":"laze:schema","$package":"example:case","one":{"$type":"u8","$rules":[{"id":"one","expression":"this > 0u"}]},"r":{"$type":"record","n":"u8"},
+		"i":{"$type":"interface","f":{"$type":"func","params":{"to":{"$type":"sink","of":"u8"},"values":{"$type":"sink","of":"r"},"from":{"$type":"source","of":"u8"}}},"g":{"$type":"func"}}}`,
+		lazetest.NoDocuments))
+	x, _ := l.Interface("i")
+	one, _ := l.Lookup("one")
+	rules := lazetest.Must(lazeprogram.NewRules(one))
+	f, _ := x.Member("f")
+	g, _ := x.Member("g")
+	a := lazetest.Arena()
+	name := lazetest.Must(a.NewString("Ada"))
+	uses := 0
+	use := stream(func() error {
+		uses++
+		_, full := a.NewString("x")
+		_, call := laze.Call(t.Context(), a, impl{x, func(*laze.Arena, uint32, []laze.Arg) (uint64, error) { return 0, nil }}, g, nil)
+		steps := a.Steps()
+		a.Reset()
+		a.Truncate(laze.Reserved)
+		if full != laze.ErrTooLarge || call != laze.ErrTooLarge || a.Steps() != steps || name.String() != "Ada" {
+			t.Errorf("an add: %v, a call: %v, %d steps of %d, and a value reads %q", full, call, a.Steps(), steps, name)
+		}
+		return nil
+	})
+	r := laze.Arg{Arena: laze.OpenArena([]byte{8: 1}), Bits: laze.Reserved}
+	code := func(a *laze.Arena, _ uint32, args []laze.Arg) (uint64, error) {
+		had := a.Len()
+		_, err := io.WriteString(args[0].Stream.(io.Writer), "x")
+		_, read := args[2].Stream.(io.Reader).Read(make([]byte, 1))
+		err = errors.Join(err, read, args[1].Stream.(laze.Values).Put(r), lazejson.Marshal(use, a, one.At(lazetest.Must(a.New(1, 1)))))
+		_, decode := lazejson.Decode(a, one, io.MultiReader(use, strings.NewReader("")))
+		for _, check := range rules.Check(a, laze.Value{Type: one}) {
+			err = errors.Join(err, check, use())
+		}
+		if a.Len() == had || decode == nil {
+			t.Errorf("the values end at %d after %d, and a decode of a zero byte gives %v", a.Len(), had, decode)
+		}
+		return 0, err
+	}
+	if _, err := laze.Call(t.Context(), a, impl{x, code}, f, []laze.Arg{{Stream: use}, {Stream: use}, {Stream: use}}); err != nil || uses != 6 {
+		t.Errorf("%v after %d uses, want 6", err, uses)
+	}
+	if _, err := a.NewString("y"); err != nil {
+		t.Error(err)
 	}
 }
 

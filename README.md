@@ -265,8 +265,8 @@ err = site.Home(ctx, arena, reply, os.Stdout, reports) // <h1>Hello, Ada</h1>
 ```
 
 A set of HTML templates escapes each value for its place in the page. A value that is not safe there, such as
-a `javascript:` link, is replaced, and `reports` gets a report of it. `arena.NewText` keeps a page as a value,
-instead of writing it out. [`examples/pages`](examples/pages) is the whole program.
+a `javascript:` link, is replaced, and `reports` gets a report of it. `arena.NewText` keeps a page as a value of at
+most the bytes that you say, instead of writing it out. [`examples/pages`](examples/pages) is the whole program.
 
 ## Wasm guests
 

@@ -130,7 +130,7 @@ func TestNewString(t *testing.T) {
 	}
 	n := a.Len()
 	_, err := a.NewString("\xff")
-	_, text := a.NewText(func(w io.Writer) error { _, err := io.WriteString(w, "\xff"); return err })
+	_, text := a.NewText(1, func(w io.Writer) error { _, err := io.WriteString(w, "\xff"); return err })
 	if err != ErrInvalidUTF8 || text != ErrInvalidUTF8 || a.Len() != n {
 		t.Errorf("text that is not UTF-8: %v and %v, len %d", err, text, a.Len())
 	}

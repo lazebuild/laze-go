@@ -409,8 +409,7 @@ func (h host) Run(_ context.Context, a *laze.Arena, _ uint32, args []laze.Arg) (
 	return h.f(a, args)
 }
 
-// The imports of a guest run in the arena of the call of its export, and leave there only what the sinks of the call
-// added. One that fails, or has no room there, stops the call with its error, and leaves the instance to later calls.
+// The imports of a guest run in the arena of the call of its export, and leave nothing there. One that fails, or has no room there, stops the call with its error, and leaves the instance to later calls.
 // One outside a call fails busy.
 func TestImports(t *testing.T) {
 	x, _ := link(t, `{"$schema":"laze:schema","$package":"example:case","i":{"$type":"interface",
@@ -420,7 +419,7 @@ func TestImports(t *testing.T) {
 	g := new(importing)
 	h := lazewasm.NewHost(g)
 	gone := errors.New("gone")
-	runs, size, fails := 0, 0, error(nil)
+	runs, writes, size, fails := 0, 0, 0, error(nil)
 	name := host{x, func(a *laze.Arena, args []laze.Arg) (uint64, error) {
 		runs++
 		io.WriteString(args[1].Stream.(io.Writer), "x")
@@ -433,8 +432,7 @@ func TestImports(t *testing.T) {
 	g.mem = make([]byte, 8)
 	a := laze.NewArena(make([]byte, 1<<10), 1<<20)
 	call := func() error {
-		// The sink adds to the arena.
-		to := writer(func() error { _, err := a.New(8, 1); return err })
+		to := writer(func() error { writes++; return nil })
 		_, err := laze.Call(ctx, a, h.Export(f), 0, []laze.Arg{lazetest.Must(lazetest.Arena().NewString("a")).Arg(), {Stream: to}})
 		return err
 	}
@@ -451,7 +449,7 @@ func TestImports(t *testing.T) {
 		{"a scalar that fails", scalar, 0, laze.ErrCostLimit, laze.ErrCostLimit.Error()},
 		{"a scalar that is not of its type", scalar, 0, nil, "call_failed: the result is not a value of its type"},
 	} {
-		size, fails, runs = c.size, c.fails, 0
+		size, fails, runs, writes = c.size, c.fails, 0, 0
 		// The guest goes on after its import, to call it again.
 		g.run = func() (uint64, error) {
 			if r, err := c.serve(); r != 0 || err != nil {
@@ -462,8 +460,8 @@ func TestImports(t *testing.T) {
 		a.Reset()
 		if err := call(); fmt.Sprint(err) != c.want || (err == nil) != (runs == 2) {
 			t.Errorf("%s: %v after %d runs, want %s", c.what, err, runs, c.want)
-		} else if n := a.Len() - laze.Reserved; err == nil && n != 16 {
-			t.Errorf("%s: %d bytes in the arena, not the 8 of each write", c.what, n)
+		} else if err == nil && (writes != 2 || a.Len() != laze.Reserved) {
+			t.Errorf("%s: %d writes, and the values end at %d", c.what, writes, a.Len())
 		}
 	}
 	size, fails = 100, nil
@@ -552,7 +550,6 @@ func TestForwardedSink(t *testing.T) {
 }
 
 // An import that puts a value that is not valid to the sink of the call fails the call, and the guest works on.
-// What the sink added stays also if the import then resets the arena.
 func TestImportUsesSink(t *testing.T) {
 	x, _ := link(t, `{"$schema":"laze:schema","$package":"example:case","names":{"$type":"record","a":"string","b":"string"},
 		"i":{"$type":"interface","f":{"$type":"func","params":{"to":{"$type":"sink","of":"names"}}}}}`).Interface("i")
@@ -565,24 +562,23 @@ func TestImportUsesSink(t *testing.T) {
 	g := new(importing)
 	h := lazewasm.NewHost(g)
 	for _, c := range []struct {
-		v             laze.View
-		error, values string
+		v     laze.View
+		error string
+		puts  int
 	}{
-		{shared, "call_failed: a value that is not valid: overlap at offset 40", ""},
-		{apart, "<nil>", "droppedkept"},
+		{shared, "call_failed: a value that is not valid: overlap at offset 40", 0},
+		{apart, "<nil>", 1},
 	} {
-		put := host{x, func(a *laze.Arena, args []laze.Arg) (uint64, error) {
-			lazetest.Must(a.NewString("dropped"))
+		put := host{x, func(_ *laze.Arena, args []laze.Arg) (uint64, error) {
 			args[0].Stream.(laze.Values).Put(c.v.Arg())
-			a.Reset()
 			return 0, nil
 		}}
 		g.run = func() (uint64, error) { return h.Serve(t.Context(), put, 0, g.core) }
-		a := lazetest.Arena()
-		sink := laze.ValuesFunc(func(laze.Arg) error { _, err := a.NewString("kept"); return err })
-		_, err := laze.Call(t.Context(), a, h.Export(x), 0, []laze.Arg{{Stream: sink}})
-		if got := string(a.Bytes()[laze.Reserved:]); fmt.Sprint(err) != c.error || got != c.values {
-			t.Errorf("%v, and the values are %q", err, got)
+		puts := 0
+		sink := laze.ValuesFunc(func(laze.Arg) error { puts++; return nil })
+		_, err := laze.Call(t.Context(), lazetest.Arena(), h.Export(x), 0, []laze.Arg{{Stream: sink}})
+		if fmt.Sprint(err) != c.error || puts != c.puts {
+			t.Errorf("%v after %d puts, want %s after %d", err, puts, c.error, c.puts)
 		}
 	}
 }
@@ -710,8 +706,8 @@ func TestWriterAppends(t *testing.T) {
 	}
 }
 
-// What a sink adds to the arena stays, under the result. A sink that panics breaks the instance.
-func TestSinksOfTheArena(t *testing.T) {
+// A sink that panics breaks the instance, and not the arena.
+func TestSinkPanics(t *testing.T) {
 	l := link(t, `{"$schema":"laze:schema","$package":"example:case","r":{"$type":"record","s":{"$type":"list","of":"u32"}},
 		"e":{"$type":"interface","f":{"$type":"func","params":{"a":{"$type":"sink","of":"u8"},"b":{"$type":"sink","of":"r"},"c":{"$type":"sink","of":"r"},"d":{"$type":"sink","of":"r"}},"result":"r"}}}`)
 	e, _ := l.Interface("e")
@@ -746,8 +742,7 @@ func TestSinksOfTheArena(t *testing.T) {
 		if panics {
 			panic("a bug")
 		}
-		_, err := in.NewString("kept")
-		return len(b), err
+		return len(b), nil
 	})
 	call := func() (laze.View, error) {
 		bits, err := laze.Call(ctx, in, h.Export(e), 0, []laze.Arg{{Stream: sink}, {}, {}, {}})
@@ -757,15 +752,20 @@ func TestSinksOfTheArena(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := out.List(0).Len(); n != 5000 || string(in.Bytes()[laze.Reserved:][:40]) != strings.Repeat("kept", 10) {
-		t.Errorf("a result of %d numbers, and values of %q", n, in.Bytes()[laze.Reserved:][:40])
+	if n := out.List(0).Len(); n != 5000 {
+		t.Errorf("a result of %d numbers", n)
 	}
+	in.Reset()
 	func() {
 		defer func() { recover() }()
 		panics = true
 		call()
 	}()
 	panics = false
+	if _, err := in.NewBytes(make([]byte, 24_000-laze.Reserved)); err != nil {
+		t.Errorf("the arena after a panic: %v", err)
+	}
+	in.Reset()
 	if _, err := call(); err == nil || err.Error() != "call_failed: the instance is broken: a call of it panicked" {
 		t.Errorf("a call after a panic: %v", err)
 	}
@@ -839,14 +839,13 @@ func TestSinksOfValues(t *testing.T) {
 	}
 }
 
-// The code of a sink runs one call deeper than the code that writes to it, through however many guests the sink was
-// passed.
+// Code that is 32 calls deep writes to the sink of the first call, through however many guests the sink was passed.
 func TestDepthOfWrite(t *testing.T) {
 	x, _ := link(t, `{"$schema":"laze:schema","$package":"example:case","i":{"$type":"interface","f":{"$type":"func","params":{"to":{"$type":"sink","of":"u8"}}}}}`).Interface("i")
 	for _, c := range []struct {
 		guests, writes int
 		want           error
-	}{{30, 1, nil}, {31, 0, laze.ErrTooLarge}} {
+	}{{31, 1, nil}, {32, 0, laze.ErrTooLarge}} {
 		var next laze.Implementation = host{x, func(_ *laze.Arena, args []laze.Arg) (uint64, error) {
 			_, err := io.WriteString(args[0].Stream.(io.Writer), "x")
 			return 0, err

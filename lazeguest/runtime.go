@@ -313,12 +313,7 @@ func (m *Import) Run(_ context.Context, a *laze.Arena, member uint32, args []laz
 			raw[i], raw[i+1] = uint64(addr(b)), uint64(len(b))
 			i += 2
 		default:
-			// Each call that the stream was passed through in another arena has one of its own for it.
-			s := arg.Stream
-			for given, ok := s.(arena.Given); ok; given, ok = s.(arena.Given) {
-				s = given.Given()
-			}
-			p, ok := s.(*port)
+			p, ok := arena.Origin(arg.Stream).(*port)
 			if !ok {
 				return 0, abi.Failed("a sink or a source that the host did not open for this call")
 			}

@@ -32,14 +32,16 @@ var ErrCostLimit = errors.New("cost_limit")
 //
 // The steps bound the work, because memory alone does not: a small rule or template can loop for a very long
 // time in a few bytes. They are part of the arena because it is the one thing that reaches all that a request
-// runs. The code that an operation calls, such as a func, a sink or a reader, works in the same arena. So a
-// render that calls host code that renders again has one count of steps, and fails with ErrCostLimit past it.
+// runs. A func that an operation calls works in the same arena. So a render that calls host code that renders again
+// has one count of steps, and fails with ErrCostLimit past it.
 //
-// Code that is called may add values and take steps. It can drop only the values that it added itself, and can't
-// give itself more steps. What a sink or a reader adds belongs to the code that supplied it, and what a func adds
-// belongs to the code that called it once it returns. If a call fails, all that was added since it started is
-// dropped, but for what a caller further out holds. Calls nest at most 32 deep, which bounds the stack of the
-// goroutine, and one more fails with ErrTooLarge. A write to a sink and a read from a source are calls too.
+// A func may add values and take steps. It can drop only the values that it added itself, and can't give itself more
+// steps. What it added is its caller's once it returns, and is dropped if it fails. Calls nest at most 32 deep, which
+// bounds the stack of the goroutine, and one more fails with ErrTooLarge.
+//
+// Code that only takes or gives bytes or values has no use of the arena: a sink, a source, the reader and the writer
+// of lazejson, and the body of a loop over the violations of a check. While it runs, the arena has no room and makes
+// no calls, and Truncate and Reset do nothing. Its values can be read. Such code uses Go's memory or another arena.
 //
 // A value is written in two steps. First what a field points to is allocated: a value with a generated
 // NewX, a string with NewString, a list with a generated NewXList, or a list or map that a builder finishes.
@@ -118,44 +120,46 @@ func (a *Arena) NewString(s string) (String, error) {
 	return String(l), err
 }
 
-// NewText allocates the text that write writes to w, such as the page of a render:
+// NewText allocates the text that write writes to w, such as the page of a render, of at most most bytes:
 //
-//	page, err := a.NewText(func(w io.Writer) error { return site.Home(ctx, a, order, w, reports) })
+//	page, err := a.NewText(32<<10, func(w io.Writer) error { return site.Home(ctx, a, order, w, reports) })
 //
-// The text goes straight into the arena, however many writes it comes in. write runs as a call, and w is a sink
-// that it was given, so it can't drop the text. Other values that it adds stay. If there are any between two
-// writes, the text is copied after them, into one string.
+// The bytes are taken from what is free while write runs, and what the text doesn't use is given back. write runs as
+// a call, and w is a sink that it was given. Other values that it adds stay, before the text.
 //
-// NewText fails with the error of write, with ErrTooLarge if the text doesn't fit, and with ErrInvalidUTF8 if it is
-// not UTF-8. Don't use w after write returns.
-func (a *Arena) NewText(write func(w io.Writer) error) (String, error) {
+// NewText fails with the error of write, with ErrTooLarge if most bytes are not free or the text is longer, and with
+// ErrInvalidUTF8 if it is not UTF-8. Don't use w after write returns.
+func (a *Arena) NewText(most uint32, write func(w io.Writer) error) (String, error) {
 	in := a.in()
+	end := in.End()
+	if most > arena.MaxListBytes || int(most) > len(in.Free()) {
+		return String{}, ErrTooLarge
+	}
+	defer in.SetEnd(end)
+	in.SetEnd(end - most)
 	c := in.Enter()
 	if c == nil {
 		return String{}, ErrTooLarge
 	}
 	defer in.Leave(c)
-	c.Text = in.NewText()
+	c.Text = arena.Text{B: in.Buf()[end-most : end-most : end]}
 	w := &stateOf(c).streams[0].w
 	*w = arena.Writer{Stream: in.NewStream(), To: &c.Text}
 	defer func() { *w = arena.Writer{} }()
 	err := write(w)
-	if c.Err != nil {
-		err = c.Err
-	}
-	if err != nil {
+	text := c.Text.B
+	switch {
+	case c.Err != nil:
+		return String{}, c.Err
+	case err != nil:
 		return String{}, err
-	}
-	at, n, ok := c.Text.Join()
-	switch s := (String{a, at, n}); {
-	case !ok:
-		return String{}, ErrTooLarge
-	case !utf8.Valid(s.Bytes()):
+	case !utf8.Valid(text):
 		return String{}, ErrInvalidUTF8
-	default:
-		c.OK = true
-		return s, nil
 	}
+	c.OK = true
+	at := in.Len()
+	in.SetLen(at + uint32(copy(in.Buf()[at:], text)))
+	return String{a, at, uint32(len(text))}, nil
 }
 
 // NewBytes allocates a copy of b as a list of u8, the handle that a generated list of u8 wraps.
