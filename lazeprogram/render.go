@@ -101,7 +101,7 @@ func (m *machine) put(esc int, s []byte) bool {
 	return true
 }
 
-// textOp runs text a. It writes string constant a, paying a step per 64 of its bytes.
+// textOp runs text a. It pays for string constant a, and writes it.
 func (m *machine) textOp(a uint32) bool {
 	s := m.r.p.consts[a]
 	if !m.payBytes(uint64(s.a())) {
@@ -172,7 +172,7 @@ func (m *machine) report(filter lazehtml.Filter, at uint32) bool {
 	return m.wrote(err)
 }
 
-// putString writes the string s as JSON through the script escapes, paying a step per 64 of its bytes.
+// putString pays for the string s, and writes it as JSON through the script escapes.
 func (m *machine) putString(s slot) bool {
 	if !m.payBytes(uint64(s.a())) {
 		return false

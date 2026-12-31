@@ -214,7 +214,7 @@ var strArgs = [program.BuiltinQuote + 1]uint8{
 	program.BuiltinTrim: 1, program.BuiltinQuote: 1,
 }
 
-// newString pays a step per 64 bytes of a string of n bytes, and returns the free space to append it to,
+// newString pays for a string of n bytes, and returns the free space to append it to,
 // which built then makes a built value. No string is longer than arena.MaxListBytes.
 func (m *machine) newString(n uint64) ([]byte, bool) {
 	if !m.payBytes(n) || !m.fail(n <= arena.MaxListBytes && m.free(int(n))) {

@@ -151,9 +151,16 @@ func (a *Arena) Release(m *Mark) {
 // Steps returns how many steps are left.
 func (a *Arena) Steps() uint64 { return a.steps }
 
-// Pay takes n steps, or returns false and takes none if fewer are left.
+// StepBytes is how many bytes a step pays for, of a string, a text or a value (laze spec/interface.md Steps).
+const StepBytes = 8
+
+// PayBytes pays for n bytes, as Pay does.
+func (a *Arena) PayBytes(n uint64) bool { return a.Pay((n + StepBytes - 1) / StepBytes) }
+
+// Pay takes n steps, or returns false and takes all that are left if they are fewer.
 func (a *Arena) Pay(n uint64) bool {
 	if n > a.steps {
+		a.steps = 0
 		return false
 	}
 	a.steps -= n

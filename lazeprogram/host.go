@@ -15,7 +15,7 @@ import (
 )
 
 // payArg walks s, an argument of a call whose param is of data node d, and pays for passing it (laze
-// spec/program.md Host calls): a step for each value in it, a step per 64 bytes of each string, and for each
+// spec/program.md Host calls): a step for each value in it, a step per 8 bytes of each string, and for each
 // object what payPassed takes. A list or map in memory of the param's elements pays that too, and is not entered.
 func (m *machine) payArg(s slot, d uint32) bool {
 	// width is the number of values in s that the walk goes into.

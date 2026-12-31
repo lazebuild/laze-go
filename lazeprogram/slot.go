@@ -150,17 +150,19 @@ const (
 	stopRefused       // a sink failed with m.err, or a check's caller took no more violations
 )
 
-// pay pays n steps, or stops with cost_limit without paying.
-func (m *machine) pay(n uint64) bool {
-	if !m.a.Pay(n) {
-		m.stop = stopCost
-		return false
-	}
-	return true
-}
+// pay pays n steps, or stops with cost_limit.
+func (m *machine) pay(n uint64) bool { return m.paid(m.a.Pay(n)) }
 
-// payBytes pays a step per 64 bytes of n.
-func (m *machine) payBytes(n uint64) bool { return m.pay(n/64 + b2u(n%64 != 0)) }
+// payBytes pays for n bytes of strings, or stops with cost_limit.
+func (m *machine) payBytes(n uint64) bool { return m.paid(m.a.PayBytes(n)) }
+
+// paid returns ok, whether the arena had the steps, and stops with cost_limit if not.
+func (m *machine) paid(ok bool) bool {
+	if !ok {
+		m.stop = stopCost
+	}
+	return ok
+}
 
 // some returns s in one more optional, or stops with cost_limit if it is in as many as a slot
 // counts.

@@ -91,8 +91,8 @@ func (e *CheckError) Unwrap() error { return laze.ErrCostLimit }
 //
 // The check works in a, which may be v's arena, and takes its steps from it. A *CheckError means that a
 // has none left, and laze.ErrTooLarge that a has no room for what the check needs, which says nothing about
-// v. An error is always the last item, after the violations found before it. Each violation costs a step per byte of
-// its path, whether or not the loop reads it.
+// v. An error is always the last item, after the violations found before it. Each violation costs a step for each 8
+// bytes of its path, whether or not the loop reads it.
 //
 // A check needs some hundred bytes of a, 48 more for each value that the one it checks is in, and room for the
 // strings and lists that a rule builds, until the rule ends.

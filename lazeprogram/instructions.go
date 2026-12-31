@@ -92,7 +92,7 @@ func opRet(m *machine, _ uint32, sp, _ int) (int, int) {
 	sp, pc := m.leave(c)
 	m.a.Truncate(m.base)
 	if !r.is(true) {
-		if !m.pay(m.pathBytes()) {
+		if !m.payBytes(m.pathBytes()) {
 			return sp, exitStop
 		}
 		m.paused = paused{pc: pc, sp: sp, rule: c.get(checkNext), failed: r.isError()}
