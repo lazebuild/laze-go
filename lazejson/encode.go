@@ -110,12 +110,13 @@ func (e *Encoder) Reset(a *laze.Arena, v laze.Value) {
 	in.SetEnd(e.end - spillSize - 21)
 }
 
-// Read writes the next piece of the text to p, as much as surely fits, so it may be up to 64 bytes less than p. Only a
-// p of less than 128 bytes gets a copy. After the text, Read returns io.EOF, or what the encode fails with: an
-// *Error, whose Offset is the length of the text that was read, or laze.ErrCostLimit if the arena has too few steps.
+// Read writes the next piece of the text to p, as much as surely fits and at most 4 KiB, so it may be up to 64 bytes
+// less than p. It pays for the piece before it returns, so the steps bound the work of a Read. Only a p of less than
+// 128 bytes gets a copy. After the text, Read returns io.EOF, or what the encode fails with: an *Error, whose Offset is
+// the length of the text that was read, or laze.ErrCostLimit if the arena has too few steps.
 func (e *Encoder) Read(p []byte) (n int, err error) {
 	if len(e.left) == 0 && len(p) >= spillSize {
-		n = e.fill(p)
+		n = e.fill(p[:min(len(p), pieceSize)])
 	} else {
 		if len(e.left) == 0 && len(p) > 0 {
 			e.left = e.spill[:e.fill(e.spill)]
@@ -513,8 +514,12 @@ func (e *Encoder) mapStep() code {
 // entriesUnique checks an entries list for a repeated key before any member is written. It takes
 // one ascending pass, or else sorts a permutation on the arena's stack, 4 bytes for each entry. The
 // repeat reported is the first entry, in list order, to repeat an earlier key, written as the next
-// member.
+// member. It pays for the list first, so the steps bound the work of the check.
 func (e *Encoder) entriesUnique(el, ptr, n, size uint32) code {
+	if !e.meter.pay(e.a, uint64(e.sent)+uint64(len(e.out))) {
+		e.err = laze.ErrCostLimit
+		return 0
+	}
 	path := e.t.keyPath(el)
 	keyOf := func(o uint32) key { return path.key(e.mem, e.mem[o:]) }
 	ascending := true

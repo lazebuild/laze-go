@@ -327,6 +327,29 @@ func TestFailing(t *testing.T) {
 	}
 }
 
+// TestEnded checks that the text of a decode is over at Value, also if a Write found the error, so a Write after it is
+// a mistake that panics. It checks too that a Read of an encoder gives a piece of at most 4 KiB, whatever the
+// length of its slice, so the steps bound what one Read writes.
+func TestEnded(t *testing.T) {
+	m := resolveModel(t, []byte(recordsSchema), lazetest.NoDocuments)
+	ty, a := typ(m, lookup(t, m, "rows")), lazetest.Arena()
+	var d lazejson.Decoder
+	d.Reset(a, ty)
+	if _, err := d.Write([]byte("[x")); err == nil {
+		t.Fatal("a text that is wrong decodes")
+	}
+	if _, err := d.Value(); err == nil {
+		t.Error("the end of a decode that failed gives no error")
+	}
+	lazetest.MustPanic(t, "a Write after Value", func() { d.Write([]byte("]")) })
+
+	var e lazejson.Encoder
+	e.Reset(a, lazetest.Must(lazejson.Decode(a, ty, strings.NewReader(records(1000)))))
+	if n, err := e.Read(make([]byte, 1<<20)); err != nil || n == 0 || n > 4<<10 {
+		t.Errorf("a Read into 1 MiB gives %d bytes, %v", n, err)
+	}
+}
+
 // overread is a reader that once, after 40 KiB, says that it gave a byte more than it was asked for.
 type overread struct {
 	r io.Reader

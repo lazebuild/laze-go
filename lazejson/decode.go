@@ -191,9 +191,11 @@ func (d *Decoder) Write(p []byte) (n int, err error) {
 // Value ends the text and returns its value, or the error that it fails with. The decoder is done after it,
 // until the next Reset.
 func (d *Decoder) Value() (laze.Value, error) {
-	if d.err == nil && !d.ended {
-		d.ended = true
-		d.end(d.run())
+	if !d.ended {
+		// The text is over also for a decode that failed, so that a Write after this is one mistake, not two.
+		if d.ended = true; d.err == nil {
+			d.end(d.run())
+		}
 	}
 	if d.err != nil {
 		return laze.Value{}, d.err

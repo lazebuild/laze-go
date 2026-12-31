@@ -174,7 +174,7 @@ func MarshalHTML[T laze.Typed](w io.Writer, a *laze.Arena, v T) error {
 	return marshal(w, a, v.VALUE(), true)
 }
 
-// pieceSize is the most bytes of the text that Marshal has at a time.
+// pieceSize is the most bytes of the text that a Read of an Encoder gives, and so that Marshal has at a time.
 const pieceSize = 4 << 10
 
 // marshal writes each piece of v's text to w, whose code has no use of a.

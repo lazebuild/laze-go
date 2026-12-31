@@ -214,7 +214,7 @@ func (d *Decoder) unquote() fault {
 				break
 			}
 			if r == badEscape {
-				return fault{codeSyntax, d.here() + min(size, 2)}
+				return fault{codeSyntax, d.here() + size}
 			}
 			d.pos += size
 			if q.bad = q.bad || r == loneSurrogate; !q.bad && q.keep {
