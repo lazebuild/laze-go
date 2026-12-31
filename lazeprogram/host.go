@@ -47,8 +47,9 @@ func (m *machine) callFail(code, message string) bool {
 
 // callHost makes the host call the run paused at, from ctx, and returns its result. args is room for its arguments.
 // Those that are not in memory are written to the arena, and the implementation adds its result there and takes steps
-// from it. The check that the call makes pays for the bytes of the arguments and the result. A func that renders writes into the output
-// if the call streams, and its result is then an empty string. Else its text is gathered in the arena.
+// from it. The check that the call makes pays for the bytes of the arguments and the result. A func that renders
+// writes into the output if the call streams, and its result is then an empty string. Else its text is gathered in
+// the arena.
 func (m *machine) callHost(ctx context.Context, callees []callee, args *[laze.MaxParams]laze.Arg) (slot, bool) {
 	q, o := &m.paused, &m.render
 	c, f := &callees[q.host], &m.r.p.hosts[q.host]
@@ -82,7 +83,11 @@ func (m *machine) callHost(ctx context.Context, callees []callee, args *[laze.Ma
 		}
 		return strSlot(self, 0, 0), true
 	}
-	from, text := m.hold(), m.room()
+	from, ok := m.hold()
+	if !ok {
+		return slot{}, false
+	}
+	text := m.room()
 	args[out] = laze.Arg{Stream: text}
 	if _, err := laze.Call(ctx, a, c.impl, c.member, args[:f.total]); err != nil {
 		return slot{}, m.callError(err)
@@ -287,7 +292,7 @@ func (m *machine) passed(k uint8, p param, x laze.Arg) (s slot, somes uint32, ok
 		if n.kind == layout.NodeKindBox {
 			d = n.elem
 		}
-		s, somes, _ = m.peek(k, d, x.View().Offset)
+		s, somes = m.peek(k, d, x.View().Offset)
 		return s, somes, true
 	}
 	l := x.List()

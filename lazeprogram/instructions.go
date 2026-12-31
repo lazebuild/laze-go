@@ -655,7 +655,11 @@ func opCallDefine(m *machine, w uint32, sp, pc int) (int, int) {
 	}
 	m.set(sp, slot{uint64(m.fn) | uint64(pc+1)<<32, uint64(m.locals) | b2u(stream)<<32})
 	if !stream {
-		m.set(sp+1, slot{lo: uint64(m.hold())})
+		start, ok := m.hold()
+		if !ok {
+			return sp, exitStop
+		}
+		m.set(sp+1, slot{lo: uint64(start)})
 	}
 	return m.enter(f, sp+callSlots)
 }

@@ -11,7 +11,6 @@ import (
 const (
 	frameSeq    uint8 = iota // a pair of lists, or of maps by the entries of x, and the next item i
 	frameObj                 // objects of type t, at the offsets and memories y holds, by field i
-	frameWalk                // an optional, list or map x of a host call's argument, and its next value i
 	frameEncode              // a list or map x that is written as data node t at y, and its next value i
 	frameJSON                // a list or map x a JSON hole is writing, and its next item i
 )

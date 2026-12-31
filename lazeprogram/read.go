@@ -76,32 +76,24 @@ func (m *machine) readIn(k uint8, t, off uint32, bits bool) (slot, bool) {
 	}
 }
 
-// peek returns the value read gives, without the optionals around it, how many those are, and the
-// bytes of the value at off that are not the object's, or the elements' of the list or map, that
-// it gives: those of the boxes and options around it, and a list's or map's pointer and length. It
-// pays nothing, because it reads for a caller outside a run, or a value the run has paid to read.
-func (m *machine) peek(k uint8, t, off uint32) (s slot, somes, around uint32) {
+// peek returns the value read gives, without the optionals around it, and how many those are. It pays nothing,
+// because it reads for a caller outside a run, or a value the run has paid to read.
+func (m *machine) peek(k uint8, t, off uint32) (s slot, somes uint32) {
 	mem := m.mems[k]
-	around = m.r.nodes[t].size
 	for {
 		n := &m.r.nodes[t]
 		some := n.kind == layout.NodeKindOption
 		switch {
 		case some && disc(n, mem, off) == 0:
-			return noneSlot, somes, around
+			return noneSlot, somes
 		case !some && n.kind != layout.NodeKindBox:
-			s = m.valueAt(k, n, t, off, false)
-			if s.kind() == kindObject || s.kind() == kindListMem && n.length > 0 {
-				around -= n.size
-			}
-			return s, somes, around
+			return m.valueAt(k, n, t, off, false), somes
 		}
 		t = n.elem
 		if some {
 			somes++
 			off += n.align
 		} else {
-			around += m.r.nodes[t].size
 			off = u32At(mem, off)
 		}
 	}
@@ -256,7 +248,7 @@ func (m *machine) key(mp slot, i uint32) slot {
 		return m.slot(int(mp.b) + 1 + 2*int(i))
 	}
 	t, off := m.part(mp, i, 0)
-	s, _, _ := m.peek(mp.mem(), t, off)
+	s, _ := m.peek(mp.mem(), t, off)
 	return s
 }
 

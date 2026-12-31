@@ -535,7 +535,7 @@ func (m *machine) join(list, sep slot) (slot, bool) {
 		var e slot
 		if list.kind() == kindListMem {
 			t, off := m.elem(list, i)
-			e, _, _ = m.peek(list.mem(), t, off)
+			e, _ = m.peek(list.mem(), t, off)
 		} else {
 			e = m.slot(int(list.b) + 1 + int(i))
 		}

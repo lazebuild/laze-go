@@ -230,6 +230,29 @@ func TestGoroutines(t *testing.T) {
 	}
 }
 
+// A call whose output is held takes its room from an empty piece, and gives it back. So the output after it is passed
+// on in pieces of 16 KiB as before, and a held call in a loop moves none of it. Here a sink counts the bytes that
+// it gets with no step between, which are those that were pending at once.
+func TestHeldCallKeepsPieces(t *testing.T) {
+	doc := `{"$schema":"laze:schema","$package":"example:set","i":{"$type":"interface","f":{"$type":"func","params":{"out":{"$type":"sink","of":"u8"}}}},"w":{"$type":"world","exports":["i"]}}`
+	_, set := loadSet(t, nil, doc, `{% define d() %}y{% end %}{% define f %}{% let ten = [0,1,2,3,4,5,6,7,8,9] %}{% let p = d() %}{{ p }}`+
+		`{% for a in ten %}{% for b in ten %}{% for c in ten %}{% let q = d() %}`+strings.Repeat("x", 400)+`{% end %}{% end %}{% end %}{% end %}`)
+	e, _ := lazetest.Must(lazeprogram.Instantiate(context.Background(), new(laze.Arena), set)).Export("i")
+	a := laze.NewArena(make([]byte, 1<<20), 1<<24)
+	last, pending, most, written := uint64(0), 0, 0, 0
+	err := render(e, a, laze.Arg{Stream: writerFunc(func(b []byte) (int, error) {
+		if steps := a.Steps(); steps != last {
+			last, pending = steps, 0
+		}
+		pending += len(b)
+		most, written = max(most, pending), written+len(b)
+		return len(b), nil
+	})})
+	if err != nil || written != 1+400*1000 || most > lazeprogram.Chunk {
+		t.Errorf("%v, %d bytes written, and %d pending at once, want at most %d", err, written, most, lazeprogram.Chunk)
+	}
+}
+
 // The bytes that a render writes in its arena grow with its output, and not with a power of it, however the output
 // is held. The code that it calls counts them, as those that changed since it last ran. It overwrites the memory that
 // it is lent, so that a copy to the same place counts too.

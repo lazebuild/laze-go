@@ -110,7 +110,7 @@ func (r *Rules) check(a *laze.Arena, v laze.Value, yield func(Violation, error) 
 		}
 	}
 	err := laze.Validate(a, v)
-	if err == nil {
+	if err == nil && r.root != nil {
 		err = r.run(a, v, yield)
 	}
 	if err != nil {
@@ -154,9 +154,6 @@ func (r *Rules) run(a *laze.Arena, v laze.Value, yield func(Violation, error) bo
 // exec runs the check of v in m, until it ends, or m.stop says why it stopped, with the
 // frames those of the rule's path. That is stopRefused if yield returned false.
 func (r *Rules) exec(m *machine, v laze.Value, yield func(Violation, error) bool) {
-	if r.root == nil {
-		return
-	}
 	m.r.p = &r.p.programs[r.root.k]
 	c := m.pushCheck(0, 0)
 	if c == nil {

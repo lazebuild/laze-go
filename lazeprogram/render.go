@@ -27,19 +27,23 @@ type render struct {
 	reports laze.Values // its sink of reports, or nil if it has none
 }
 
-// hold starts to hold the output as the value of a call, and returns where it starts in the piece. The first call takes
-// half of the free bytes, for its output and that of the calls in it. So the piece never moves to grow, whatever a
-// template does.
-func (m *machine) hold() int {
+// hold starts to hold the output as the value of a call, and returns where it starts in the piece. The first call
+// passes on the output so far, and takes half of the free bytes, for its output and that of the calls in it. So the
+// piece is empty when it takes its room, and moves nothing to grow, whatever a template does. It reports false if the
+// sink refuses.
+func (m *machine) hold() (int, bool) {
 	if m.held == 0 {
-		m.pack()
+		if !m.pass() {
+			return 0, false
+		}
 		m.widen(len(m.a.Free()) / 2)
 	}
 	m.held++
-	return len(m.piece)
+	return len(m.piece), true
 }
 
-// release ends what hold returned start for, and returns the output as a string.
+// release ends what hold returned start for, and returns the output as a string. The last call gives back the room
+// that the first took, so the output that follows is passed on in pieces again.
 func (m *machine) release(start int) (slot, bool) {
 	m.held--
 	at, n := m.a.Len(), len(m.piece)-start
@@ -48,6 +52,7 @@ func (m *machine) release(start int) (slot, bool) {
 	}
 	m.a.SetLen(at + uint32(copy(m.buf[at:], m.piece[start:])))
 	m.piece = m.piece[:start]
+	m.pack()
 	return strSlot(self, at, uint32(n)), true
 }
 
@@ -311,12 +316,19 @@ func (m *machine) jsonValue(s slot) bool {
 }
 
 // jsonObject writes an object of a JSON hole, and nothing of one with an error. So it writes to the room of the piece
-// first. If the text is too large for that and the output streams, the codec runs again to find an error, and then to
-// write. The object pays for one run, once it has no error.
+// first, which is half of the free bytes, as for a call whose output is held. If the text is too large for that and the
+// output streams, the codec runs again to find an error, and then to write. The object pays for one run, once it has
+// no error.
 func (m *machine) jsonObject(s slot) bool {
 	v := m.r.typeOf(s.a()).At(laze.View{Arena: m.arenas[s.mem()], Offset: uint32(s.b)})
-	start := m.hold()
-	text := m.room()
+	if m.held == 0 {
+		// The output so far stays, so that an object with an error is not after part of a page. It is less than a
+		// write and 16 KiB, which is all that moves here.
+		m.pack()
+		m.widen(len(m.a.Free()) / 2)
+	}
+	start, text := len(m.piece), m.room()
+	m.held++
 	steps, err := m.marshal(text, v)
 	n := start + len(text.B)
 	m.held--
@@ -340,7 +352,11 @@ func (m *machine) jsonObject(s slot) bool {
 		return m.wrote(err)
 	}
 	m.piece = m.piece[:n]
-	return m.held > 0 || n < Chunk || m.pass()
+	if n < Chunk {
+		m.pack()
+		return true
+	}
+	return m.held > 0 || m.pass()
 }
 
 // marshal writes the JSON of v to w, and returns the steps that this takes, which it does not pay.
