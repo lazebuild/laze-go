@@ -8,7 +8,6 @@ import (
 
 	"laze.build/laze"
 	"laze.build/laze/internal/lazetest"
-	"laze.build/laze/lazejson"
 	"laze.build/laze/lazeprogram"
 )
 
@@ -43,7 +42,7 @@ func authors(b Book) []string {
 }
 
 func TestBuildReadCopy(t *testing.T) {
-	a := new(laze.Arena)
+	a := lazetest.Arena()
 	b := goodOmens(a)
 	if b.Path().String() != "publishers/lazebuild/books/good-omens" || b.Price() != 1099 || !b.Published() {
 		t.Fatalf("read back %q %d %v", b.Path(), b.Price(), b.Published())
@@ -56,29 +55,26 @@ func TestBuildReadCopy(t *testing.T) {
 		t.Fatalf("author 1 %q", b.Author().At(1).FamilyName())
 	}
 
-	dst := new(laze.Arena)
+	dst := lazetest.Arena()
 	lazetest.Must(dst.New(100, 1))
-	c := Book{VIEW: lazetest.Must(laze.Copy(dst, b.VALUE())).View}
+	c := Book{VIEW: lazetest.Must(lazetest.Copy(dst, b.VALUE())).Arg.View()}
 	clear(a.Bytes())
 	if got := authors(c); !slices.Equal(got, want) || c.Isbn().At(0).String() != "978-0060853983" || c.Price() != 1099 {
 		t.Fatalf("copy: authors %q", got)
 	}
 
-	au := Author{VIEW: lazetest.Must(laze.Copy(new(laze.Arena), c.Author().At(0).VALUE())).View}
+	au := Author{VIEW: lazetest.Must(lazetest.Copy(lazetest.Arena(), c.Author().At(0).VALUE())).Arg.View()}
 	if au.GivenName().String() != "Terry" {
 		t.Errorf("copied author %q", au.GivenName())
 	}
 
-	if _, err := laze.Validate(new(laze.Arena), c.VALUE()); err != nil {
+	if err := laze.Validate(lazetest.Arena(), c); err != nil {
 		t.Fatal(err)
 	}
-	r, err := lazeprogram.NewRules(TypeBook)
-	if err != nil {
-		t.Fatal(err)
-	}
+	r := lazetest.Must(lazeprogram.Load(&Compiled)).Rules(TypeBook)
 	c.SetPrice(-1)
 	var vs []string
-	for v, err := range r.Check(new(laze.Arena), c.VALUE()) {
+	for v, err := range r.Check(lazetest.Arena(), c) {
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -90,7 +86,7 @@ func TestBuildReadCopy(t *testing.T) {
 }
 
 func TestEnum(t *testing.T) {
-	a := new(laze.Arena)
+	a := lazetest.Arena()
 	e := lazetest.Must(NewError(a))
 	e.SetCode(CodePermissionDenied)
 	e.SetMessage(str(a, "no access"))
@@ -114,7 +110,7 @@ func TestCompiled(t *testing.T) {
 	if string(l.Schema.Arena.Bytes()) != string(Compiled.Schema.Arena.Bytes()) || l.Hash != SchemaHash {
 		t.Fatal("Compiled isn't schema.json compiled")
 	}
-	a := new(laze.Arena)
+	a := lazetest.Arena()
 	for name, v := range map[string]laze.Value{"author": lazetest.Must(NewAuthor(a)).VALUE(), "book": lazetest.Must(NewBook(a)).VALUE(),
 		"error": lazetest.Must(NewError(a)).VALUE(), "getBookRequest": lazetest.Must(NewGetBookRequest(a)).VALUE(), "rack": lazetest.Must(NewRack(a)).VALUE()} {
 		if want, ok := Compiled.Lookup(name); !ok || v.Type != want {
@@ -126,17 +122,17 @@ func TestCompiled(t *testing.T) {
 	}
 }
 
-// BenchmarkRules loads book's rules.
-func BenchmarkRules(b *testing.B) {
+// BenchmarkLoad loads the package.
+func BenchmarkLoad(b *testing.B) {
 	for b.Loop() {
-		if _, err := lazeprogram.NewRules(TypeBook); err != nil {
+		if _, err := lazeprogram.Load(&Compiled); err != nil {
 			b.Fatal(err)
 		}
 	}
 }
 
 func BenchmarkAuthors(b *testing.B) {
-	a := new(laze.Arena)
+	a := lazetest.Arena()
 	bk := lazetest.Must(NewBook(a))
 	au := lazetest.Must(NewAuthorList(a, 1000))
 	terry := str(a, "Terry")
@@ -158,7 +154,7 @@ func BenchmarkAuthors(b *testing.B) {
 }
 
 func BenchmarkAuthorsAll(b *testing.B) {
-	a := new(laze.Arena)
+	a := lazetest.Arena()
 	bk := lazetest.Must(NewBook(a))
 	au := lazetest.Must(NewAuthorList(a, 1000))
 	terry := str(a, "Terry")
@@ -179,7 +175,7 @@ func BenchmarkAuthorsAll(b *testing.B) {
 }
 
 func TestContainers(t *testing.T) {
-	a := new(laze.Arena)
+	a := lazetest.Arena()
 	s := lazetest.Must(NewRack(a))
 	if _, ok := s.Label().Get(); ok {
 		t.Fatal("zero label is set")
@@ -197,7 +193,7 @@ func TestContainers(t *testing.T) {
 	s.Next().Set(n)
 	n.Get().Label().Set(str(a, "next"))
 
-	c := Rack{VIEW: lazetest.Must(laze.Copy(new(laze.Arena), s.VALUE())).View}
+	c := Rack{VIEW: lazetest.Must(lazetest.Copy(lazetest.Arena(), s.VALUE())).Arg.View()}
 	clear(a.Bytes())
 	if l, ok := c.Label().Get(); !ok || l.String() != "fiction" {
 		t.Errorf("label %v %q", ok, l)
@@ -223,7 +219,7 @@ func TestContainers(t *testing.T) {
 	if _, ok := next.Next().Get(); ok {
 		t.Error("next has a next")
 	}
-	if _, err := laze.Validate(new(laze.Arena), c.VALUE()); err != nil {
+	if err := laze.Validate(lazetest.Arena(), c); err != nil {
 		t.Fatal(err)
 	}
 	c.Featured().Clear()
@@ -236,20 +232,20 @@ func TestContainers(t *testing.T) {
 	}
 }
 
-// The copy goes into the arena it is copied from, which grows as it copies.
+// The copy goes into the arena it is copied from.
 func TestCopySameArena(t *testing.T) {
-	a := laze.MakeArena(make([]byte, 0, 64), laze.MaxSize)
-	s := lazetest.Must(NewRack(&a))
-	s.Label().Set(str(&a, "parent"))
-	n := lazetest.Must(NewRackBox(&a))
+	a := lazetest.Arena()
+	s := lazetest.Must(NewRack(a))
+	s.Label().Set(str(a, "parent"))
+	n := lazetest.Must(NewRackBox(a))
 	s.Next().Set(n)
-	n.Get().Label().Set(str(&a, "child"))
-	b := BuildStringUint32Map(&a)
+	n.Get().Label().Set(str(a, "child"))
+	b := BuildStringUint32Map(a)
 	lazetest.Check(b.Set("pratchett", 41))
 	s.SetCounts(lazetest.Must(b.Finish()))
-	c := Rack{VIEW: lazetest.Must(laze.Copy(&a, s.VALUE())).View}
+	c := Rack{VIEW: lazetest.Must(lazetest.Copy(a, s.VALUE())).Arg.View()}
 	for _, x := range []Rack{s, c} {
-		if _, err := laze.Validate(new(laze.Arena), x.VALUE()); err != nil {
+		if err := laze.Validate(lazetest.Arena(), x); err != nil {
 			t.Fatal(err)
 		}
 		nb, _ := x.Next().Get()
@@ -282,7 +278,7 @@ func counts(m StringUint32Map) []string {
 }
 
 func TestMapGet(t *testing.T) {
-	a := new(laze.Arena)
+	a := lazetest.Arena()
 	s := lazetest.Must(NewRack(a))
 	b := BuildStringUint32Map(a)
 	for _, k := range []string{"pratchett", "gaiman", "", "pratchet", "adams"} {
@@ -301,58 +297,7 @@ func TestMapGet(t *testing.T) {
 	if v, ok := m.Get("pratchetts"); ok || v != 0 {
 		t.Errorf("get pratchetts %d %v", v, ok)
 	}
-	if _, err := laze.Validate(new(laze.Arena), s.VALUE()); err != nil {
+	if err := laze.Validate(lazetest.Arena(), s); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// TestMapUnsorted points keys at other strings, which Validate catches. A map is sorted only as its
-// builder, decoding and Copy build it.
-func TestMapUnsorted(t *testing.T) {
-	a := new(laze.Arena)
-	s := lazetest.Must(NewRack(a))
-	b := BuildStringUint32Map(a)
-	for _, k := range []string{"c", "a", "b"} {
-		lazetest.Check(b.Set(k, 1))
-	}
-	s.SetCounts(lazetest.Must(b.Finish()))
-	m := s.Counts()
-	if _, err := laze.Validate(new(laze.Arena), s.VALUE()); err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range []struct {
-		i   uint32
-		key string
-		at  uint32
-	}{{0, "b", 1}, {0, "d", 1}, {2, "a", 2}, {2, "b", 2}} {
-		e := m.At(c.i).VIEW
-		was := e.Str(0)
-		e.PutStr(0, str(a, c.key))
-		_, err := laze.Validate(new(laze.Arena), s.VALUE())
-		if e, ok := err.(*laze.ValidateError); !ok || e.Code != "unsorted_map" || e.Offset != m.At(c.at).VIEW.Offset {
-			t.Errorf("key %d %q: %v", c.i, c.key, err)
-		}
-		e.PutStr(0, was)
-	}
-}
-
-func TestJSON(t *testing.T) {
-	b := goodOmens(new(laze.Arena))
-	out, err := new(lazejson.Codec).MarshalAppend(nil, new(laze.Arena), b.VALUE())
-	if err != nil {
-		t.Fatal(err)
-	}
-	v, err := new(lazejson.Codec).Unmarshal(TypeBook, out, new(laze.Arena))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if v.Type != TypeBook {
-		t.Fatalf("decoded type %v", v.Type)
-	}
-	if got := authors(Book{VIEW: v.View}); !slices.Equal(got, authors(b)) {
-		t.Fatalf("decoded authors %v", got)
-	}
-	if again, _ := new(lazejson.Codec).MarshalAppend(nil, new(laze.Arena), v); string(again) != string(out) {
-		t.Fatalf("%s encodes as %s", out, again)
 	}
 }

@@ -94,7 +94,7 @@ func ReadDocuments(files []string) ([]lazeschema.Document, error) {
 func parse(label string, text []byte) (lazeschema.Document, error) {
 	d, err := lazeschema.Parse(text)
 	if e := (*lazejson.Error)(nil); errors.As(err, &e) {
-		err = fault(label, fmt.Sprintf("%s at \"#%s\"", e.Code, e.Pointer))
+		err = fault(label, fmt.Sprintf("%s at \"#%s\"", e.Code, lazejson.Pointer(text, int(e.Offset))))
 	}
 	return d, err
 }
@@ -213,30 +213,35 @@ func linked(links [][2]string, l *laze.Linked) bool {
 type run struct {
 	core     *wasmlib.Lib
 	packages []*laze.Linked
-	// The arguments of each run, in in.
-	in        laze.Arena
-	generator program.Program
-	schemas   lib.LinkedList
-	links     lib.LinkList
-	params    lib.ParamList
-	out       laze.Arena
+	arena    *laze.Arena // holds the arguments
+	set      program.Program
+	schemas  lib.LinkedList
+	links    lib.LinkList
+	params   lib.ParamList
 }
 
 // newRun returns the runs of the generator whose .laze file is file. packages holds its packages and
 // those it runs for, each after those it imports.
 func newRun(file []byte, packages []*laze.Linked, in *Input) (*run, error) {
-	g := &run{core: wasmlib.New(), packages: packages}
-	set := laze.MakeArena(file, uint32(len(file)))
-	g.generator = program.Program{VIEW: laze.View{Arena: &set, Offset: laze.Reserved}}
+	n := len(file)
+	for _, l := range packages {
+		n += int(l.Schema.Arena.Len())
+	}
+	for _, p := range slices.Concat(in.Links, in.Params) {
+		n += len(p[0]) + len(p[1])
+	}
+	a := wasmlib.NewArena(n)
+	g := &run{core: wasmlib.New(), packages: packages, arena: a}
+	g.set = program.Program{VIEW: laze.View{Arena: laze.OpenArena(file), Offset: laze.Reserved}}
 	var err error
-	if g.schemas, err = wasmlib.Schemas(&g.in, g.packages); err != nil {
+	if g.schemas, err = wasmlib.Schemas(a, g.packages); err != nil {
 		return nil, err
 	}
-	if g.links, err = lib.NewLinkList(&g.in, uint32(len(in.Links))); err != nil {
+	if g.links, err = lib.NewLinkList(a, uint32(len(in.Links))); err != nil {
 		return nil, err
 	}
 	for i, l := range in.Links {
-		pkg, location, err := pair(&g.in, l)
+		pkg, location, err := pair(a, l)
 		if err != nil {
 			return nil, err
 		}
@@ -244,11 +249,11 @@ func newRun(file []byte, packages []*laze.Linked, in *Input) (*run, error) {
 		x.SetPackage(pkg)
 		x.SetLocation(location)
 	}
-	if g.params, err = lib.NewParamList(&g.in, uint32(len(in.Params))); err != nil {
+	if g.params, err = lib.NewParamList(a, uint32(len(in.Params))); err != nil {
 		return nil, err
 	}
 	for i, p := range in.Params {
-		name, value, err := pair(&g.in, p)
+		name, value, err := pair(a, p)
 		if err != nil {
 			return nil, err
 		}
@@ -273,7 +278,8 @@ func pair(a *laze.Arena, p [2]string) (laze.String, laze.String, error) {
 // file, if its code reads it, and its code.
 func (g *run) generate(i uint32) ([]File, error) {
 	var code bytes.Buffer
-	res, err := g.core.Templates.Generate(context.Background(), g.generator, g.schemas, i, g.links, g.params, &code, &laze.Call{Out: &g.out})
+	defer g.arena.Truncate(g.arena.Len())
+	res, err := g.core.Templates.Generate(context.Background(), g.arena, g.set, g.schemas, i, g.links, g.params, &code)
 	if err != nil {
 		return nil, err
 	}

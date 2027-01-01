@@ -4,6 +4,8 @@ import (
 	"math/rand/v2"
 	"slices"
 	"testing"
+
+	"laze.build/laze/internal/offsets"
 )
 
 // TestSort checks both of Sort's paths, insertion sort below 16 words and heapsort above,
@@ -33,7 +35,7 @@ func TestKeepLast(t *testing.T) {
 	for i := range keys {
 		SetWord(w, uint32(i), uint32(i))
 	}
-	n := KeepLast(w, func(i uint32) Key { return Key{Kind: U64, N: keys[i]} })
+	n := KeepLast(w, func(i uint32) Key { return Key{Kind: offsets.KindU64, N: keys[i]} })
 	var got []uint32
 	for i := range n {
 		got = append(got, Word(w, i))
@@ -45,15 +47,15 @@ func TestKeepLast(t *testing.T) {
 
 func TestCompare(t *testing.T) {
 	b := []byte{0xff, 0, 0, 0, 0, 0, 0, 0}
-	if Compare(Read(S8, nil, b), Read(S8, nil, []byte{1})) >= 0 {
+	if Compare(Read(offsets.KindS8, nil, b), Read(offsets.KindS8, nil, []byte{1})) >= 0 {
 		t.Error("s8 -1 not below 1")
 	}
-	if Compare(Read(U8, nil, b), Read(U8, nil, []byte{1})) <= 0 {
+	if Compare(Read(offsets.KindU8, nil, b), Read(offsets.KindU8, nil, []byte{1})) <= 0 {
 		t.Error("u8 255 not above 1")
 	}
 	mem := []byte("abab")
 	s := func(p, n uint32) Key {
-		return Read(String, mem, []byte{byte(p), 0, 0, 0, byte(n), 0, 0, 0})
+		return Read(offsets.KindString, mem, []byte{byte(p), 0, 0, 0, byte(n), 0, 0, 0})
 	}
 	if Compare(s(0, 1), s(0, 2)) >= 0 || Compare(s(0, 2), s(2, 2)) != 0 {
 		t.Error("string order")

@@ -2,7 +2,9 @@ package wasmhost_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -18,67 +19,52 @@ import (
 	"laze.build/laze"
 	"laze.build/laze/examples/bookstore/gen/go/bookstore"
 	"laze.build/laze/examples/bookstore/wasmhost"
+	"laze.build/laze/internal/abi"
 	"laze.build/laze/internal/lazetest"
-	"laze.build/laze/lazeguest"
 	"laze.build/laze/lazejson"
-	"laze.build/laze/lazewasm"
 )
 
 // suite is a suite of guests in laze/conformance/abi, which its README.md describes.
 type suite struct {
 	Schema, Interface string
 	Cases             []struct {
-		Name, WAT, Error string
-		Info             []struct {
-			Name, Hash string
-			Import     bool
-		}
-		Host  bool
-		Calls []struct {
+		Name, WASM, Error, Interface string
+		Host                         bool
+		Calls                        []struct {
 			Member, Result, Error string
 			Args, Written         []json.RawMessage
 		}
 	}
 }
 
-// readSuite reads the suite of name, and returns it with its interface.
-func readSuite(name string) (s suite, x laze.Interface) {
+// readSuite reads the suite of name, and returns it with its schema.
+func readSuite(name string) (s suite, l *laze.Linked) {
 	b := must(os.ReadFile("../../../.laze/conformance/abi/" + name))
 	if err := json.Unmarshal(b, &s); err != nil {
 		panic(err)
 	}
-	x, _ = must(lazetest.Build(s.Schema, lazetest.NoDocuments)).Interface(s.Interface)
-	return s, x
+	return s, must(lazetest.Build(s.Schema, lazetest.NoDocuments))
 }
 
 // probe is the interface of guests.json.
 var probe = func() laze.Interface {
-	_, x := readSuite("guests.json")
+	s, l := readSuite("guests.json")
+	x, _ := l.Interface(s.Interface)
 	return x
 }()
 
-// echo is host code of a suite's interface: echo returns its text, and say writes it to its sink.
+// echo is host code of a suite's interface: echo and same return their argument, and say writes it to its sink.
 type echo struct{ x laze.Interface }
 
 func (e echo) Interface() laze.Interface { return e.x }
 
-func (echo) Height() uint32 { return 0 }
-
-func (e echo) Call(_ context.Context, member uint32, args []laze.Arg, call *laze.Call) (uint64, error) {
+func (e echo) Run(_ context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	if e.x.MemberName(member) == "say" {
-		_, err := args[1].Sink.Write(args[0].Bytes)
+		_, err := args[1].Stream.(io.Writer).Write(args[0].List().Bytes())
 		return 0, err
 	}
-	h, err := call.Out.New(8, 4)
-	if err != nil {
-		return 0, err
-	}
-	s, err := call.Out.NewString(string(args[0].Bytes))
-	if err != nil {
-		return 0, err
-	}
-	h.PutStr(0, s)
-	return 0, nil
+	x, err := e.x.ParamType(member, 0).Copy(a, args[0])
+	return x.Bits, err
 }
 
 // must returns v, and panics, failing the test, if err is not nil.
@@ -87,34 +73,6 @@ func must[T any](v T, err error) T {
 		panic(err)
 	}
 	return v
-}
-
-// withInfo returns the module wat with the export of link info info, a list of funcInfo whose
-// hash is that of the member of x it names, or zero, at 4096 with its pair at 4088.
-func withInfo(wat string, x laze.Interface, entries []funcInfo) []byte {
-	var a laze.Arena
-	h := must(a.New(8, 4))
-	list := must(lazeguest.NewFuncInfoList(&a, uint32(len(entries))))
-	h.PutList(0, list.L)
-	for i, e := range entries {
-		f := list.At(uint32(i))
-		f.SetName(must(a.NewString(e.name)))
-		f.SetImport(e.imported)
-		if j, ok := x.Member(e.hash); ok {
-			for k, b := range x.Hash(j) {
-				f.Hash().Set(uint32(k), b)
-			}
-		}
-	}
-	end := strings.LastIndexByte(wat, ')')
-	return assemble(wat[:end] + `  (func (export "laze:guest/info#funcs") (result i32) (i32.const 4088))
-  (data (i32.const 4088) "` + info(a.Bytes()) + `")
-)`)
-}
-
-type funcInfo struct {
-	name, hash string
-	imported   bool
 }
 
 // errGone is the error of a sink that refuses its writes.
@@ -150,52 +108,46 @@ func (p *pieces) Read(b []byte) (int, error) {
 // given returns the argument of type t that a suite's JSON v gives, and for a sink a func that returns
 // what it took as JSON.
 func given(t laze.Type, v json.RawMessage) (laze.Arg, func() any) {
-	var port struct {
+	var object struct {
 		Sink, Values *bool
 		Source       []string
+		Value        json.RawMessage
 	}
-	var text string
-	if json.Unmarshal(v, &text) == nil {
-		return laze.Arg{Kind: laze.ArgText, Bytes: []byte(text)}, nil
-	}
-	if err := json.Unmarshal(v, &port); err != nil {
+	if v[0] == '"' {
+		object.Value = v
+	} else if err := json.Unmarshal(v, &object); err != nil {
 		panic(err)
 	}
 	switch {
-	case port.Sink != nil:
-		w := &writer{refuse: !*port.Sink}
-		return laze.Arg{Kind: laze.ArgSink, Sink: w}, func() any { return w.String() }
-	case port.Values != nil:
+	case object.Value != nil:
+		return must(lazejson.Decode(lazetest.Arena(), t, bytes.NewReader(object.Value))).Arg, nil
+	case object.Sink != nil:
+		w := &writer{refuse: !*object.Sink}
+		return laze.Arg{Stream: w}, func() any { return w.String() }
+	case object.Values != nil:
 		took := []any{}
-		put := func(v laze.View) error {
-			took = append(took, string(must(new(lazejson.Codec).MarshalAppend(nil, new(laze.Arena), laze.Value{Type: t.Elem(), View: v}))))
+		put := func(x laze.Arg) error {
+			took = append(took, must(lazetest.JSON(laze.Value{Type: t.Elem(), Arg: x})))
 			return nil
 		}
-		return laze.Arg{Kind: laze.ArgValues, Values: laze.ValuesFunc(put)}, func() any { return took }
+		return laze.Arg{Stream: laze.ValuesFunc(put)}, func() any { return took }
 	}
-	return laze.Arg{Kind: laze.ArgSource, Source: (*pieces)(&port.Source)}, nil
+	return laze.Arg{Stream: (*pieces)(&object.Source)}, nil
 }
 
 // TestSuites runs laze/conformance/abi/guests.json and ports.json.
 func TestSuites(t *testing.T) {
 	ctx := context.Background()
 	for _, name := range []string{"guests.json", "ports.json"} {
-		s, x := readSuite(name)
+		s, l := readSuite(name)
 		for _, c := range s.Cases {
+			x, _ := l.Interface(cmp.Or(c.Interface, s.Interface))
 			t.Run(strings.TrimSuffix(name, ".json")+"/"+c.Name, func(t *testing.T) {
-				module := assemble(c.WAT)
-				if c.Info != nil {
-					var entries []funcInfo
-					for _, f := range c.Info {
-						entries = append(entries, funcInfo{f.Name, f.Hash, f.Import})
-					}
-					module = withInfo(c.WAT, x, entries)
-				}
 				var imports []laze.Implementation
 				if c.Host {
 					imports = append(imports, echo{x})
 				}
-				in, err := wasmhost.Instantiate(ctx, module, imports...)
+				in, err := wasmhost.Instantiate(ctx, must(hex.DecodeString(c.WASM)), imports...)
 				var export laze.Implementation
 				if err == nil {
 					defer in.Close(ctx)
@@ -210,18 +162,19 @@ func TestSuites(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				var out laze.Arena
+				a := lazetest.Arena()
 				for _, call := range c.Calls {
 					j, _ := x.Member(call.Member)
 					var args []laze.Arg
 					var took []func() any
 					for p, v := range call.Args {
-						a, f := given(x.ParamType(j, uint32(p)), v)
-						if args = append(args, a); f != nil {
+						arg, f := given(x.ParamType(j, uint32(p)), v)
+						if args = append(args, arg); f != nil {
 							took = append(took, f)
 						}
 					}
-					bits, err := export.Call(ctx, j, args, &laze.Call{Out: &out})
+					ty, returns := x.MemberType(j)
+					bits, err := laze.Call(ctx, a, export, j, args)
 					switch {
 					case call.Error == "refused":
 						if e := (*laze.CallError)(nil); !errors.As(err, &e) || e.Code != "refused" || !errors.Is(err, errGone) {
@@ -234,7 +187,7 @@ func TestSuites(t *testing.T) {
 					case err != nil:
 						t.Fatal(err)
 					case call.Result != "":
-						if got := result(x, j, bits, &out); got != call.Result {
+						if got := must(lazetest.JSON(laze.Value{Type: ty, Arg: laze.Arg{Arena: a, Bits: bits}})); !returns || got != call.Result {
 							t.Errorf("%s, want %s", got, call.Result)
 						}
 					}
@@ -255,29 +208,19 @@ func equalJSON(a, b []byte) bool {
 	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
 }
 
-// result returns the JSON of the result of member j of x: bits for a u32, or the value at laze.Reserved
-// of out.
-func result(x laze.Interface, j uint32, bits uint64, out *laze.Arena) string {
-	ty, _ := x.MemberType(j)
-	if ty.ArgKind() == laze.ArgScalar {
-		return strconv.FormatUint(bits, 10)
-	}
-	v := laze.Value{Type: ty, View: laze.View{Arena: out, Offset: laze.Reserved}}
-	return string(must(new(lazejson.Codec).MarshalAppend(nil, new(laze.Arena), v)))
-}
-
 // books is the host's shelf of one book.
 type books struct{ book bookstore.Book }
 
-func (b books) Find(_ context.Context, path []byte, out bookstore.BookOption) error {
-	if bytes.Equal(b.book.Path().Bytes(), path) {
-		return laze.CopyAt(out.Init().VIEW, b.book.VALUE())
+func (b books) Find(_ context.Context, a *laze.Arena, path laze.String) (bookstore.BookOption, error) {
+	found := must(bookstore.NewBookOption(a))
+	if b.book.Path().Compare(path) != 0 {
+		return found, nil
 	}
-	return nil
+	return found, laze.CopyAt(found.Init(), b.book)
 }
 
 func newBooks() books {
-	a := new(laze.Arena)
+	a := lazetest.Arena()
 	b := must(bookstore.NewBook(a))
 	b.SetPath(must(a.NewString("publishers/lazebuild/books/good-omens")))
 	isbn := must(bookstore.NewStringList(a, 1))
@@ -298,7 +241,7 @@ func newBooks() books {
 
 // guests returns the Rust guest of laze/examples/bookstore and the Go guest of go-guest, which it
 // builds.
-func guests(t *testing.T) map[string][]byte {
+func guests(t testing.TB) map[string][]byte {
 	rust, err := os.ReadFile("../../../.laze/examples/bookstore/bookstore_rust.wasm")
 	if err != nil {
 		t.Fatal(err)
@@ -316,8 +259,8 @@ func guests(t *testing.T) map[string][]byte {
 	return map[string][]byte{"rust": rust, "go": goWasm}
 }
 
-// TestGuests calls the Rust guest and the Go guest, each with a request in an arena of its own,
-// which is contained, and with one after other bytes, which is copied.
+// TestGuests calls the Rust guest and the Go guest, each with a request in an arena of its own and in that of
+// the call.
 func TestGuests(t *testing.T) {
 	ctx := context.Background()
 	want := [][2]string{
@@ -335,39 +278,89 @@ func TestGuests(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		client, err := bookstore.NewBookstoreClient(export)
+		store, err := bookstore.NewBookstore(export)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var out laze.Arena
+		out := lazetest.Arena()
 		for _, garbage := range []uint32{0, 13} {
 			for _, w := range want {
-				var a laze.Arena
+				a := lazetest.Arena()
 				must(a.New(garbage, 1))
-				req := must(bookstore.NewGetBookRequest(&a))
+				req := must(bookstore.NewGetBookRequest(a))
 				req.SetPath(must(a.NewString("a path that the request no longer has")))
 				req.SetPath(must(a.NewString(w[0])))
-				res, err := client.GetBook(ctx, req, &laze.Call{Out: &out})
-				if err != nil {
-					t.Fatalf("%s: %v", name, err)
+				for _, to := range []*laze.Arena{out, a} {
+					res, err := store.GetBook(ctx, to, req)
+					if err != nil {
+						t.Fatalf("%s: %v", name, err)
+					}
+					got, err := lazetest.JSON(res.VALUE())
+					if err != nil || got != w[1] {
+						t.Errorf("%s, %s, after %d bytes: %s, %v", name, w[0], garbage, got, err)
+					}
 				}
-				got, err := new(lazejson.Codec).MarshalAppend(nil, new(laze.Arena), res.VALUE())
-				if err != nil || string(got) != w[1] {
-					t.Errorf("%s, %s, after %d bytes: %s, %v", name, w[0], garbage, got, err)
+			}
+		}
+		// A call allocates nothing, with its import.
+		req := must(bookstore.NewGetBookRequest(lazetest.Arena()))
+		req.SetPath(must(req.VIEW.Arena.NewString(want[0][0])))
+		if n := testing.AllocsPerRun(100, func() {
+			out.Reset()
+			if _, err := store.GetBook(ctx, out, req); err != nil {
+				t.Fatal(err)
+			}
+		}); n != 0 {
+			t.Errorf("%s: %v allocations", name, n)
+		}
+		// A request that the Go guest has no room for fails, also one that only leaves no room for the work, and the
+		// next does not.
+		if name == "go" {
+			a := laze.NewArena(make([]byte, 8<<20), 1<<20)
+			for _, n := range []int{1 << 20, 600 << 10} {
+				a.Reset()
+				long := must(bookstore.NewGetBookRequest(a))
+				long.SetPath(must(a.NewString(strings.Repeat("a", n))))
+				if _, err := store.GetBook(ctx, a, long); !errors.Is(err, laze.ErrTooLarge) {
+					t.Errorf("a request of %d bytes: %v", n, err)
+				}
+				if _, err := store.GetBook(ctx, a, req); err != nil {
+					t.Errorf("the request after it: %v", err)
 				}
 			}
 		}
 	}
 }
 
-// A request whose path was set twice is not contained, so it crosses as a typed copy, without the
-// first path.
+// BenchmarkGetBook calls a guest, which calls the host's shelf.
+func BenchmarkGetBook(b *testing.B) {
+	ctx := context.Background()
+	for name, module := range guests(b) {
+		b.Run(name, func(b *testing.B) {
+			in := must(wasmhost.Instantiate(ctx, module, bookstore.ImplementShelf(newBooks())))
+			defer in.Close(ctx)
+			store := must(bookstore.NewBookstore(must(in.Export(bookstore.InterfaceBookstore))))
+			req := must(bookstore.NewGetBookRequest(lazetest.Arena()))
+			req.SetPath(must(req.VIEW.Arena.NewString("publishers/lazebuild/books/good-omens")))
+			a := laze.NewArena(make([]byte, 64<<10), 5<<20)
+			b.ReportAllocs()
+			for b.Loop() {
+				a.Reset()
+				if _, err := store.GetBook(ctx, a, req); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// A request crosses as a typed copy, without the path that it no longer has.
 func TestReplacedTextStaysBehind(t *testing.T) {
-	var a, work, cp laze.Arena
-	req := must(bookstore.NewGetBookRequest(&a))
+	a := lazetest.Arena()
+	req := must(bookstore.NewGetBookRequest(a))
 	req.SetPath(must(a.NewString("publishers/secret/books/first")))
 	req.SetPath(must(a.NewString("publishers/lazebuild/books/good-omens")))
-	b, err := lazewasm.Lower(bookstore.TypeGetBookRequest, laze.Arg{Kind: laze.ArgValue, Value: req.VIEW}, &work, &cp)
+	b, err := abi.Lower(bookstore.TypeGetBookRequest, lazetest.Arena(), req.VIEW.Arg())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,28 +377,23 @@ type back struct {
 
 func (b *back) Interface() laze.Interface { return probe }
 
-func (b *back) Height() uint32 { return 0 }
-
-func (b *back) Call(ctx context.Context, member uint32, args []laze.Arg, call *laze.Call) (uint64, error) {
-	return b.export.Call(ctx, member, args, call)
+func (b *back) Run(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
+	return laze.Call(ctx, a, b.export, member, args)
 }
 
-var probeInfo = []funcInfo{{"example:abi/probe#echo", "echo", false}, {"example:abi/probe#point", "point", false}}
-
-// Host code that calls back into the guest that called it fails busy, and the guest traps.
+// Host code that calls back into the guest that called it fails busy. The guest's echo calls the echo
+// that it imports.
 func TestBusy(t *testing.T) {
 	ctx := context.Background()
-	wat := `(module
-  (import "example:abi/probe" "echo" (func $echo (param i32 i32 i32)))
-  (memory (export "memory") 1)
-  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32) (i32.const 1024))
-  (func (export "example:abi/probe#echo") (param $p i32) (param $n i32) (result i32)
-    (call $echo (local.get $p) (local.get $n) (i32.const 16))
-    (i32.const 16))
-  (func (export "example:abi/probe#point") (result i32) (unreachable))
-)`
+	s, _ := readSuite("guests.json")
+	var module []byte
+	for _, c := range s.Cases {
+		if c.Name == "a guest without room for the result of an import, which stays usable" {
+			module = must(hex.DecodeString(c.WASM))
+		}
+	}
 	b := new(back)
-	in, err := wasmhost.Instantiate(ctx, withInfo(wat, probe, probeInfo), b)
+	in, err := wasmhost.Instantiate(ctx, module, b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -413,85 +401,8 @@ func TestBusy(t *testing.T) {
 	if b.export, err = in.Export(probe); err != nil {
 		t.Fatal(err)
 	}
-	var out laze.Arena
-	_, err = b.export.Call(ctx, 0, []laze.Arg{{Kind: laze.ArgText, Bytes: []byte("hi")}}, &laze.Call{Out: &out})
-	if err == nil || !strings.Contains(err.Error(), "busy") {
+	_, err = laze.Call(ctx, lazetest.Arena(), b.export, 0, []laze.Arg{must(lazetest.Arena().NewString("hi")).Arg()})
+	if err == nil || err.Error() != "busy" {
 		t.Errorf("%v, want busy", err)
-	}
-}
-
-// A guest whose cabi_realloc calls an import as it allocates, while the host serves one, fails busy.
-func TestBusyInRealloc(t *testing.T) {
-	ctx := context.Background()
-	wat := `(module
-  (import "example:abi/probe" "echo" (func $echo (param i32 i32 i32)))
-  (memory (export "memory") 1)
-  (func (export "cabi_realloc") (param $old i32) (param $size i32) (param $align i32) (param $new i32) (result i32)
-    (if (i32.eqz (local.get $old)) (then (call $echo (i32.const 0) (i32.const 0) (i32.const 16))))
-    (i32.const 1024))
-  (func (export "example:abi/probe#echo") (param i32 i32) (result i32) (unreachable))
-  (func (export "example:abi/probe#point") (result i32) (call $echo (i32.const 0) (i32.const 0) (i32.const 16)) (i32.const 16))
-)`
-	in, err := wasmhost.Instantiate(ctx, withInfo(wat, probe, probeInfo), echo{probe})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer in.Close(ctx)
-	export, err := in.Export(probe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out laze.Arena
-	if _, err := export.Call(ctx, 1, nil, &laze.Call{Out: &out}); err == nil || !strings.Contains(err.Error(), "busy") {
-		t.Errorf("%v, want busy", err)
-	}
-}
-
-// An argument that is not valid fails before the guest holds a buffer of the call, so any number of
-// such calls leaves the guest as it was.
-func TestRefusedArgumentsLeaveNoBuffer(t *testing.T) {
-	ctx := context.Background()
-	doc := `{"$schema":"laze:schema","$package":"example:two","flag":{"$type":"record","on":"bool"},` +
-		`"two":{"$type":"interface","f":{"$type":"func","params":{"text":"string","flag":"flag"}}}}`
-	x, _ := must(lazetest.Build(doc, lazetest.NoDocuments)).Interface("two")
-	// The guest traps when it holds more buffers than its one call has.
-	wat := `(module
-  (memory (export "memory") 1)
-  (global $held (mut i32) (i32.const 0))
-  (func (export "cabi_realloc") (param $old i32) (param $size i32) (param $align i32) (param $new i32) (result i32)
-    (if (i32.eqz (local.get $new)) (then
-      (global.set $held (i32.add (global.get $held) (i32.const 0xffffffff)))
-      (return (i32.const 0))))
-    (global.set $held (i32.add (global.get $held) (i32.const 1)))
-    (if (i32.gt_u (global.get $held) (i32.const 2)) (then unreachable))
-    (i32.const 1024))
-  (func (export "example:two/two#f") (param i32 i32 i32 i32))
-)`
-	in, err := wasmhost.Instantiate(ctx, withInfo(wat, x, []funcInfo{{"example:two/two#f", "f", false}}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer in.Close(ctx)
-	export, err := in.Export(x)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out laze.Arena
-	call := func(on byte) error {
-		mem := laze.MakeArena([]byte{0, 0, 0, 0, 0, 0, 0, 0, on}, 9)
-		args := []laze.Arg{{Kind: laze.ArgText, Bytes: []byte("hi")}, {Kind: laze.ArgValue, Value: laze.View{Arena: &mem, Offset: laze.Reserved}}}
-		_, err := export.Call(ctx, 0, args, &laze.Call{Out: &out})
-		return err
-	}
-	for range 3 {
-		var e *laze.CallError
-		if err := call(2); !errors.As(err, &e) || err.Error() != "call_failed: an argument is not valid: bad_bool at offset 8" {
-			t.Errorf("%v", err)
-		}
-	}
-	for range 3 {
-		if err := call(1); err != nil {
-			t.Error(err)
-		}
 	}
 }

@@ -21,7 +21,7 @@ var file []byte
 // Compiled is this package, compiled and linked to its imports.
 var Compiled = laze.Link(file, nil)
 
-// The declared types, as lazejson.Codec's Unmarshal(TypeX, in, a) takes them.
+// The declared types, as laze.Value and lazeprogram's Rules take them.
 var (
 	TypeKeys = laze.Type{Linked: &Compiled, Index: 0}
 )
@@ -35,10 +35,13 @@ func NewKeys(a *laze.Arena) (Keys, error) {
 	return Keys{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Keys) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the Keys that x holds.
+func (Keys) WRAP(x laze.Arg) Keys { return Keys{VIEW: x.View()} }
 
 func (x Keys) B() BoolUint8Map     { return BoolUint8Map{L: x.VIEW.List(0)} }
 func (x Keys) SetB(v BoolUint8Map) { x.VIEW.PutList(0, v.L) }
@@ -78,6 +81,14 @@ func (x Keys) SetR(v StringKeysRItem1Map) { x.VIEW.PutList(88, v.L) }
 
 // BoolUint8Map is a map of bool to uint8: the handle of its entries, which a field of its type is set to.
 type BoolUint8Map struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x BoolUint8Map) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 1}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the BoolUint8Map that x holds.
+func (BoolUint8Map) WRAP(x laze.Arg) BoolUint8Map { return BoolUint8Map{L: x.List()} }
 
 // Len returns the number of entries. At returns entry i, and panics if i is out of range.
 func (x BoolUint8Map) Len() uint32                { return x.L.Len() }
@@ -130,8 +141,7 @@ func (x BoolUint8Entry) SetValue(v uint8) { x.VIEW.PutU8(1, v) }
 // BuildBoolUint8Map starts a builder of a map of bool to uint8.
 func BuildBoolUint8Map(a *laze.Arena) BoolUint8MapBuilder { return BoolUint8MapBuilder{a.Build(2, 1)} }
 
-// BoolUint8MapBuilder builds a map as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its map, and Discard ends one without, or does nothing after Finish.
+// BoolUint8MapBuilder builds a map as laze.Builder does. Builders nest last in, first out.
 type BoolUint8MapBuilder struct{ b laze.Builder }
 
 // Set stages the entry k: v. Of entries with equal keys Finish keeps the last.
@@ -149,10 +159,17 @@ func (b *BoolUint8MapBuilder) Finish() (BoolUint8Map, error) {
 	l, err := b.b.FinishMap(laze.KeyU8)
 	return BoolUint8Map{L: l}, err
 }
-func (b *BoolUint8MapBuilder) Discard() { b.b.Discard() }
 
 // Int8Uint8Map is a map of int8 to uint8: the handle of its entries, which a field of its type is set to.
 type Int8Uint8Map struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x Int8Uint8Map) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 3}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the Int8Uint8Map that x holds.
+func (Int8Uint8Map) WRAP(x laze.Arg) Int8Uint8Map { return Int8Uint8Map{L: x.List()} }
 
 // Len returns the number of entries. At returns entry i, and panics if i is out of range.
 func (x Int8Uint8Map) Len() uint32                { return x.L.Len() }
@@ -205,8 +222,7 @@ func (x Int8Uint8Entry) SetValue(v uint8) { x.VIEW.PutU8(1, v) }
 // BuildInt8Uint8Map starts a builder of a map of int8 to uint8.
 func BuildInt8Uint8Map(a *laze.Arena) Int8Uint8MapBuilder { return Int8Uint8MapBuilder{a.Build(2, 1)} }
 
-// Int8Uint8MapBuilder builds a map as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its map, and Discard ends one without, or does nothing after Finish.
+// Int8Uint8MapBuilder builds a map as laze.Builder does. Builders nest last in, first out.
 type Int8Uint8MapBuilder struct{ b laze.Builder }
 
 // Set stages the entry k: v. Of entries with equal keys Finish keeps the last.
@@ -224,10 +240,17 @@ func (b *Int8Uint8MapBuilder) Finish() (Int8Uint8Map, error) {
 	l, err := b.b.FinishMap(laze.KeyS8)
 	return Int8Uint8Map{L: l}, err
 }
-func (b *Int8Uint8MapBuilder) Discard() { b.b.Discard() }
 
 // Uint8Uint8Map is a map of uint8 to uint8: the handle of its entries, which a field of its type is set to.
 type Uint8Uint8Map struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x Uint8Uint8Map) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 5}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the Uint8Uint8Map that x holds.
+func (Uint8Uint8Map) WRAP(x laze.Arg) Uint8Uint8Map { return Uint8Uint8Map{L: x.List()} }
 
 // Len returns the number of entries. At returns entry i, and panics if i is out of range.
 func (x Uint8Uint8Map) Len() uint32                 { return x.L.Len() }
@@ -282,8 +305,7 @@ func BuildUint8Uint8Map(a *laze.Arena) Uint8Uint8MapBuilder {
 	return Uint8Uint8MapBuilder{a.Build(2, 1)}
 }
 
-// Uint8Uint8MapBuilder builds a map as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its map, and Discard ends one without, or does nothing after Finish.
+// Uint8Uint8MapBuilder builds a map as laze.Builder does. Builders nest last in, first out.
 type Uint8Uint8MapBuilder struct{ b laze.Builder }
 
 // Set stages the entry k: v. Of entries with equal keys Finish keeps the last.
@@ -301,10 +323,17 @@ func (b *Uint8Uint8MapBuilder) Finish() (Uint8Uint8Map, error) {
 	l, err := b.b.FinishMap(laze.KeyU8)
 	return Uint8Uint8Map{L: l}, err
 }
-func (b *Uint8Uint8MapBuilder) Discard() { b.b.Discard() }
 
 // Int16Uint8Map is a map of int16 to uint8: the handle of its entries, which a field of its type is set to.
 type Int16Uint8Map struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x Int16Uint8Map) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 7}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the Int16Uint8Map that x holds.
+func (Int16Uint8Map) WRAP(x laze.Arg) Int16Uint8Map { return Int16Uint8Map{L: x.List()} }
 
 // Len returns the number of entries. At returns entry i, and panics if i is out of range.
 func (x Int16Uint8Map) Len() uint32                 { return x.L.Len() }
@@ -359,8 +388,7 @@ func BuildInt16Uint8Map(a *laze.Arena) Int16Uint8MapBuilder {
 	return Int16Uint8MapBuilder{a.Build(4, 2)}
 }
 
-// Int16Uint8MapBuilder builds a map as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its map, and Discard ends one without, or does nothing after Finish.
+// Int16Uint8MapBuilder builds a map as laze.Builder does. Builders nest last in, first out.
 type Int16Uint8MapBuilder struct{ b laze.Builder }
 
 // Set stages the entry k: v. Of entries with equal keys Finish keeps the last.
@@ -378,10 +406,17 @@ func (b *Int16Uint8MapBuilder) Finish() (Int16Uint8Map, error) {
 	l, err := b.b.FinishMap(laze.KeyS16)
 	return Int16Uint8Map{L: l}, err
 }
-func (b *Int16Uint8MapBuilder) Discard() { b.b.Discard() }
 
 // Uint16Uint8Map is a map of uint16 to uint8: the handle of its entries, which a field of its type is set to.
 type Uint16Uint8Map struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x Uint16Uint8Map) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 9}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the Uint16Uint8Map that x holds.
+func (Uint16Uint8Map) WRAP(x laze.Arg) Uint16Uint8Map { return Uint16Uint8Map{L: x.List()} }
 
 // Len returns the number of entries. At returns entry i, and panics if i is out of range.
 func (x Uint16Uint8Map) Len() uint32                  { return x.L.Len() }
@@ -436,8 +471,7 @@ func BuildUint16Uint8Map(a *laze.Arena) Uint16Uint8MapBuilder {
 	return Uint16Uint8MapBuilder{a.Build(4, 2)}
 }
 
-// Uint16Uint8MapBuilder builds a map as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its map, and Discard ends one without, or does nothing after Finish.
+// Uint16Uint8MapBuilder builds a map as laze.Builder does. Builders nest last in, first out.
 type Uint16Uint8MapBuilder struct{ b laze.Builder }
 
 // Set stages the entry k: v. Of entries with equal keys Finish keeps the last.
@@ -455,10 +489,17 @@ func (b *Uint16Uint8MapBuilder) Finish() (Uint16Uint8Map, error) {
 	l, err := b.b.FinishMap(laze.KeyU16)
 	return Uint16Uint8Map{L: l}, err
 }
-func (b *Uint16Uint8MapBuilder) Discard() { b.b.Discard() }
 
 // Int32Uint8Map is a map of int32 to uint8: the handle of its entries, which a field of its type is set to.
 type Int32Uint8Map struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x Int32Uint8Map) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 11}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the Int32Uint8Map that x holds.
+func (Int32Uint8Map) WRAP(x laze.Arg) Int32Uint8Map { return Int32Uint8Map{L: x.List()} }
 
 // Len returns the number of entries. At returns entry i, and panics if i is out of range.
 func (x Int32Uint8Map) Len() uint32                 { return x.L.Len() }
@@ -513,8 +554,7 @@ func BuildInt32Uint8Map(a *laze.Arena) Int32Uint8MapBuilder {
 	return Int32Uint8MapBuilder{a.Build(8, 4)}
 }
 
-// Int32Uint8MapBuilder builds a map as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its map, and Discard ends one without, or does nothing after Finish.
+// Int32Uint8MapBuilder builds a map as laze.Builder does. Builders nest last in, first out.
 type Int32Uint8MapBuilder struct{ b laze.Builder }
 
 // Set stages the entry k: v. Of entries with equal keys Finish keeps the last.
@@ -532,10 +572,17 @@ func (b *Int32Uint8MapBuilder) Finish() (Int32Uint8Map, error) {
 	l, err := b.b.FinishMap(laze.KeyS32)
 	return Int32Uint8Map{L: l}, err
 }
-func (b *Int32Uint8MapBuilder) Discard() { b.b.Discard() }
 
 // Uint32Uint8Map is a map of uint32 to uint8: the handle of its entries, which a field of its type is set to.
 type Uint32Uint8Map struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x Uint32Uint8Map) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 13}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the Uint32Uint8Map that x holds.
+func (Uint32Uint8Map) WRAP(x laze.Arg) Uint32Uint8Map { return Uint32Uint8Map{L: x.List()} }
 
 // Len returns the number of entries. At returns entry i, and panics if i is out of range.
 func (x Uint32Uint8Map) Len() uint32                  { return x.L.Len() }
@@ -590,8 +637,7 @@ func BuildUint32Uint8Map(a *laze.Arena) Uint32Uint8MapBuilder {
 	return Uint32Uint8MapBuilder{a.Build(8, 4)}
 }
 
-// Uint32Uint8MapBuilder builds a map as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its map, and Discard ends one without, or does nothing after Finish.
+// Uint32Uint8MapBuilder builds a map as laze.Builder does. Builders nest last in, first out.
 type Uint32Uint8MapBuilder struct{ b laze.Builder }
 
 // Set stages the entry k: v. Of entries with equal keys Finish keeps the last.
@@ -609,10 +655,17 @@ func (b *Uint32Uint8MapBuilder) Finish() (Uint32Uint8Map, error) {
 	l, err := b.b.FinishMap(laze.KeyU32)
 	return Uint32Uint8Map{L: l}, err
 }
-func (b *Uint32Uint8MapBuilder) Discard() { b.b.Discard() }
 
 // Int64Uint8Map is a map of int64 to uint8: the handle of its entries, which a field of its type is set to.
 type Int64Uint8Map struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x Int64Uint8Map) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 15}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the Int64Uint8Map that x holds.
+func (Int64Uint8Map) WRAP(x laze.Arg) Int64Uint8Map { return Int64Uint8Map{L: x.List()} }
 
 // Len returns the number of entries. At returns entry i, and panics if i is out of range.
 func (x Int64Uint8Map) Len() uint32                 { return x.L.Len() }
@@ -667,8 +720,7 @@ func BuildInt64Uint8Map(a *laze.Arena) Int64Uint8MapBuilder {
 	return Int64Uint8MapBuilder{a.Build(16, 8)}
 }
 
-// Int64Uint8MapBuilder builds a map as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its map, and Discard ends one without, or does nothing after Finish.
+// Int64Uint8MapBuilder builds a map as laze.Builder does. Builders nest last in, first out.
 type Int64Uint8MapBuilder struct{ b laze.Builder }
 
 // Set stages the entry k: v. Of entries with equal keys Finish keeps the last.
@@ -686,10 +738,17 @@ func (b *Int64Uint8MapBuilder) Finish() (Int64Uint8Map, error) {
 	l, err := b.b.FinishMap(laze.KeyS64)
 	return Int64Uint8Map{L: l}, err
 }
-func (b *Int64Uint8MapBuilder) Discard() { b.b.Discard() }
 
 // Uint64Uint8Map is a map of uint64 to uint8: the handle of its entries, which a field of its type is set to.
 type Uint64Uint8Map struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x Uint64Uint8Map) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 17}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the Uint64Uint8Map that x holds.
+func (Uint64Uint8Map) WRAP(x laze.Arg) Uint64Uint8Map { return Uint64Uint8Map{L: x.List()} }
 
 // Len returns the number of entries. At returns entry i, and panics if i is out of range.
 func (x Uint64Uint8Map) Len() uint32 { return x.L.Len() }
@@ -746,8 +805,7 @@ func BuildUint64Uint8Map(a *laze.Arena) Uint64Uint8MapBuilder {
 	return Uint64Uint8MapBuilder{a.Build(16, 8)}
 }
 
-// Uint64Uint8MapBuilder builds a map as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its map, and Discard ends one without, or does nothing after Finish.
+// Uint64Uint8MapBuilder builds a map as laze.Builder does. Builders nest last in, first out.
 type Uint64Uint8MapBuilder struct{ b laze.Builder }
 
 // Set stages the entry k: v. Of entries with equal keys Finish keeps the last.
@@ -765,10 +823,17 @@ func (b *Uint64Uint8MapBuilder) Finish() (Uint64Uint8Map, error) {
 	l, err := b.b.FinishMap(laze.KeyU64)
 	return Uint64Uint8Map{L: l}, err
 }
-func (b *Uint64Uint8MapBuilder) Discard() { b.b.Discard() }
 
 // RuneUint8Map is a map of rune to uint8: the handle of its entries, which a field of its type is set to.
 type RuneUint8Map struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x RuneUint8Map) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 19}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the RuneUint8Map that x holds.
+func (RuneUint8Map) WRAP(x laze.Arg) RuneUint8Map { return RuneUint8Map{L: x.List()} }
 
 // Len returns the number of entries. At returns entry i, and panics if i is out of range.
 func (x RuneUint8Map) Len() uint32                { return x.L.Len() }
@@ -821,8 +886,7 @@ func (x RuneUint8Entry) SetValue(v uint8) { x.VIEW.PutU8(4, v) }
 // BuildRuneUint8Map starts a builder of a map of rune to uint8.
 func BuildRuneUint8Map(a *laze.Arena) RuneUint8MapBuilder { return RuneUint8MapBuilder{a.Build(8, 4)} }
 
-// RuneUint8MapBuilder builds a map as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its map, and Discard ends one without, or does nothing after Finish.
+// RuneUint8MapBuilder builds a map as laze.Builder does. Builders nest last in, first out.
 type RuneUint8MapBuilder struct{ b laze.Builder }
 
 // Set stages the entry k: v. Of entries with equal keys Finish keeps the last.
@@ -840,10 +904,17 @@ func (b *RuneUint8MapBuilder) Finish() (RuneUint8Map, error) {
 	l, err := b.b.FinishMap(laze.KeyU32)
 	return RuneUint8Map{L: l}, err
 }
-func (b *RuneUint8MapBuilder) Discard() { b.b.Discard() }
 
 // StringUint8Map is a map of laze.String to uint8: the handle of its entries, which a field of its type is set to.
 type StringUint8Map struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x StringUint8Map) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 21}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the StringUint8Map that x holds.
+func (StringUint8Map) WRAP(x laze.Arg) StringUint8Map { return StringUint8Map{L: x.List()} }
 
 // Len returns the number of entries. At returns entry i, and panics if i is out of range.
 func (x StringUint8Map) Len() uint32 { return x.L.Len() }
@@ -900,8 +971,7 @@ func BuildStringUint8Map(a *laze.Arena) StringUint8MapBuilder {
 	return StringUint8MapBuilder{a.Build(12, 4)}
 }
 
-// StringUint8MapBuilder builds a map as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its map, and Discard ends one without, or does nothing after Finish.
+// StringUint8MapBuilder builds a map as laze.Builder does. Builders nest last in, first out.
 type StringUint8MapBuilder struct{ b laze.Builder }
 
 // Set stages the entry k: v. Of entries with equal keys Finish keeps the last.
@@ -923,10 +993,19 @@ func (b *StringUint8MapBuilder) Finish() (StringUint8Map, error) {
 	l, err := b.b.FinishMap(laze.KeyString)
 	return StringUint8Map{L: l}, err
 }
-func (b *StringUint8MapBuilder) Discard() { b.b.Discard() }
 
 // StringKeysRItem1Map is a map of laze.String to KeysRItem1: the handle of its entries, which a field of its type is set to.
 type StringKeysRItem1Map struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x StringKeysRItem1Map) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 23}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the StringKeysRItem1Map that x holds.
+func (StringKeysRItem1Map) WRAP(x laze.Arg) StringKeysRItem1Map {
+	return StringKeysRItem1Map{L: x.List()}
+}
 
 // Len returns the number of entries. At returns entry i, and panics if i is out of range.
 func (x StringKeysRItem1Map) Len() uint32 { return x.L.Len() }
@@ -982,8 +1061,7 @@ func BuildStringKeysRItem1Map(a *laze.Arena) StringKeysRItem1MapBuilder {
 	return StringKeysRItem1MapBuilder{a.Build(12, 4)}
 }
 
-// StringKeysRItem1MapBuilder builds a map as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its map, and Discard ends one without, or does nothing after Finish.
+// StringKeysRItem1MapBuilder builds a map as laze.Builder does. Builders nest last in, first out.
 type StringKeysRItem1MapBuilder struct{ b laze.Builder }
 
 // Insert stages the entry of key k with a zero value and returns the value. Of entries with
@@ -1005,15 +1083,23 @@ func (b *StringKeysRItem1MapBuilder) Finish() (StringKeysRItem1Map, error) {
 	l, err := b.b.FinishMap(laze.KeyString)
 	return StringKeysRItem1Map{L: l}, err
 }
-func (b *StringKeysRItem1MapBuilder) Discard() { b.b.Discard() }
 
 // KeysRItem1 is a view of the record "keys.r[].1".
 type KeysRItem1 struct{ VIEW laze.View }
 
-// VALUE returns x as a value of its type.
-func (x KeysRItem1) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 25}, View: x.VIEW}
+// NewKeysRItem1 allocates a zero KeysRItem1.
+func NewKeysRItem1(a *laze.Arena) (KeysRItem1, error) {
+	v, err := a.New(1, 1)
+	return KeysRItem1{VIEW: v}, err
 }
+
+// VALUE returns x with its type.
+func (x KeysRItem1) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 25}, Arg: x.VIEW.Arg()}
+}
+
+// WRAP returns the KeysRItem1 that x holds.
+func (KeysRItem1) WRAP(x laze.Arg) KeysRItem1 { return KeysRItem1{VIEW: x.View()} }
 
 func (x KeysRItem1) N() uint8     { return x.VIEW.U8(0) }
 func (x KeysRItem1) SetN(v uint8) { x.VIEW.PutU8(0, v) }

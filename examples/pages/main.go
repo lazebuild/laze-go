@@ -28,23 +28,28 @@ func main() {
 
 func run(ctx context.Context) error {
 	// Once, for each version of the templates.
-	set, err := lazeprogram.LoadSet(file, &pages.Compiled)
+	packages, err := lazeprogram.Load(&pages.Compiled)
 	if err != nil {
 		return err
 	}
-	instance, err := lazeprogram.Instantiate(ctx, set)
+	set, err := packages.LoadSet(file)
+	if err != nil {
+		return err
+	}
+	// Values that the set imports would need an arena with memory to work in. This set imports none.
+	instance, err := lazeprogram.Instantiate(ctx, new(laze.Arena), set)
 	if err != nil {
 		return err
 	}
 	export, _ := instance.Export("pages")
-	client, err := pages.NewPagesClient(export)
+	site, err := pages.NewPages(export)
 	if err != nil {
 		return err
 	}
 
-	// For each request.
-	var arena laze.Arena
-	reply, err := hello.NewReply(&arena)
+	// For each request, whose goroutine has an arena of its own.
+	arena := laze.NewArena(make([]byte, 64<<10), 5<<20)
+	reply, err := hello.NewReply(arena)
 	if err != nil {
 		return err
 	}
@@ -53,9 +58,9 @@ func run(ctx context.Context) error {
 		return err
 	}
 	reply.SetGreeting(greeting)
-	reports := laze.ValuesFunc(func(v laze.View) error {
-		log.Print(lazehtml.Report{VIEW: v})
+	reports := laze.ValuesFunc(func(r lazehtml.Report) error {
+		log.Print(r)
 		return nil
 	})
-	return client.Home(ctx, reply, os.Stdout, reports, &laze.Call{Out: new(laze.Arena)})
+	return site.Home(ctx, arena, reply, os.Stdout, reports)
 }

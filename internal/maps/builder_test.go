@@ -108,7 +108,7 @@ var fields = []field{
 // checkBuilt builds Keys from ops by builders and by decoding the last-wins JSON, and checks their
 // copies are equal bytes and valid.
 func checkBuilt(t *testing.T, ops []op) {
-	a := new(laze.Arena)
+	a := lazetest.Arena()
 	built := lazetest.Must(NewKeys(a))
 	var doc bytes.Buffer
 	doc.WriteByte('{')
@@ -120,15 +120,15 @@ func checkBuilt(t *testing.T, ops []op) {
 		doc.WriteString(`"` + f.name + `":` + f.text(ops))
 	}
 	doc.WriteByte('}')
-	decoded, err := new(lazejson.Codec).Unmarshal(TypeKeys, doc.Bytes(), new(laze.Arena))
+	decoded, err := lazejson.Decode(lazetest.Arena(), TypeKeys, bytes.NewReader(doc.Bytes()))
 	if err != nil {
 		t.Fatalf("%s: %v", doc.Bytes(), err)
 	}
-	if _, err := laze.Validate(new(laze.Arena), built.VALUE()); err != nil {
+	if err := laze.Validate(lazetest.Arena(), built); err != nil {
 		t.Fatalf("built: %v", err)
 	}
-	want := lazetest.Must(laze.Copy(new(laze.Arena), decoded)).View.Arena.Bytes()
-	if got := lazetest.Must(laze.Copy(new(laze.Arena), built.VALUE())).View.Arena.Bytes(); !bytes.Equal(got, want) {
+	want := lazetest.Must(lazetest.Copy(lazetest.Arena(), decoded)).Arg.Arena.Bytes()
+	if got := lazetest.Must(lazetest.Copy(lazetest.Arena(), built.VALUE())).Arg.Arena.Bytes(); !bytes.Equal(got, want) {
 		t.Fatalf("ops %v: built differs from decoding %s", ops, doc.Bytes())
 	}
 }
@@ -166,7 +166,7 @@ func FuzzBuilder(f *testing.F) {
 
 // TestBuilderMapRepeat drops an entry with a view value, whole, to a repeated key.
 func TestBuilderMapRepeat(t *testing.T) {
-	a := new(laze.Arena)
+	a := lazetest.Arena()
 	x := lazetest.Must(NewKeys(a))
 	b := BuildStringKeysRItem1Map(a)
 	lazetest.Must(b.Insert("b")).SetN(1)
@@ -183,7 +183,7 @@ func TestBuilderMapRepeat(t *testing.T) {
 }
 
 func TestBuilderMapAllocs(t *testing.T) {
-	a := new(laze.Arena)
+	a := lazetest.Arena()
 	run := func() {
 		a.Reset()
 		x, _ := NewKeys(a)
@@ -218,7 +218,7 @@ func BenchmarkMap10k(b *testing.B) {
 		doc.WriteString(`"` + k + `":` + strconv.Itoa(i%256))
 	}
 	doc.WriteString(`}}`)
-	a := new(laze.Arena)
+	a := lazetest.Arena()
 	b.Run("builder", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
@@ -234,10 +234,9 @@ func BenchmarkMap10k(b *testing.B) {
 	})
 	b.Run("decode", func(b *testing.B) {
 		b.ReportAllocs()
-		var c lazejson.Codec
 		for b.Loop() {
 			a.Reset()
-			if _, err := c.Unmarshal(TypeKeys, doc.Bytes(), a); err != nil {
+			if _, err := lazejson.Decode(a, TypeKeys, bytes.NewReader(doc.Bytes())); err != nil {
 				b.Fatal(err)
 			}
 		}

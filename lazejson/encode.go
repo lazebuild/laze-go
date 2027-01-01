@@ -12,6 +12,7 @@ import (
 	htmlescape "laze.build/laze/internal/escape"
 	"laze.build/laze/internal/jsonnum"
 	"laze.build/laze/internal/layout"
+	"laze.build/laze/internal/offsets"
 	"laze.build/laze/internal/order"
 	meta "laze.build/laze/internal/schema"
 )
@@ -25,6 +26,8 @@ const (
 	encRecord // and tagged variants
 	encCased
 	encMap // and entries lists
+	encFlags
+	encRoot // the value, before it starts
 )
 
 // encFrame is an open array or object being encoded.
@@ -33,7 +36,7 @@ type encFrame struct {
 	floor uint8  // the models' slots in use when it opened
 	ty    uint32 // the container's node; for a tagged variant, its payload record's, or none
 	off   uint32 // its inline part; a list or map's first element
-	i     uint32 // items or fields done
+	i     uint32 // items or fields done; Flags: flags passed
 	n     uint32 // items or fields in all
 	j     uint32 // Record: entries written of rest field i
 	aux   uint32 // List, Map: the element type. Record: the tagged variant, or none
@@ -41,136 +44,187 @@ type encFrame struct {
 	rest  uint32 // Record: the rest field, or none
 }
 
-// encoder is one Marshal call's state. Its frames are fixed and reused unzeroed, as clearing 2 KiB
-// per call would cost a small value's encode a quarter of its time.
-type encoder struct {
-	t   models
-	mem []byte
-	out []byte
-	// out is given up once it holds hold bytes: to w, or if w is nil to n, which counts it.
-	hold int
-	w    io.Writer
-	// err is w's error, and piece the buffer that out is when w is not nil.
-	err   error
-	piece []byte
-	// html writes strings through the script escapes (Encoder). count, with it, writes each string
-	// as "" and counts the strings' text in n.
-	html, count bool
-	n           uint64
-	// free is where an entries list's keys sort, and work, if not nil, the arena whose free space
-	// free is, grown when it is short.
-	free   []byte
-	work   *arena.Arena
-	frames [maxDepth]encFrame
-	depth  uint32
-}
-
-// countAt and pieceAt are the output held before it is given up, when it is counted and when it is
-// written.
 const (
-	countAt = 64
-	pieceAt = 4 << 10
+	// tokens is more than the bytes that a step appends to the text beside the strings that wait for room: numbers,
+	// punctuation, and a key and a value of at most 21 bytes each.
+	tokens = 64
+	// spillSize is the least room that the text is written to. A caller's slice with less gets it from the spill.
+	spillSize = 2 * tokens
 )
 
-// chunk is how much of a string or of base64 bytes is written at a time, a multiple of 3 so that
-// base64 pads only its end.
-const chunk = 3 << 8
+// An Encoder encodes one valid value as compact JSON. Reset starts it, and it is then an io.Reader of the text, for
+// what takes one, and for a program that sends the text when it can. Marshal writes the text to an io.Writer.
+//
+// Until its end, the encoder keeps its working state in the arena's free bytes: 149 bytes, 36 for each level of
+// the value, and what Marshal says of a list of entries. It adds nothing to the arena's values. Code that adds
+// values to the arena meanwhile is fine. What else works in the arena meanwhile, such as a Decoder, has to end
+// before the next Read. The encoder gives back what it took when Read returns an error, such as io.EOF. One that is
+// given up before that keeps it until the arena is reset.
+type Encoder struct {
+	// HTML makes the text safe in the script of an HTML page, as MarshalHTML does. Set it after Reset.
+	HTML bool
 
-// write encodes the value at v of type t to w, sorting in work's free space. It returns a failure's
-// code, or w's error.
-func (e *encoder) write(t laze.Type, v laze.View, w io.Writer, work *arena.Arena) (code, error) {
-	e.w, e.err = w, nil
-	out, c := e.encode(t, v, e.piece[:0], nil, work)
-	if c == 0 {
-		e.give(out)
-	}
-	err := e.err
-	e.piece, e.w, e.err = out[:0], nil, nil
-	return c, err
+	a     *arena.Arena // nil once the encoder has given back what it took
+	out   []byte       // what a Read has written, whose capacity is fixed
+	short *[21]byte    // the text of a key or a character that the value doesn't have as a string
+	t     models
+	v     laze.Value
+	mem   []byte // the block of the value's arena
+	fr    encFrame
+	depth uint32 // the open frames, and 1 before the value starts
+	rest  []byte // what the open string still has to write
+	then  []byte // the string that follows the open one, if queued
+	last  byte   // the last byte of the text before out
+	open  bool   // whether a string is open, which the text had no room for
+	colon bool   // whether the open string is a key
+	keyed bool   // whether the member that the frame is at has its key
+	// queued is whether then follows. b64 is whether the open string is the base64 of rest in the alphabet.
+	queued, b64 bool
+	alphabet    meta.Base64
+	code        code // why the encode fails once the open string is written
+	meter       meter
+	err         error
+	sent        int64  // how much of the text is before out
+	spill       []byte // spillSize bytes at the end of the arena, for a Read with less room
+	left        []byte // what the spill has that no Read has taken
+	end         uint32 // the arena's End before the encoder
 }
 
-// give writes b to w, unless w has failed.
-func (e *encoder) give(b []byte) {
-	if e.err != nil {
+// Reset starts e on the text of v, such as order.VALUE(), and works in a.
+func (e *Encoder) Reset(a *laze.Arena, v laze.Value) {
+	in := (*arena.Arena)(a)
+	// Each field but t, which the root resets, is set. Clearing the encoder through its pointer takes longer.
+	e.HTML, e.a, e.out, e.last, e.sent, e.spill, e.left, e.short, e.v, e.mem = false, in, nil, 0, 0, nil, nil, nil, v, nil
+	e.fr, e.depth, e.rest, e.then, e.open, e.colon, e.keyed = encFrame{op: encRoot}, 1, nil, nil, false, false, false
+	e.queued, e.b64, e.alphabet, e.code, e.meter, e.err, e.end = false, false, 0, 0, meter{}, nil, in.End()
+	if v.Arg.Arena != nil {
+		e.mem = (*arena.Arena)(v.Arg.Arena).Buf()
+	}
+	free := in.Free()
+	at := len(free) - spillSize - 21
+	if at < 0 {
+		e.err = &Error{codeTooLarge.String(), 0}
 		return
 	}
-	n, err := e.w.Write(b)
-	if err == nil && n < len(b) {
-		err = io.ErrShortWrite
-	}
-	e.err = err
+	e.spill, e.short = free[at:][:spillSize], (*[21]byte)(free[at+spillSize:])
+	in.SetEnd(e.end - spillSize - 21)
 }
 
-// encode appends the value at v of type t to out, and returns out as far as it got and a failure's
-// code. It sorts in free, and grows work's free space when free is short if work is not nil.
-func (e *encoder) encode(t laze.Type, v laze.View, out, free []byte, work *arena.Arena) ([]byte, code) {
-	e.t.reset(t.Linked)
-	e.mem, e.out, e.free, e.work, e.depth = v.Arena.Bytes(), out, free, work, 0
-	switch {
-	case e.w != nil:
-		e.hold = pieceAt
-	case e.count:
-		e.hold = countAt
-	default:
-		e.hold = math.MaxInt
+// Read writes the next piece of the text to p, as much as surely fits and at most 4 KiB, so it may be up to 64 bytes
+// less than p. It pays for the piece before it returns, so the steps bound the work of a Read. Only a p of less than
+// 128 bytes gets a copy. After the text, Read returns io.EOF, or what the encode fails with: an *Error, whose Offset is
+// the length of the text that was read, or laze.ErrCostLimit if the arena has too few steps.
+func (e *Encoder) Read(p []byte) (n int, err error) {
+	if len(e.left) == 0 && len(p) >= spillSize {
+		n = e.fill(p[:min(len(p), pieceSize)])
+	} else {
+		if len(e.left) == 0 && len(p) > 0 {
+			e.left = e.spill[:e.fill(e.spill)]
+		}
+		n = copy(p, e.left)
+		e.left = e.left[n:]
 	}
-	c := e.run(e.t.chase(t.Index), v.Offset)
-	out = e.out
-	e.mem, e.out, e.free, e.work = nil, nil, nil, nil
-	return out, c
+	if n > 0 || e.err == nil {
+		return n, nil
+	}
+	if e.a != nil {
+		e.a.SetEnd(e.end)
+		e.a = nil
+	}
+	return 0, e.err
 }
 
-func (e *encoder) run(ty, off uint32) code {
-	if c := e.begin(e.node(ty), off); c != 0 {
-		return c
+// fill writes the next piece of the text to p, which has room for a step, and returns its length: 0 only if the
+// encode has ended.
+func (e *Encoder) fill(p []byte) int {
+	if e.err != nil {
+		return 0
 	}
-	for e.depth > 0 {
-		f := e.depth - 1
-		e.t.truncate(uint32(e.frames[f].floor))
+	e.out = p[:0:len(p)]
+	for e.err == nil && cap(e.out)-len(e.out) > tokens {
+		if e.open {
+			if e.more(); e.open {
+				break
+			}
+			continue
+		}
 		var c code
-		switch e.frames[f].op {
-		case encList:
-			c = e.listStep(f)
-		case encTuple:
-			c = e.tupleStep(f)
-		case encRecord:
-			c = e.recordStep(f)
-		case encCased:
-			c = e.casedStep(f)
-		case encMap:
-			c = e.mapStep(f)
+		switch {
+		case e.code != 0:
+			e.err = &Error{e.code.String(), e.sent + int64(len(e.out))}
+		case e.depth == 0:
+			e.err = io.EOF
+		case e.fr.op == encRoot:
+			e.depth = 0
+			c = e.root(e.node(e.t.reset(e.v.Type)), e.v.Arg)
+		default:
+			e.t.truncate(uint32(e.fr.floor))
+			switch e.fr.op { // A table of the steps would make the encoder escape.
+			case encList:
+				c = e.listStep()
+			case encTuple:
+				c = e.tupleStep()
+			case encRecord:
+				c = e.recordStep()
+			case encCased:
+				c = e.casedStep()
+			case encMap:
+				c = e.mapStep()
+			case encFlags:
+				c = e.flagsStep()
+			}
 		}
 		if c != 0 {
-			return c
-		}
-		if len(e.out) >= e.hold && !e.drop() {
-			return codeRefused
+			e.code = c
 		}
 	}
-	return 0
-}
-
-// drop writes or counts out and drops it, but its last byte, which comma reads. It reports false if w
-// has failed.
-func (e *encoder) drop() bool {
-	n := len(e.out) - 1
-	if e.w != nil {
-		e.give(e.out[:n])
-	} else {
-		e.n += uint64(n)
+	n := len(e.out)
+	if cap(e.out) != len(p) {
+		panic("lazejson: a step wrote more than tokens")
 	}
-	e.out[0] = e.out[n]
-	e.out = e.out[:1]
-	return e.err == nil
+	if e.sent += int64(n); !e.meter.pay(e.a, uint64(e.sent)) {
+		n, e.err = 0, laze.ErrCostLimit
+	}
+	if n > 0 {
+		e.last = p[n-1]
+	}
+	e.out = nil
+	return n
 }
 
-func (e *encoder) node(t uint32) node { return e.t.at(t) }
+// root is begin for the value x of node n, which has a place only if it passes by one.
+func (e *Encoder) root(n node, x laze.Arg) code {
+	ptr, length := x.List().Offset(), x.List().Len()
+	switch k := n.Kind(); {
+	case k == offsets.KindString:
+		e.meter.regions = uint64(length)
+		e.string(e.mem[ptr:][:length])
+		return 0
+	case isLeaf(k), k == offsets.KindFlags:
+		// A scalar is in no arena, and has its place on the stack.
+		at, ok := e.a.Push(8, 1)
+		if !ok {
+			return codeTooLarge
+		}
+		e.mem = e.a.Buf()
+		binary.LittleEndian.PutUint64(e.mem[at:], x.Bits)
+		return e.value(n, at)
+	case k == offsets.KindMap, k == offsets.KindList && n.Len() == 0:
+		return e.items(n, ptr, length)
+	case k == offsets.KindBox:
+		n = e.node(e.t.elem(n))
+	}
+	e.meter.regions = uint64(n.Size())
+	return e.begin(n, ptr)
+}
 
-func (e *encoder) u32(off uint32) uint32 { return binary.LittleEndian.Uint32(e.mem[off:]) }
+func (e *Encoder) node(t uint32) node { return e.t.at(t) }
 
-func (e *encoder) u64(off uint32) uint64 { return binary.LittleEndian.Uint64(e.mem[off:]) }
+func (e *Encoder) u32(off uint32) uint32 { return binary.LittleEndian.Uint32(e.mem[off:]) }
 
-func (e *encoder) uint(off, size uint32) uint64 {
+func (e *Encoder) u64(off uint32) uint64 { return binary.LittleEndian.Uint64(e.mem[off:]) }
+
+func (e *Encoder) uint(off, size uint32) uint64 {
 	switch size {
 	case 1:
 		return uint64(e.mem[off])
@@ -183,21 +237,22 @@ func (e *encoder) uint(off, size uint32) uint64 {
 }
 
 // disc returns the discriminant of the variant or result of node n at off.
-func (e *encoder) disc(n node, off uint32) uint32 { return uint32(e.uint(off, n.discSize())) }
+func (e *Encoder) disc(n node, off uint32) uint32 { return uint32(e.uint(off, n.DiscSize())) }
 
 // deref returns the node and offset that n at off reaches through boxes. A node that is no box is
 // the common case, kept small enough to inline.
-func (e *encoder) deref(n node, off uint32) (node, uint32) {
-	if n.kind() == meta.KindBox {
+func (e *Encoder) deref(n node, off uint32) (node, uint32) {
+	if n.Kind() == offsets.KindBox {
 		n, off = e.unbox(n, off)
 	}
 	return n, off
 }
 
-func (e *encoder) unbox(n node, off uint32) (node, uint32) {
+func (e *Encoder) unbox(n node, off uint32) (node, uint32) {
 	for range maxChain {
 		n, off = e.node(e.t.elem(n)), e.u32(off)
-		if n.kind() != meta.KindBox {
+		e.meter.regions += uint64(n.Size())
+		if n.Kind() != offsets.KindBox {
 			return n, off
 		}
 	}
@@ -207,14 +262,15 @@ func (e *encoder) unbox(n node, off uint32) (node, uint32) {
 // begin writes the value of type t at off, or opens it. Inside a some, a none or a payload-less
 // untagged case would write `null`, which decodes as the outer none, so it is unrepresentable.
 // Each hop crosses to another cell of mem or another type, so hops are bounded by both.
-func (e *encoder) begin(n node, off uint32) code {
+func (e *Encoder) begin(n node, off uint32) code {
 	some := false
 	for range len(e.mem) + maxChain {
-		switch n.kind() {
-		case meta.KindBox:
-			off = e.u32(off)
-		case meta.KindOption:
-			p, ok := off+n.payloadOffset(), e.mem[off] != 0
+		switch n.Kind() {
+		case offsets.KindBox:
+			n, off = e.unbox(n, off)
+			continue
+		case offsets.KindOption:
+			p, ok := off+n.Payload(), e.mem[off] != 0
 			if !ok && some {
 				return codeUnrepresentable
 			}
@@ -223,7 +279,7 @@ func (e *encoder) begin(n node, off uint32) code {
 				return 0
 			}
 			some, off = true, p
-		case meta.KindVariant:
+		case offsets.KindVariant:
 			if some && n.untagged() && e.t.caseTy(n, e.disc(n, off)) == none {
 				return codeUnrepresentable
 			}
@@ -237,93 +293,70 @@ func (e *encoder) begin(n node, off uint32) code {
 }
 
 // isLeaf reports whether k writes one token, a primitive or an enum's name.
-func isLeaf(k meta.Kind) bool { return k <= meta.KindString || k == meta.KindEnum }
+func isLeaf(k offsets.Kind) bool { return k <= offsets.KindString || k == offsets.KindEnum }
 
 // leaf writes the value of the leaf n at off.
-func (e *encoder) leaf(n node, off uint32) {
-	switch n.kind() {
-	case meta.KindBool:
+func (e *Encoder) leaf(n node, off uint32) {
+	switch n.Kind() {
+	case offsets.KindBool:
 		if e.mem[off] != 0 {
 			e.out = append(e.out, "true"...)
 		} else {
 			e.out = append(e.out, "false"...)
 		}
-	case meta.KindS8, meta.KindS16, meta.KindS32, meta.KindS64:
-		shift := 64 - 8*n.size()
-		x := int64(e.uint(off, n.size())<<shift) >> shift
+	case offsets.KindS8, offsets.KindS16, offsets.KindS32, offsets.KindS64:
+		shift := 64 - 8*n.Size()
+		x := int64(e.uint(off, n.Size())<<shift) >> shift
 		if x < 0 {
 			e.int(true, -uint64(x))
 		} else {
 			e.int(false, uint64(x))
 		}
-	case meta.KindU8, meta.KindU16, meta.KindU32, meta.KindU64:
-		e.int(false, e.uint(off, n.size()))
-	case meta.KindF32:
+	case offsets.KindU8, offsets.KindU16, offsets.KindU32, offsets.KindU64:
+		e.int(false, e.uint(off, n.Size()))
+	case offsets.KindF32:
 		e.float(float64(math.Float32frombits(e.u32(off))), 32)
-	case meta.KindF64:
+	case offsets.KindF64:
 		e.float(math.Float64frombits(e.u64(off)), 64)
-	case meta.KindChar:
-		var buf [utf8.UTFMax]byte
-		e.string(utf8.AppendRune(buf[:0], rune(e.u32(off))))
-	case meta.KindString:
+	case offsets.KindChar:
+		e.string(utf8.AppendRune(e.short[:0], rune(e.u32(off))))
+	case offsets.KindString:
 		e.string(e.str(off))
-	case meta.KindEnum:
-		e.string(n.name(uint32(e.uint(off, n.size()))))
+	case offsets.KindEnum:
+		e.string(n.name(uint32(e.uint(off, n.Size()))))
 	default:
 		panic("laze: not a leaf")
 	}
 }
 
-func (e *encoder) value(n node, off uint32) code {
+func (e *Encoder) value(n node, off uint32) code {
 	t := n.ty
-	if isLeaf(n.kind()) {
+	if isLeaf(n.Kind()) {
 		e.leaf(n, off)
 		return 0
 	}
-	switch k := n.kind(); k {
-	case meta.KindFlags:
-		e.flags(n, off)
-	case meta.KindList, meta.KindMap:
-		if k == meta.KindMap || n.entries() {
-			return e.openMap(n, t, off)
+	switch n.Kind() {
+	case offsets.KindFlags:
+		e.push('[', encFrame{op: encFlags, ty: t, off: off, n: n.nameCount()})
+	case offsets.KindList, offsets.KindMap:
+		if length := n.Len(); length > 0 {
+			return e.items(n, off, length)
 		}
-		ptr, length := off, n.len()
-		if length == 0 {
-			ptr, length = e.u32(off), e.u32(off+4)
-		}
-		if alphabet, ok := n.base64(); ok {
-			if e.count {
-				e.n += uint64(base64Encodings[alphabet].EncodedLen(int(length)))
-				e.out = append(e.out, '"', '"')
-				return 0
-			}
-			e.out = append(e.out, '"')
-			b := e.mem[ptr : ptr+length]
-			for e.w != nil && len(b) > chunk {
-				e.out = base64Encodings[alphabet].AppendEncode(e.out, b[:chunk])
-				if b = b[chunk:]; len(e.out) >= e.hold && !e.drop() {
-					return codeRefused
-				}
-			}
-			e.out = base64Encodings[alphabet].AppendEncode(e.out, b)
-			e.out = append(e.out, '"')
-			return 0
-		}
-		e.open('[', encFrame{op: encList, ty: t, off: ptr, n: length, aux: e.t.elem(n), skip: e.node(e.t.elem(n)).size()})
-	case meta.KindRecord:
-		e.open('{', encFrame{op: encRecord, ty: t, off: off, n: n.fieldCount(), aux: none, skip: none, rest: n.rest()})
-	case meta.KindTuple:
-		e.open('[', encFrame{op: encTuple, ty: t, off: off, n: n.fieldCount()})
-	case meta.KindVariant, meta.KindResult:
+		return e.items(n, e.u32(off), e.u32(off+4))
+	case offsets.KindRecord:
+		e.push('{', encFrame{op: encRecord, ty: t, off: off, n: n.FieldCount(), aux: none, skip: none, rest: n.rest()})
+	case offsets.KindTuple:
+		e.push('[', encFrame{op: encTuple, ty: t, off: off, n: n.FieldCount()})
+	case offsets.KindVariant, offsets.KindResult:
 		switch {
 		case n.untagged():
 			return e.untagged(n, off)
 		case n.tag() != nil:
 			return e.tagged(n, t, off)
 		}
-		e.open('{', encFrame{op: encCased, ty: t, off: off})
+		e.push('{', encFrame{op: encCased, ty: t, off: off})
 		e.key(n.name(e.disc(n, off)))
-	case meta.Kind(layout.NodeKindTrusted):
+	case offsets.Kind(layout.NodeKindTrusted):
 		return codeUnrepresentable
 	default:
 		panic("laze: option or box not followed")
@@ -331,124 +364,162 @@ func (e *encoder) value(n node, off uint32) code {
 	return 0
 }
 
-func (e *encoder) str(off uint32) []byte {
-	p := e.u32(off)
-	return e.mem[p : p+e.u32(off+4)]
+func (e *Encoder) str(off uint32) []byte {
+	p, n := e.u32(off), e.u32(off+4)
+	e.meter.regions += uint64(n)
+	return e.mem[p : p+n]
 }
 
-// open opens the frame f, a level of the value, so a valid value opens at most maxDepth.
-func (e *encoder) open(c byte, f encFrame) {
+// push opens the frame f, a level of the value, keeping its parent on the arena's stack.
+func (e *Encoder) push(c byte, f encFrame) {
 	e.out = append(e.out, c)
+	if p := &e.fr; e.depth > 0 {
+		b := e.a.PushFrame()
+		if b == nil {
+			e.code = codeTooLarge
+			return
+		}
+		b.Put(0, uint32(p.op)|uint32(p.floor)<<8)
+		b.Put(1, p.ty)
+		b.Put(2, p.off)
+		b.Put(3, p.i)
+		b.Put(4, p.n)
+		b.Put(5, p.j)
+		b.Put(6, p.aux)
+		b.Put(7, p.skip)
+		b.Put(8, p.rest)
+	}
 	f.floor = uint8(e.t.n)
-	e.frames[e.depth] = f
+	e.fr = f
 	e.depth++
 }
 
-func (e *encoder) close(c byte) code {
+// pop closes the open frame, and goes back to its parent.
+func (e *Encoder) pop(c byte) code {
 	e.out = append(e.out, c)
-	e.depth--
+	if e.depth--; e.depth > 0 {
+		b := e.a.PopFrame()
+		w := b.Word(0)
+		e.fr = encFrame{encOp(w), uint8(w >> 8), b.Word(1), b.Word(2), b.Word(3), b.Word(4), b.Word(5), b.Word(6), b.Word(7), b.Word(8)}
+	}
 	return 0
 }
 
 // comma writes a comma unless this is the container's first item. A finished value never ends in
 // `[` or `{`, so the last byte tells which.
-func (e *encoder) comma() {
-	if last := e.out[len(e.out)-1]; last != '[' && last != '{' {
+func (e *Encoder) comma() {
+	last := e.last
+	if n := len(e.out); n > 0 {
+		last = e.out[n-1]
+	}
+	if last != '[' && last != '{' {
 		e.out = append(e.out, ',')
 	}
 }
 
-// key writes a member's key and its colon, after a comma unless it is the container's first.
-func (e *encoder) key(k []byte) {
-	run, _ := plainRun(k)
-	if e.html || e.count || run < len(k) || run > chunk {
-		e.comma()
-		e.string(k)
-		e.out = append(e.out, ':')
+// key writes a member's key and its colon, after a comma unless it is the container's first. The key may stay
+// open.
+func (e *Encoder) key(k []byte) {
+	e.comma()
+	if run, _ := plainRun(k); run == len(k) && run <= cap(e.out)-len(e.out)-tokens && !e.HTML {
+		// Most keys are plain and short.
+		e.out = append(append(append(e.out, '"'), k...), '"', ':')
 		return
 	}
-	out := e.out
-	if last := out[len(out)-1]; last != '[' && last != '{' {
-		out = append(out, ',')
+	if e.string(k); e.open {
+		e.colon = true
+	} else {
+		e.out = append(e.out, ':')
 	}
-	out = append(append(out, '"'), k...)
-	e.out = append(out, '"', ':')
 }
 
 // listStep writes the next element, or every element when they are leaves, which need no frame.
-func (e *encoder) listStep(f uint32) code {
-	fr := e.frames[f]
+func (e *Encoder) listStep() code {
+	fr := e.fr
 	if fr.i == fr.n {
-		return e.close(']')
+		return e.pop(']')
 	}
-	if el := e.node(fr.aux); isLeaf(el.kind()) {
-		for i := range fr.n {
+	if el := e.node(fr.aux); isLeaf(el.Kind()) {
+		for i := fr.i; i < fr.n; i++ {
 			if i > 0 {
 				e.out = append(e.out, ',')
 			}
 			e.leaf(el, fr.off+i*fr.skip)
-			if len(e.out) >= e.hold && !e.drop() {
-				return codeRefused
+			if e.open || cap(e.out)-len(e.out) <= tokens {
+				e.fr.i = i + 1
+				return 0
 			}
 		}
-		e.frames[f].i = fr.n
-		return e.close(']')
+		return e.pop(']')
 	}
-	e.frames[f].i++
+	e.fr.i++
 	e.comma()
 	return e.begin(e.node(fr.aux), fr.off+fr.i*fr.skip)
 }
 
-func (e *encoder) tupleStep(f uint32) code {
-	fr := e.frames[f]
+func (e *Encoder) tupleStep() code {
+	fr := e.fr
 	if fr.i == fr.n {
-		return e.close(']')
+		return e.pop(']')
 	}
-	e.frames[f].i++
+	e.fr.i++
 	e.comma()
 	field := e.t.field(e.node(fr.ty), fr.i)
 	return e.begin(e.node(field.ty), fr.off+field.offset)
 }
 
-func (e *encoder) casedStep(f uint32) code {
-	fr := e.frames[f]
+func (e *Encoder) casedStep() code {
+	fr := e.fr
 	if fr.i == 1 {
-		return e.close('}')
+		return e.pop('}')
 	}
-	e.frames[f].i = 1
+	e.fr.i = 1
 	n := e.node(fr.ty)
 	if p := e.t.caseTy(n, e.disc(n, fr.off)); p != none {
-		return e.begin(e.node(p), fr.off+n.payloadOffset())
+		return e.begin(e.node(p), fr.off+n.Payload())
 	}
 	e.out = append(e.out, "null"...)
 	return 0
 }
 
-func (e *encoder) openMap(n node, t, off uint32) code {
+// items writes the list or map of node n whose length elements are at ptr, or opens it.
+func (e *Encoder) items(n node, ptr, length uint32) code {
 	el := e.t.elem(n)
-	size := e.node(el).size()
-	ptr, length := e.u32(off), e.u32(off+4)
-	e.open('{', encFrame{op: encMap, ty: t, off: ptr, n: length, aux: el, skip: size})
-	if n.kind() == meta.KindList {
-		return e.entriesUnique(el, ptr, length, size)
+	size := e.node(el).Size()
+	if n.Len() == 0 {
+		e.meter.regions += uint64(length) * uint64(size)
+	}
+	switch alphabet, ok := n.base64(); {
+	case ok:
+		e.base64(alphabet, e.mem[ptr:ptr+length])
+	case n.Kind() == offsets.KindMap || n.entries():
+		e.push('{', encFrame{op: encMap, ty: n.ty, off: ptr, n: length, aux: el, skip: size})
+		if n.entries() {
+			return e.entriesUnique(el, ptr, length, size)
+		}
+	default:
+		e.push('[', encFrame{op: encList, ty: n.ty, off: ptr, n: length, aux: el, skip: size})
 	}
 	return 0
 }
 
-func (e *encoder) mapStep(f uint32) code {
-	fr := e.frames[f]
+func (e *Encoder) mapStep() code {
+	fr := e.fr
 	if fr.i == fr.n {
-		return e.close('}')
+		return e.pop('}')
 	}
-	e.frames[f].i++
-	return e.entry(fr.aux, fr.off+fr.i*fr.skip, restOf{})
+	return e.entry(fr.aux, fr.off+fr.i*fr.skip, restOf{}, &e.fr.i)
 }
 
 // entriesUnique checks an entries list for a repeated key before any member is written. It takes
-// one ascending pass, or else sorts a permutation in the free space, 4 bytes for each entry, and
-// fails with too_large if that can't hold them. The repeat reported is the first entry, in list
-// order, to repeat an earlier key, written as the next member.
-func (e *encoder) entriesUnique(el, ptr, n, size uint32) code {
+// one ascending pass, or else sorts a permutation on the arena's stack, 4 bytes for each entry. The
+// repeat reported is the first entry, in list order, to repeat an earlier key, written as the next
+// member. It pays for the list first, so the steps bound the work of the check.
+func (e *Encoder) entriesUnique(el, ptr, n, size uint32) code {
+	if !e.meter.pay(e.a, uint64(e.sent)+uint64(len(e.out))) {
+		e.err = laze.ErrCostLimit
+		return 0
+	}
 	path := e.t.keyPath(el)
 	keyOf := func(o uint32) key { return path.key(e.mem, e.mem[o:]) }
 	ascending := true
@@ -458,13 +529,13 @@ func (e *encoder) entriesUnique(el, ptr, n, size uint32) code {
 	if ascending {
 		return 0
 	}
-	if uint64(len(e.free)) < 4*uint64(n) && e.work != nil && e.work.GrowFree(4*uint64(n)) {
-		e.free = e.work.Free()
-	}
-	if uint64(len(e.free)) < 4*uint64(n) {
+	end := e.a.End()
+	perm, ok := e.a.Push(4*n, 1)
+	if !ok {
 		return codeTooLarge
 	}
-	words := e.free[:4*n]
+	e.a.SetEnd(end)
+	words := e.a.Buf()[perm:end]
 	for i := range n {
 		order.SetWord(words, i, ptr+i*size)
 	}
@@ -472,12 +543,11 @@ func (e *encoder) entriesUnique(el, ptr, n, size uint32) code {
 		c := order.Compare(keyOf(a), keyOf(b))
 		return c < 0 || c == 0 && a < b
 	})
-	o, repeat := firstRepeat(words, keyOf)
+	o, repeat := firstRepeat(words, keyOf, func(a, b uint32) bool { return a < b })
 	if !repeat {
 		return 0
 	}
-	var buf [21]byte
-	e.key(keyText(keyOf(o), &buf))
+	e.key(keyText(keyOf(o), e.short))
 	return codeDuplicateKey
 }
 
@@ -488,12 +558,22 @@ type restOf struct {
 	variant uint32
 }
 
-// entry writes the member of the entry of type el at off. As a rest entry, its key is checked
-// first, against the record's names and the variant's tag.
-func (e *encoder) entry(el, off uint32, rest restOf) code {
-	var buf [21]byte
-	k := keyText(e.t.keyPath(el).key(e.mem, e.mem[off:]), &buf)
-	e.key(k)
+// entry writes the member of the entry of type el at off, and then counts it in done. As a rest entry, its key is
+// checked after it is written, against the record's names and the variant's tag.
+func (e *Encoder) entry(el, off uint32, rest restOf, done *uint32) code {
+	path := e.t.keyPath(el)
+	k := keyText(path.key(e.mem, e.mem[off:]), e.short)
+	if !e.keyed {
+		if e.meter.regions += path.regions; path.kind == offsets.KindString {
+			e.meter.regions += uint64(len(k))
+		}
+		if e.key(k); e.open {
+			e.keyed = true
+			return 0
+		}
+	}
+	e.keyed = false
+	*done++
 	if rest.rest {
 		tag := rest.variant != none && bytes.Equal(k, e.node(rest.variant).tag())
 		if _, named := rest.rec.find(k); tag || named {
@@ -507,56 +587,68 @@ func (e *encoder) entry(el, off uint32, rest restOf) code {
 
 // recordStep writes the next member of a record: a present field, or the next entry of a rest
 // field. Fields that write nothing, none options and finished rest fields, are passed over.
-func (e *encoder) recordStep(f uint32) code {
-	fr := e.frames[f]
+func (e *Encoder) recordStep() code {
+	fr := e.fr
 	i, j := fr.i, fr.j
 	if i == fr.n {
-		return e.close('}')
+		return e.pop('}')
 	}
 	r := e.node(fr.ty)
-	mem, rest := r.s.mem, fr.rest
-	names := list(mem, r.json()[atNames:], 8)
+	mem, rest := r.s.Mem, fr.rest
+	names := list(mem, r.json()[offsets.NodeJsonNames:], 8)
 	for ; i < fr.n; i, j = i+1, 0 {
 		if i == fr.skip {
 			continue
 		}
 		e.t.truncate(uint32(fr.floor))
-		field := e.t.field(r, i)
+		field, regions, again := e.t.field(r, i), e.meter.regions, e.keyed || j > 0
 		u, at := e.deref(e.node(field.ty), fr.off+field.offset)
+		if again {
+			e.meter.regions = regions // The step before counted the field.
+		}
 		if i != rest {
-			if u.kind() == meta.KindOption && e.mem[at] == 0 {
+			if u.Kind() == offsets.KindOption && e.mem[at] == 0 {
 				continue
 			}
-			e.key(str(mem, names[i*8:]))
-			if !isLeaf(u.kind()) {
-				e.frames[f].i = i + 1
+			if !e.keyed {
+				if e.key(str(mem, names[i*8:])); e.open {
+					e.fr.i, e.keyed = i, true
+					return 0
+				}
+			}
+			e.keyed = false
+			if !isLeaf(u.Kind()) {
+				e.fr.i = i + 1
 				return e.begin(u, at)
 			}
 			e.leaf(u, at)
-			if len(e.out) >= e.hold && !e.drop() {
-				return codeRefused
+			if e.open || cap(e.out)-len(e.out) <= tokens {
+				e.fr.i = i + 1
+				return 0
 			}
 			continue
 		}
 		el := e.t.elem(u)
-		ptr, length, size := e.u32(at), e.u32(at+4), e.node(el).size()
+		ptr, length, size := e.u32(at), e.u32(at+4), e.node(el).Size()
 		if j < length {
-			if j == 0 && u.kind() == meta.KindList {
-				if err := e.entriesUnique(el, ptr, length, size); err != 0 {
-					return err
+			if !again {
+				e.meter.regions += uint64(length) * uint64(size)
+				if u.Kind() == offsets.KindList {
+					if err := e.entriesUnique(el, ptr, length, size); err != 0 {
+						return err
+					}
 				}
 			}
-			e.frames[f].i, e.frames[f].j = i, j+1
-			return e.entry(el, ptr+j*size, restOf{true, r, fr.aux})
+			e.fr.i = i
+			return e.entry(el, ptr+j*size, restOf{true, r, fr.aux}, &e.fr.j)
 		}
 	}
-	e.frames[f].i = i
-	return e.close('}')
+	return e.pop('}')
 }
 
 // tagged writes a tagged variant: a shorthand string when the payload writes no member, else an
 // object whose first member is the tag, then the payload record's members.
-func (e *encoder) tagged(n node, t, off uint32) code {
+func (e *Encoder) tagged(n node, t, off uint32) code {
 	tag, i := n.tag(), e.disc(n, off)
 	p := e.t.caseTy(n, i)
 	name, skip := n.name(i), none
@@ -565,7 +657,7 @@ func (e *encoder) tagged(n node, t, off uint32) code {
 	var roff uint32
 	floor := e.t.n
 	if hasPayload {
-		r, roff = e.deref(e.node(p), off+n.payloadOffset())
+		r, roff = e.deref(e.node(p), off+n.Payload())
 		floor = e.t.n
 		if n.fallback() == i {
 			fi, _ := r.find(tag)
@@ -578,25 +670,28 @@ func (e *encoder) tagged(n node, t, off uint32) code {
 			e.t.truncate(floor)
 		}
 	}
+	regions := e.meter.regions
 	if n.shorthand() && (!hasPayload || e.bare(r, roff, skip)) {
 		e.string(name)
 		return 0
 	}
+	e.meter.regions = regions
 	e.t.truncate(floor)
 	fr := encFrame{op: encRecord, ty: none, aux: t, skip: skip, rest: none}
 	if hasPayload {
-		fr.ty, fr.off, fr.n, fr.rest = r.ty, roff, r.fieldCount(), r.rest()
+		fr.ty, fr.off, fr.n, fr.rest = r.ty, roff, r.FieldCount(), r.rest()
 	}
-	e.open('{', fr)
+	e.push('{', fr)
 	e.key(tag)
 	e.string(name)
 	return 0
 }
 
-// bare reports whether the record n at off writes no member, leaving out field skip.
-func (e *encoder) bare(n node, off, skip uint32) bool {
+// bare reports whether the record n at off writes no member, leaving out field skip. It counts the regions of one
+// that does so.
+func (e *Encoder) bare(n node, off, skip uint32) bool {
 	floor, rest := e.t.n, n.rest()
-	for i := range n.fieldCount() {
+	for i := range n.FieldCount() {
 		if i == skip {
 			continue
 		}
@@ -609,7 +704,7 @@ func (e *encoder) bare(n node, off, skip uint32) bool {
 			}
 			continue
 		}
-		if ft.kind() != meta.KindOption || e.mem[at] != 0 {
+		if ft.Kind() != offsets.KindOption || e.mem[at] != 0 {
 			return false
 		}
 	}
@@ -618,104 +713,150 @@ func (e *encoder) bare(n node, off, skip uint32) bool {
 
 // untagged writes an untagged payload. The payload is unrepresentable where its JSON would be a
 // string that decodes as another case, or as none.
-func (e *encoder) untagged(n node, off uint32) code {
+func (e *Encoder) untagged(n node, off uint32) code {
 	i := e.disc(n, off)
 	p := e.t.caseTy(n, i)
 	if p == none {
 		e.out = append(e.out, "null"...)
 		return 0
 	}
-	po := off + n.payloadOffset()
+	po := off + n.Payload()
 	u, uo := e.deref(e.node(p), po)
 	c := n.class(3)
 	other := c != none && c != i
 	var quoted bool
-	switch u.kind() {
-	case meta.KindS64:
+	switch u.Kind() {
+	case offsets.KindS64:
 		x := int64(e.u64(uo))
 		quoted = other && (x > jsonnum.SafeMax || x < -jsonnum.SafeMax)
-	case meta.KindU64:
+	case offsets.KindU64:
 		quoted = other && e.u64(uo) > jsonnum.SafeMax
-	case meta.KindF32:
+	case offsets.KindF32:
 		x := float64(math.Float32frombits(e.u32(uo)))
 		quoted = math.IsNaN(x) || math.IsInf(x, 0)
-	case meta.KindF64:
+	case offsets.KindF64:
 		x := math.Float64frombits(e.u64(uo))
 		quoted = math.IsNaN(x) || math.IsInf(x, 0)
 	}
 	if quoted {
 		return codeUnrepresentable
 	}
-	return e.begin(e.node(p), po)
+	return e.begin(u, uo)
 }
 
-func (e *encoder) flags(n node, off uint32) {
-	bits := e.uint(off, n.size())
-	e.out = append(e.out, '[')
-	for i := range n.nameCount() {
+// flagsStep writes the names of the flags that are set, as far as the text has room.
+func (e *Encoder) flagsStep() code {
+	fr := e.fr
+	n := e.node(fr.ty)
+	bits := e.uint(fr.off, n.Size())
+	for i := fr.i; i < fr.n; i++ {
 		if bits>>i&1 == 1 {
 			e.comma()
-			e.string(n.name(i))
+			if e.string(n.name(i)); e.open || cap(e.out)-len(e.out) <= tokens {
+				e.fr.i = i + 1
+				return 0
+			}
 		}
 	}
-	e.out = append(e.out, ']')
+	return e.pop(']')
 }
 
-// string writes s, which is UTF-8, quoted as spec/json.md says, with plain runs copied whole and
-// the rest escaped.
-func (e *encoder) string(s []byte) {
-	switch {
-	case e.count:
-		e.n += htmlescape.JSONStringLen(s) - 2
-		e.out = append(e.out, '"', '"')
-		return
-	case e.html:
-		e.out = htmlescape.AppendJSONString(e.out, s)
+// string starts the string s, which is UTF-8, and writes as much of it as there is room for. A string that
+// starts while one is open waits for it.
+func (e *Encoder) string(s []byte) {
+	if e.open {
+		e.then, e.queued = s, true
 		return
 	}
 	e.out = append(e.out, '"')
-	for e.w != nil && len(s) > chunk {
-		e.out = appendEscaped(e.out, s[:chunk])
-		if s = s[chunk:]; len(e.out) >= e.hold && !e.drop() {
-			return
-		}
+	if rest := e.text(s); len(rest) > 0 {
+		e.rest, e.open = rest, true
+		return
 	}
-	e.out = append(appendEscaped(e.out, s), '"')
+	e.out = append(e.out, '"')
 }
 
-// appendEscaped appends s with what a string can't hold as it is escaped. Each escape is of one byte,
-// so s may be a string cut anywhere.
-func appendEscaped(out, s []byte) []byte {
-	const hex = "0123456789abcdef"
-	for i := 0; i < len(s); i++ {
-		run, _ := plainRun(s[i:])
-		out = append(out, s[i:i+run]...)
-		if i += run; i == len(s) {
+// base64 starts the string of b in an alphabet.
+func (e *Encoder) base64(alphabet meta.Base64, b []byte) {
+	e.out = append(e.out, '"')
+	e.rest, e.open, e.b64, e.alphabet = b, true, true, alphabet
+	e.more()
+}
+
+// more writes on in the open string, and closes it if there is room for all of it.
+func (e *Encoder) more() {
+	if e.b64 {
+		// Every part but the last is whole groups, so only the last is padded.
+		n := min(len(e.rest), max(0, cap(e.out)-len(e.out)-tokens)/4*3)
+		e.out = base64Encodings[e.alphabet].AppendEncode(e.out, e.rest[:n])
+		e.rest = e.rest[n:]
+	} else {
+		e.rest = e.text(e.rest)
+	}
+	if len(e.rest) > 0 {
+		return
+	}
+	e.out = append(e.out, '"')
+	if e.colon {
+		e.out = append(e.out, ':')
+	}
+	e.open, e.colon, e.b64 = false, false, false
+	if e.queued {
+		e.queued = false
+		e.string(e.then)
+	}
+}
+
+// text writes the start of s, the body of a string, quoted as spec/json.md says, as far as there is room
+// for it beside tokens. It returns the rest of s.
+func (e *Encoder) text(s []byte) []byte {
+	for len(s) > 0 {
+		room := cap(e.out) - len(e.out) - tokens
+		if room <= 0 {
 			break
 		}
-		switch c := s[i]; c {
-		case '"', '\\':
-			out = append(out, '\\', c)
-		case '\n':
-			out = append(out, '\\', 'n')
-		case '\r':
-			out = append(out, '\\', 'r')
-		case '\t':
-			out = append(out, '\\', 't')
-		case '\b':
-			out = append(out, '\\', 'b')
-		case '\f':
-			out = append(out, '\\', 'f')
-		default:
-			out = append(out, '\\', 'u', '0', '0', hex[c>>4], hex[c&15])
+		if e.HTML {
+			out, rest := htmlescape.Append(e.out[:len(e.out):len(e.out)+room], htmlescape.JSON, s)
+			if len(rest) == len(s) {
+				break
+			}
+			e.out, s = e.out[:len(out)], rest
+			continue
+		}
+		part := s[:min(len(s), room)]
+		run, _ := plainRun(part)
+		e.out = append(e.out, part[:run]...)
+		if s = s[run:]; run < len(part) {
+			e.out = appendEscape(e.out, s[0])
+			s = s[1:]
 		}
 	}
-	return out
+	return s
+}
+
+// appendEscape appends c, which a string can't hold as it is, as it is escaped.
+func appendEscape(out []byte, c byte) []byte {
+	const hex = "0123456789abcdef"
+	switch c {
+	case '"', '\\':
+		return append(out, '\\', c)
+	case '\n':
+		return append(out, '\\', 'n')
+	case '\r':
+		return append(out, '\\', 'r')
+	case '\t':
+		return append(out, '\\', 't')
+	case '\b':
+		return append(out, '\\', 'b')
+	case '\f':
+		return append(out, '\\', 'f')
+	}
+	return append(out, '\\', 'u', '0', '0', hex[c>>4], hex[c&15])
 }
 
 // int writes an integer as a number up to 2^53 - 1, and otherwise as a string.
-func (e *encoder) int(neg bool, m uint64) { e.out = jsonnum.AppendInt(e.out, neg, m) }
+func (e *Encoder) int(neg bool, m uint64) { e.out = jsonnum.AppendInt(e.out, neg, m) }
 
 // float writes x as ECMAScript's Number::toString does for its width, or a string for NaN or an
 // infinity.
-func (e *encoder) float(x float64, bits int) { e.out = jsonnum.AppendFloat(e.out, x, bits) }
+func (e *Encoder) float(x float64, bits int) { e.out = jsonnum.AppendFloat(e.out, x, bits) }

@@ -71,7 +71,7 @@ func build(tb testing.TB, doc string) *laze.Linked {
 
 // decode decodes the JSON in as a value of t, in an arena of its own.
 func decode(tb testing.TB, t laze.Type, in string) laze.Value {
-	v, err := new(lazejson.Codec).Unmarshal(t, []byte(in), new(laze.Arena))
+	v, err := lazejson.Decode(lazetest.Arena(), t, strings.NewReader(in))
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func workloads(tb testing.TB) []workload {
 		}
 		return t
 	}
-	a := new(laze.Arena)
+	a := lazetest.Arena()
 	bk := lazetest.Must(bookstore.NewBook(a))
 	bk.SetPrice(-1)
 	isbn := lazetest.Must(bookstore.NewStringList(a, 100))
@@ -116,10 +116,11 @@ func workloads(tb testing.TB) []workload {
 	}
 }
 
-// violations checks v in work and counts its violations.
-func violations(r *lazeprogram.Rules, work *laze.Arena, v laze.Value) (int, error) {
+// violations checks v in a, which it empties, and counts its violations.
+func violations(r *lazeprogram.Rules, a *laze.Arena, v laze.Value) (int, error) {
+	a.Reset()
 	n := 0
-	for _, err := range r.Check(work, v) {
+	for _, err := range r.Check(a, v) {
 		if err != nil {
 			return n, err
 		}
@@ -128,18 +129,15 @@ func violations(r *lazeprogram.Rules, work *laze.Arena, v laze.Value) (int, erro
 	return n, nil
 }
 
-// BenchmarkCheck checks each workload's value, validating it first, in one work arena.
+// BenchmarkCheck checks each workload's value, validating it first, in one arena.
 func BenchmarkCheck(b *testing.B) {
 	for _, w := range workloads(b) {
 		b.Run(w.name, func(b *testing.B) {
-			r, err := lazeprogram.NewRules(w.v.Type)
-			if err != nil {
-				b.Fatal(err)
-			}
-			var work laze.Arena
+			r := lazetest.Must(lazeprogram.Load(w.v.Type.Linked)).Rules(w.v.Type)
+			work := lazetest.Arena()
 			b.ReportAllocs()
 			for b.Loop() {
-				if n, err := violations(r, &work, w.v); err != nil || n != w.violations {
+				if n, err := violations(r, work, w.v); err != nil || n != w.violations {
 					b.Fatal(n, err)
 				}
 			}
@@ -274,16 +272,13 @@ func loadPage(tb testing.TB, mode lazeschema.Mode, types, body, name string, dat
 	if err != nil {
 		tb.Fatal(err)
 	}
-	set, err := lazeprogram.LoadSet(file, l)
-	if err != nil {
-		tb.Fatal(err)
-	}
+	set := lazetest.Must(lazetest.Must(lazeprogram.Load(l)).LoadSet(file))
 	v, err := json.Marshal(data)
 	if err != nil {
 		tb.Fatal(err)
 	}
 	site, _ := l.Interface("site")
-	in, err := lazeprogram.Instantiate(context.Background(), set, &host{site, map[string]json.RawMessage{"site." + name: v}})
+	in, err := lazeprogram.Instantiate(context.Background(), lazetest.Arena(), set, &host{site, map[string]json.RawMessage{"site." + name: v}})
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -299,11 +294,13 @@ type pageRender struct {
 
 // newRender returns a render of the func main of e to out.
 func newRender(e *lazeprogram.Export, out io.Writer) *pageRender {
-	return &pageRender{e, sinks(e.Interface(), 0, 0, out, func(laze.View) error { return nil })}
+	return &pageRender{e, []laze.Arg{{Stream: out}, {}}[:e.Interface().Params(0)]}
 }
 
-func (r *pageRender) render(work *laze.Arena) error {
-	return r.e.Render(context.Background(), work, 0, r.args)
+func (r *pageRender) render(a *laze.Arena) error {
+	a.Reset()
+	_, err := laze.Call(context.Background(), a, r.e, 0, r.args)
+	return err
 }
 
 func TestBenchPages(t *testing.T) {
@@ -322,7 +319,7 @@ func TestBenchPages(t *testing.T) {
 			strings.NewReplacer("%20&amp;%20", "%20%26%20", "#ZgotmplZ", "about:invalid#laze")},
 	} {
 		var l bytes.Buffer
-		if err := newRender(c.laze, &l).render(new(laze.Arena)); err != nil {
+		if err := newRender(c.laze, &l).render(lazetest.Arena()); err != nil {
 			t.Fatal(err)
 		}
 		var g bytes.Buffer
@@ -339,14 +336,14 @@ func TestBenchPages(t *testing.T) {
 	}
 }
 
-// bench benchmarks f, alone and as name/parallel from GOMAXPROCS goroutines, each with a work
+// bench benchmarks f, alone and as name/parallel from GOMAXPROCS goroutines, each with a
 // arena of its own.
-func bench(b *testing.B, name string, f func(work *laze.Arena) error) {
+func bench(b *testing.B, name string, f func(a *laze.Arena) error) {
 	b.Run(name, func(b *testing.B) {
-		var work laze.Arena
+		work := lazetest.Arena()
 		b.ReportAllocs()
 		for b.Loop() {
-			if err := f(&work); err != nil {
+			if err := f(work); err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -354,9 +351,9 @@ func bench(b *testing.B, name string, f func(work *laze.Arena) error) {
 	b.Run(name+"/parallel", func(b *testing.B) {
 		b.ReportAllocs()
 		b.RunParallel(func(pb *testing.PB) {
-			var work laze.Arena
+			work := lazetest.Arena()
 			for pb.Next() {
-				if err := f(&work); err != nil {
+				if err := f(work); err != nil {
 					b.Error(err)
 					return
 				}
@@ -396,11 +393,11 @@ func BenchmarkMixedPage(b *testing.B) {
 	d := mixedData()
 	e := loadPage(b, lazeschema.HTML, mixedTypes, mixedPage, "page", d)
 	b.Run("native-html-view", func(b *testing.B) {
-		var work laze.Arena
+		work := lazetest.Arena()
 		r := newRender(e, io.Discard)
 		b.ReportAllocs()
 		for b.Loop() {
-			if err := r.render(&work); err != nil {
+			if err := r.render(work); err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -423,34 +420,24 @@ func BenchmarkHostCall(b *testing.B) {
 		{"text", "string", "'hello'"},
 	} {
 		decls := `"h":{"$type":"interface","f":{"$type":"func","params":{"x":"` + c.ty + `"},"result":"` + c.ty + `"}}`
-		e, err := exportMain(b, decls, strings.Repeat("{{ h.f("+c.arg+") }}", 1000), func(_ uint32, args []laze.Arg, call *laze.Call) (uint64, error) {
-			if args[0].Kind == laze.ArgScalar {
+		e, err := exportMain(b, decls, strings.Repeat("{{ h.f("+c.arg+") }}", 1000), func(a *laze.Arena, _ uint32, args []laze.Arg) (uint64, error) {
+			if c.name == "scalar" {
 				return args[0].Bits, nil
 			}
-			v, err := call.Out.New(8, 4)
-			if err != nil {
-				return 0, err
-			}
-			s, err := call.Out.NewString(string(args[0].Bytes))
-			if err != nil {
-				return 0, err
-			}
-			v.PutStr(0, s)
-			return 0, nil
+			return text(a, string(args[0].List().Bytes()))
 		})
 		if err != nil {
 			b.Fatal(err)
 		}
-		args := []laze.Arg{{Kind: laze.ArgSink, Sink: io.Discard}}
-		bench(b, c.name, func(work *laze.Arena) error { return e.Render(b.Context(), work, 0, args) })
+		bench(b, c.name, newRender(e, io.Discard).render)
 	}
 }
 
-// BenchmarkLoad loads the rules of a type.
+// BenchmarkLoad loads a package and those that it imports.
 func BenchmarkLoad(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, err := lazeprogram.NewRules(library.TypeShelf); err != nil {
+		if _, err := lazeprogram.Load(&library.Compiled); err != nil {
 			b.Fatal(err)
 		}
 	}

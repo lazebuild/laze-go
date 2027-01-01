@@ -29,7 +29,7 @@ func _() {
 	_ = map[bool]int{false: 0, api.SchemaHash == "sha256:d7b07f3694fa5f22c18514a5d3a63bb2a0672465e0b5bebdf1cf476fc19be69c": 1}
 }
 
-// The declared types, as lazejson.Codec's Unmarshal(TypeX, in, a) takes them.
+// The declared types, as laze.Value and lazeprogram's Rules take them.
 var (
 	TypeBook   = laze.Type{Linked: &Compiled, Index: 0}
 	TypeHolder = laze.Type{Linked: &Compiled, Index: 1}
@@ -48,10 +48,13 @@ func NewHolder(a *laze.Arena) (Holder, error) {
 	return Holder{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Holder) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 1}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 1}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the Holder that x holds.
+func (Holder) WRAP(x laze.Arg) Holder { return Holder{VIEW: x.View()} }
 
 func (x Holder) Head() ApiBoxedOption { return ApiBoxedOption{VIEW: x.VIEW} }
 
@@ -64,10 +67,13 @@ func NewItem(a *laze.Arena) (Item, error) {
 	return Item{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Item) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the Item that x holds.
+func (Item) WRAP(x laze.Arg) Item { return Item{VIEW: x.View()} }
 
 // ItemCase is a case of Item.
 type ItemCase uint32
@@ -113,10 +119,13 @@ func NewParcel(a *laze.Arena) (Parcel, error) {
 	return Parcel{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Parcel) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 4}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 4}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the Parcel that x holds.
+func (Parcel) WRAP(x laze.Arg) Parcel { return Parcel{VIEW: x.View()} }
 
 func (x Parcel) Dims() api.Dims { return api.Dims{VIEW: x.VIEW} }
 
@@ -131,10 +140,13 @@ func NewShelf(a *laze.Arena) (Shelf, error) {
 	return Shelf{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Shelf) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 5}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 5}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the Shelf that x holds.
+func (Shelf) WRAP(x laze.Arg) Shelf { return Shelf{VIEW: x.View()} }
 
 func (x Shelf) Name() laze.String     { return x.VIEW.Str(0) }
 func (x Shelf) SetName(v laze.String) { x.VIEW.PutStr(0, v) }
@@ -153,10 +165,19 @@ func (x Shelf) SetShort(v laze.String) { x.VIEW.PutStr(48, v) }
 // ApiBoxedOption is a view of an option of api.Boxed.
 type ApiBoxedOption struct{ VIEW laze.View }
 
-// VALUE returns x as a value of its type.
-func (x ApiBoxedOption) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 7}, View: x.VIEW}
+// NewApiBoxedOption allocates a zero ApiBoxedOption.
+func NewApiBoxedOption(a *laze.Arena) (ApiBoxedOption, error) {
+	v, err := a.New(8, 4)
+	return ApiBoxedOption{VIEW: v}, err
 }
+
+// VALUE returns x with its type.
+func (x ApiBoxedOption) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 7}, Arg: x.VIEW.Arg()}
+}
+
+// WRAP returns the ApiBoxedOption that x holds.
+func (ApiBoxedOption) WRAP(x laze.Arg) ApiBoxedOption { return ApiBoxedOption{VIEW: x.View()} }
 
 // Get returns the value, if there is one.
 func (x ApiBoxedOption) Get() (api.Boxed, bool) {
@@ -175,16 +196,33 @@ func (x ApiBoxedOption) Clear() { x.VIEW.Clear(0, 8) }
 // ItemNote is a view of the record "item.note".
 type ItemNote struct{ VIEW laze.View }
 
-// VALUE returns x as a value of its type.
-func (x ItemNote) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 8}, View: x.VIEW}
+// NewItemNote allocates a zero ItemNote.
+func NewItemNote(a *laze.Arena) (ItemNote, error) {
+	v, err := a.New(8, 4)
+	return ItemNote{VIEW: v}, err
 }
+
+// VALUE returns x with its type.
+func (x ItemNote) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 8}, Arg: x.VIEW.Arg()}
+}
+
+// WRAP returns the ItemNote that x holds.
+func (ItemNote) WRAP(x laze.Arg) ItemNote { return ItemNote{VIEW: x.View()} }
 
 func (x ItemNote) Text() laze.String     { return x.VIEW.Str(0) }
 func (x ItemNote) SetText(v laze.String) { x.VIEW.PutStr(0, v) }
 
 // ApiBookList is a list of api.Book: the handle of its elements, which a field of its type is set to.
 type ApiBookList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x ApiBookList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 9}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the ApiBookList that x holds.
+func (ApiBookList) WRAP(x laze.Arg) ApiBookList { return ApiBookList{L: x.List()} }
 
 // NewApiBookList allocates a list of n zero elements.
 func NewApiBookList(a *laze.Arena, n uint32) (ApiBookList, error) {
@@ -210,8 +248,7 @@ func (x ApiBookList) All() iter.Seq2[uint32, api.Book] {
 // BuildApiBookList starts a builder of a list of api.Book.
 func BuildApiBookList(a *laze.Arena) ApiBookListBuilder { return ApiBookListBuilder{a.Build(20, 4)} }
 
-// ApiBookListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// ApiBookListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type ApiBookListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -224,15 +261,23 @@ func (b *ApiBookListBuilder) Finish() (ApiBookList, error) {
 	l, err := b.b.Finish()
 	return ApiBookList{L: l}, err
 }
-func (b *ApiBookListBuilder) Discard() { b.b.Discard() }
 
 // ApiBookOption is a view of an option of api.Book.
 type ApiBookOption struct{ VIEW laze.View }
 
-// VALUE returns x as a value of its type.
-func (x ApiBookOption) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 10}, View: x.VIEW}
+// NewApiBookOption allocates a zero ApiBookOption.
+func NewApiBookOption(a *laze.Arena) (ApiBookOption, error) {
+	v, err := a.New(24, 4)
+	return ApiBookOption{VIEW: v}, err
 }
+
+// VALUE returns x with its type.
+func (x ApiBookOption) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 10}, Arg: x.VIEW.Arg()}
+}
+
+// WRAP returns the ApiBookOption that x holds.
+func (ApiBookOption) WRAP(x laze.Arg) ApiBookOption { return ApiBookOption{VIEW: x.View()} }
 
 // Get returns the value, if there is one.
 func (x ApiBookOption) Get() (api.Book, bool) {
@@ -250,6 +295,14 @@ func (x ApiBookOption) Clear() { x.VIEW.Clear(0, 24) }
 
 // Uint64ApiBookMap is a map of uint64 to api.Book: the handle of its entries, which a field of its type is set to.
 type Uint64ApiBookMap struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x Uint64ApiBookMap) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 11}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the Uint64ApiBookMap that x holds.
+func (Uint64ApiBookMap) WRAP(x laze.Arg) Uint64ApiBookMap { return Uint64ApiBookMap{L: x.List()} }
 
 // Len returns the number of entries. At returns entry i, and panics if i is out of range.
 func (x Uint64ApiBookMap) Len() uint32 { return x.L.Len() }
@@ -305,8 +358,7 @@ func BuildUint64ApiBookMap(a *laze.Arena) Uint64ApiBookMapBuilder {
 	return Uint64ApiBookMapBuilder{a.Build(32, 8)}
 }
 
-// Uint64ApiBookMapBuilder builds a map as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its map, and Discard ends one without, or does nothing after Finish.
+// Uint64ApiBookMapBuilder builds a map as laze.Builder does. Builders nest last in, first out.
 type Uint64ApiBookMapBuilder struct{ b laze.Builder }
 
 // Insert stages the entry of key k with a zero value and returns the value. Of entries with
@@ -324,7 +376,6 @@ func (b *Uint64ApiBookMapBuilder) Finish() (Uint64ApiBookMap, error) {
 	l, err := b.b.FinishMap(laze.KeyU64)
 	return Uint64ApiBookMap{L: l}, err
 }
-func (b *Uint64ApiBookMapBuilder) Discard() { b.b.Discard() }
 
 type Book = api.Book
 
@@ -333,74 +384,50 @@ type Tagged = api.Book
 // InterfacePacker is the interface "packer".
 var InterfacePacker = laze.Interface{Linked: &Compiled, Index: 0}
 
-// Packer is host code of InterfacePacker. ImplementPacker makes a laze.Implementation of it.
-// Goroutines share it, so its methods must be safe for concurrent use.
+// Packer is InterfacePacker as Go code. Host code implements it, and NewPacker returns one that calls any
+// laze.Implementation. A func works in a, and adds its result to a's values. Host code may return a value that
+// it did not add there, such as an argument, which is then copied to a. Goroutines may share one, each with a
+// laze.Arena of its own.
 type Packer interface {
 	// Pack is the func "pack".
-	//
-	// It writes its result to out, allocating what the result points to in out's arena.
-	Pack(ctx context.Context, dims api.Dims, labels api.Labels, out api.Labels) error
+	Pack(ctx context.Context, a *laze.Arena, dims api.Dims, labels api.Labels) (api.Labels, error)
 }
 
 // ImplementPacker returns a laze.Implementation of InterfacePacker that calls host.
-// It checks the arguments of each call with laze.Interface.CheckArgs, and makes a result in memory
-// at laze.Reserved of the call's Out.
-func ImplementPacker(host Packer) laze.Implementation { return implementPacker{host} }
+func ImplementPacker(host Packer) laze.Implementation { return packerHost{host} }
 
-type implementPacker struct{ host Packer }
+type packerHost struct{ host Packer }
 
-func (x implementPacker) Interface() laze.Interface { return InterfacePacker }
+func (x packerHost) Interface() laze.Interface { return InterfacePacker }
 
-func (x implementPacker) Height() uint32 { return 0 }
-
-func (x implementPacker) Call(ctx context.Context, member uint32, args []laze.Arg, call *laze.Call) (uint64, error) {
-	if member >= 1 {
-		return 0, &laze.CallError{Code: "call_failed", Message: "no such member"}
-	}
-	if err := InterfacePacker.CheckArgs(member, args, call.Out); err != nil {
-		return 0, err
-	}
+func (x packerHost) Run(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	switch member {
 	case 0:
-		v, err := call.Out.New(8, 4)
+		r, err := x.host.Pack(ctx, a, api.Dims{VIEW: args[0].View()}, api.Labels{VIEW: args[1].View()})
 		if err != nil {
-			return 0, &laze.CallError{Code: "too_large"}
+			return 0, err
 		}
-		return 0, x.host.Pack(ctx, api.Dims{VIEW: args[0].Value}, api.Labels{VIEW: args[1].Value}, api.Labels{VIEW: v})
+		return laze.Type{Linked: &Compiled, Index: 18}.Result(a, r.VIEW.Arg())
 	}
 	return 0, nil
 }
 
-// PackerClient is a typed client of InterfacePacker, over any laze.Implementation of it.
-// Goroutines may share one, each with a laze.Call of its own. A result in memory is at
-// laze.Reserved of the call's Out, until the next call with it.
-type PackerClient struct {
+// NewPacker returns InterfacePacker as Go code that calls impl. It finds impl's members by name, and compares
+// their func hashes with those of the interface. It fails with a *laze.BindError if they don't match.
+func NewPacker(impl laze.Implementation) (Packer, error) {
+	c := &packerCaller{impl: impl}
+	if err := InterfacePacker.Bind(impl, c.members[:]); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+type packerCaller struct {
 	impl    laze.Implementation
 	members [1]uint32
 }
 
-// NewPackerClient returns a client of impl.
-// It finds impl's members by name, and compares their func hashes with those of the interface, with
-// laze.Bind.
-func NewPackerClient(impl laze.Implementation) (*PackerClient, error) {
-	need := laze.Need{Interface: InterfacePacker, Members: []uint32{0}}
-	bound, err := laze.Bind([]laze.Need{need}, []laze.Implementation{impl})
-	if err != nil {
-		return nil, err
-	}
-	c := &PackerClient{impl: impl}
-	copy(c.members[:], bound[0].Members)
-	return c, nil
-}
-
-// Pack calls the func "pack".
-func (c *PackerClient) Pack(ctx context.Context, dims api.Dims, labels api.Labels, call *laze.Call) (api.Labels, error) {
-	call.Reset()
-	args := call.Args(2)
-	args[0] = laze.Arg{Kind: laze.ArgValue, Value: dims.VIEW}
-	args[1] = laze.Arg{Kind: laze.ArgValue, Value: labels.VIEW}
-	if _, err := c.impl.Call(ctx, c.members[0], args, call); err != nil {
-		return api.Labels{}, err
-	}
-	return api.Labels{VIEW: laze.View{Arena: call.Out, Offset: laze.Reserved}}, nil
+func (c *packerCaller) Pack(ctx context.Context, a *laze.Arena, dims api.Dims, labels api.Labels) (api.Labels, error) {
+	r, err := laze.Call(ctx, a, c.impl, c.members[0], []laze.Arg{dims.VIEW.Arg(), labels.VIEW.Arg()})
+	return api.Labels{VIEW: laze.Arg{Arena: a, Bits: r}.View()}, err
 }

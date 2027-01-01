@@ -37,8 +37,8 @@
 {# An import's alias as a Go name: "_" after a keyword, a predeclared name, or a name the file uses otherwise. #}
 {% define galias(a: string) %}{{ iskeyword(a) != ""
     || a in ["laze", "context", "io", "iter", "math", "strconv", "file", "a", "e", "i", "k", "n", "p",
-        "v", "x", "ok", "src", "yield", "b", "key", "c", "ctx", "member", "args", "call", "err"]
-    || a.startsWith("implement") || a.endsWith("Names")
+        "v", "x", "b", "ok", "src", "yield", "key", "r", "c", "ctx", "args", "member", "err"]
+    || a.endsWith("Host") || a.endsWith("Caller") || a.endsWith("Names")
     ? a + "_"
     : a }}{% end %}
 {# An import stub's Go type: its declared name in the import's package. #}
@@ -93,11 +93,11 @@
 {# Whether container line c is the first of its Go type, and with shape, of its shape too. #}
 {% define firstcont(cs: list<string>, c: string, shape: bool) %}{% let p = c.split("\t") %}{{ cs.filter(x, x.split("\t")[1] == p[1] && (!shape || x.split("\t")[2] == p[2]))[0] == c ? "y" : "" }}{% end %}
 {# Every package-level Go name the output declares, a line each: the name, a tab, and what it comes from. A container structure is listed once. #}
-{% define gonames(cs: list<string>) %}{{ gn("Compiled", "the compiled package") }}{{ gn("SchemaHash", "the schema's hash") }}{% for i, k in gen.input.schema.declarations.map(k, k) %}{% let t = gen.input.layout.types[i] %}{% if t.kind == "interface" %}{{ gn(gname(k), "interface " + strings.quote(k)) }}{{ gn("Interface" + gname(k), "the laze.Interface of " + strings.quote(k)) }}{{ gn("Implement" + gname(k), "the implementation of " + strings.quote(k)) }}{{ gn(gname(k) + "Client", "the client of " + strings.quote(k)) }}{{ gn("New" + gname(k) + "Client", "the constructor of the client of " + strings.quote(k)) }}{% end %}{% if !(t.kind in ["rule", "interface", "world"]) %}{{ gn(gname(k), "type " + strings.quote(k)) }}{{ gn("Type" + gname(k), "the compiled type of " + strings.quote(k)) }}{% if !has(t.shape.base) && t.kind == "trusted" %}{{ gn(gname(k) + "Ref", "the handle of " + strings.quote(k)) }}{{ gn("Trust" + gname(k), "the constructor of " + strings.quote(k)) }}{{ gn("Trust" + gname(k) + "Ref", "the constructor of the handle of " + strings.quote(k)) }}{% end %}{% if !has(t.shape.base) && (t.kind in ["record", "tuple", "variant", "result", "option"] || t.kind == "list" && t.shape.elem.len > 0u) %}{{ gn("New" + gname(k), "the constructor of " + strings.quote(k)) }}{% end %}{% end %}{% end %}{% for i, g in gen.input.nodes %}{% let path = g.path %}{% let t = gen.input.layout.types[i] %}{% let cn = g.names %}{% let n = sname(i, path) %}{% if path != "" && (isstruct(i) != "" || isbits(i) != "") && i >= int(nd()) %}{{ gn(n, "the " + string(t.kind) + " at " + strings.quote(path)) }}{% end %}{% if isstruct(i) != "" && t.kind == "variant" %}{{ gn(n + "Case", "the cases of " + strings.quote(path)) }}{% for c in cn %}{{ gn(n + "Case" + gname(c), "case " + strings.quote(c) + " of " + strings.quote(path)) }}{% end %}{% end %}{% if isbits(i) != "" && t.kind == "enum" %}{% for c in cn %}{{ gn(n + gname(c), "case " + strings.quote(c) + " of " + strings.quote(path)) }}{% end %}{% end %}{% if isbits(i) != "" && t.kind == "flags" %}{% for f in cn %}{{ gn(n + gname(f), "flag " + strings.quote(f) + " of " + strings.quote(path)) }}{% end %}{% end %}{% end %}{% for c in cs %}{% let p = c.split("\t") %}{% let i = int(p[0]) %}{% let t = gen.input.layout.types[i] %}{% if firstcont(cs, c, true) != "" %}{% if i >= int(nd()) %}{{ gn(p[1], "the " + string(t.kind) + " at " + strings.quote(p[3])) }}{% end %}{% if isbuilt(i) != "" %}{{ gn(p[1] + "Builder", "the builder of the " + string(t.kind) + " at " + strings.quote(p[3])) }}{{ gn("Build" + p[1], "the start of a builder of the " + string(t.kind) + " at " + strings.quote(p[3])) }}{% end %}{% if t.kind == "box" || t.kind == "list" && t.shape.elem.len == 0u %}{{ gn("New" + p[1], "the constructor of the " + string(t.kind) + " at " + strings.quote(p[3])) }}{% end %}{% if t.kind == "map" %}{{ gn(ename(i, p[3]), "the entries of " + strings.quote(p[3])) }}{% end %}{% end %}{% end %}{% end %}
-{# The func that makes text a value of the trusted type of node i, or with sfx "Ref" its handle. #}
-{% define trust(i: s64, sfx: string) %}{% let n = gtype(i, "") %}{{ n.contains(".")
+{% define gonames(cs: list<string>) %}{{ gn("Compiled", "the compiled package") }}{{ gn("SchemaHash", "the schema's hash") }}{% for i, k in gen.input.schema.declarations.map(k, k) %}{% let t = gen.input.layout.types[i] %}{% if t.kind == "interface" %}{{ gn(gname(k), "interface " + strings.quote(k)) }}{{ gn("Interface" + gname(k), "the laze.Interface of " + strings.quote(k)) }}{{ gn("Implement" + gname(k), "the implementation of " + strings.quote(k)) }}{{ gn("New" + gname(k), "the constructor of " + strings.quote(k)) }}{% end %}{% if !(t.kind in ["rule", "interface", "world"]) %}{{ gn(gname(k), "type " + strings.quote(k)) }}{{ gn("Type" + gname(k), "the compiled type of " + strings.quote(k)) }}{% if !has(t.shape.base) && t.kind == "trusted" %}{{ gn("Trust" + gname(k), "the constructor of " + strings.quote(k)) }}{% end %}{% if !has(t.shape.base) && (t.kind in ["record", "tuple", "variant", "result", "option"] || t.kind == "list" && t.shape.elem.len > 0u) %}{{ gn("New" + gname(k), "the constructor of " + strings.quote(k)) }}{% end %}{% end %}{% end %}{% for i, g in gen.input.nodes %}{% let path = g.path %}{% let t = gen.input.layout.types[i] %}{% let cn = g.names %}{% let n = sname(i, path) %}{% if path != "" && (isstruct(i) != "" || isbits(i) != "") && i >= int(nd()) %}{{ gn(n, "the " + string(t.kind) + " at " + strings.quote(path)) }}{% if isstruct(i) != "" %}{{ gn("New" + n, "the constructor of the " + string(t.kind) + " at " + strings.quote(path)) }}{% end %}{% end %}{% if isstruct(i) != "" && t.kind == "variant" %}{{ gn(n + "Case", "the cases of " + strings.quote(path)) }}{% for c in cn %}{{ gn(n + "Case" + gname(c), "case " + strings.quote(c) + " of " + strings.quote(path)) }}{% end %}{% end %}{% if isbits(i) != "" && t.kind == "enum" %}{% for c in cn %}{{ gn(n + gname(c), "case " + strings.quote(c) + " of " + strings.quote(path)) }}{% end %}{% end %}{% if isbits(i) != "" && t.kind == "flags" %}{% for f in cn %}{{ gn(n + gname(f), "flag " + strings.quote(f) + " of " + strings.quote(path)) }}{% end %}{% end %}{% end %}{% for c in cs %}{% let p = c.split("\t") %}{% let i = int(p[0]) %}{% let t = gen.input.layout.types[i] %}{% if firstcont(cs, c, true) != "" %}{% if i >= int(nd()) %}{{ gn(p[1], "the " + string(t.kind) + " at " + strings.quote(p[3])) }}{% end %}{% if isbuilt(i) != "" %}{{ gn(p[1] + "Builder", "the builder of the " + string(t.kind) + " at " + strings.quote(p[3])) }}{{ gn("Build" + p[1], "the start of a builder of the " + string(t.kind) + " at " + strings.quote(p[3])) }}{% end %}{% if t.kind == "box" || t.kind == "list" && t.shape.elem.len == 0u || i >= int(nd()) && t.kind != "map" %}{{ gn("New" + p[1], "the constructor of the " + string(t.kind) + " at " + strings.quote(p[3])) }}{% end %}{% if t.kind == "map" %}{{ gn(ename(i, p[3]), "the entries of " + strings.quote(p[3])) }}{% end %}{% end %}{% end %}{% end %}
+{# The func that makes a string a value of the trusted type of node i. #}
+{% define trust(i: s64) %}{% let n = gtype(i, "") %}{{ n.contains(".")
     ? n.replace(".", ".Trust")
-    : "Trust" + n }}{{ sfx }}{% end %}
+    : "Trust" + n }}{% end %}
 {# Whether a node is a container: its own list, option, box or map. #}
 {% define iscont(i: s64) %}{% let t = gen.input.layout.types[i] %}{{ !has(t.shape.base)
     && t.kind in ["list", "option", "box", "map"]
@@ -131,7 +131,7 @@
     : "inline" }}{% end %}
 {# Reading node i at path, n bytes past the view expression x: a scalar's value, a pointer's handle,
    or an inline value's view. #}
-{% define rv(i: s64, path: string, x: string, n: u64) %}{% let k = wk(i, path) %}{% let at = "(" + string(n) + ")" %}{% let v = n == 0u ? x : x + ".At" + at %}{{ k == "scalar" ? rd(i, path, x, n) : k == "string" ? x + ".Str" + at : k == "trusted" ? trust(i, "") + "(" + x + ".Str" + at + ".Bytes())" : k == "list" ? gtype(i, path) + "{L: " + x + ".List" + at + "}" : k == "box" ? gtype(i, path) + "{VIEW: " + v + ".Deref()}" : gtype(i, path) + "{VIEW: " + v + "}" }}{% end %}
+{% define rv(i: s64, path: string, x: string, n: u64) %}{% let k = wk(i, path) %}{% let at = "(" + string(n) + ")" %}{% let v = n == 0u ? x : x + ".At" + at %}{{ k == "scalar" ? rd(i, path, x, n) : k == "string" ? x + ".Str" + at : k == "trusted" ? trust(i) + "(" + x + ".Str" + at + ")" : k == "list" ? gtype(i, path) + "{L: " + x + ".List" + at + "}" : k == "box" ? gtype(i, path) + "{VIEW: " + v + ".Deref()}" : gtype(i, path) + "{VIEW: " + v + "}" }}{% end %}
 {# Writing v, a scalar or a handle of node i at path, n bytes past the view expression x. #}
 {% define wv(i: s64, path: string, x: string, n: u64, v: string) %}{% let k = wk(i,
     path) %}{% let at = "(" + string(n) + ", " %}{{ k == "scalar"
@@ -161,11 +161,14 @@
     "v") }} }
     {% end %}
 {% end %}
-{# VALUE of type n, node i. #}
-{% define common(n: string, i: s64) %}
+{# VALUE and WRAP of type n, node i, which is a scalar, the handle of a list or a map, or a view. #}
+{% define common(n: string, i: s64) %}{% let bits = isbits(i) != "" %}{% let list = isbuilt(i) != "" %}
 
-// VALUE returns x as a value of its type.
-func (x {{ n }}) VALUE() laze.Value { return laze.Value{Type: laze.Type{Linked: &Compiled, Index: {{ i }}}, View: x.VIEW} }
+// VALUE returns x with its type.
+func (x {{ n }}) VALUE() laze.Value { return laze.Value{Type: laze.Type{Linked: &Compiled, Index: {{ i }}}, Arg: {{ bits ? "laze.Arg{Bits: uint64(x)}" : list ? "x.L.Arg()" : "x.VIEW.Arg()" }}} }
+
+// WRAP returns the {{ n }} that x holds.
+func ({{ n }}) WRAP(x laze.Arg) {{ n }} { return {{ n }}{{ bits ? "(x.Bits)" : list ? "{L: x.List()}" : "{VIEW: x.View()}" }} }
 {% end %}
 {# The Go type of declaration i that is an alias, a refinement or a primitive. #}
 {% define atype(i: s64) %}{% let r = int(real(i)) %}{% let t = gen.input.layout.types[r] %}{{ isstub(r) == "" && r < int(nd()) && t.kind in ["record", "tuple", "variant", "result", "enum", "flags", "list", "option", "box", "map"] ? gname(key(r)) : vtype(r, r < int(nd()) ? key(r) : "") }}{% end %}

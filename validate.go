@@ -1,16 +1,13 @@
 package laze
 
 import (
-	"bytes"
-	"cmp"
 	"encoding/binary"
-	"math"
 	"strconv"
 	"unicode/utf8"
 
 	"laze.build/laze/internal/arena"
 	"laze.build/laze/internal/offsets"
-	"laze.build/laze/internal/valid"
+	"laze.build/laze/internal/order"
 )
 
 // maxDepth is how many levels deep a value nests, counting the records, tuples, lists, maps,
@@ -28,132 +25,58 @@ func (e *ValidateError) Error() string {
 	return e.Code + " at offset " + strconv.FormatUint(uint64(e.Offset), 10)
 }
 
-// Validate checks that v's arena holds a value of v.Type at v.View: its regions are in bounds,
-// share no bytes and nest at most 64 levels. It returns the bytes of its regions, its size, which
-// sizes the limits of a check of its rules (spec/rules.md Cost).
+// Validate checks that the bytes of v are a value of its type: its regions are in bounds, share no bytes and
+// nest at most 64 levels.
 //
-// It marks the bytes it has seen in the free space of work, at most 2 bits for each byte the value
-// spans, and leaves work holding the values it held. It allocates only to grow work, and on its
-// first call with work, for a stack of 64 frames that work keeps. Keep one work arena per
-// goroutine, apart from the arenas that hold values, and validate many values with it.
-//
-// A failure is a *ValidateError, or ErrTooLarge if work would pass its maximum size. It never
-// panics on bad bytes. It trusts v.Type, as Linked says, and may panic if a layout or a link there
-// is wrong.
-func Validate(work *Arena, v Value) (uint64, error) {
-	x := validatorOf(work.in(), nil)
-	x.validate(v.Type, v.View.Arena.Bytes(), v.View.Offset)
-	if x.err != nil {
-		return 0, x.err
-	}
-	return x.size, nil
-}
-
-func init() {
-	valid.In = func(l any, index uint32, mem []byte, off uint32, work *arena.Arena, claims valid.Claims) (uint64, uint64, error) {
-		x := validatorOf(work, claims)
-		x.validate(Type{l.(*Linked), index}, mem, off)
-		return x.result()
-	}
-	valid.List = func(l any, index uint32, mem []byte, ptr, n uint32, work *arena.Arena, claims valid.Claims) (uint64, uint64, error) {
-		x := validatorOf(work, claims)
-		x.list(Type{l.(*Linked), index}, mem, ptr, n)
-		return x.result()
-	}
-	valid.Measure = func(l any, index uint32, mem []byte, off uint32, work *arena.Arena) (uint64, uint64) {
-		x := validatorOf(work, nil)
-		x.measure = true
-		x.validate(Type{l.(*Linked), index}, mem, off)
-		return x.measured()
-	}
-	valid.MeasureList = func(l any, index uint32, mem []byte, ptr, n uint32, work *arena.Arena) (uint64, uint64) {
-		x := validatorOf(work, nil)
-		x.measure = true
-		x.list(Type{l.(*Linked), index}, mem, ptr, n)
-		return x.measured()
-	}
-	valid.IsContained = isContained
-	valid.Contained = func(l any, index uint32, kind uint8, from *arena.Arena, ptr, n uint32, work, dst *arena.Arena) (*arena.Arena, error) {
-		a := Arg{Kind: ArgKind(kind), Value: View{(*Arena)(from), ptr}, List: List{(*Arena)(from), ptr, n}}
-		c, err := Type{l.(*Linked), index}.contained(a, (*Arena)(work), (*Arena)(dst))
-		return (*arena.Arena)(c), err
+// It works in a, which may be v's arena. It takes at most 36 bytes for each level that the value nests, and 2
+// bits for each byte that it spans. It pays a step for each 8 bytes of the value, and one for each 1024 that it
+// spans. A failure is a *ValidateError, ErrTooLarge if a has no room, or ErrCostLimit. It never panics on bad bytes.
+// It trusts the type, as Linked says, and may panic if a layout or a link there is wrong.
+func Validate[T Typed](a *Arena, v T) error {
+	x := v.VALUE()
+	switch err := x.Type.check(a, x.Type.Pass(), x.Arg, Reserved); err {
+	case errNotValue:
+		return verr(badBits(x.Type.Deref().node(), x.Arg.Bits), 0)
+	case errNotType:
+		panic(noArena)
+	default:
+		return err
 	}
 }
 
-// isContained is valid.IsContained.
-func isContained(l any, index uint32, mem []byte, off uint32, work *arena.Arena) (bool, error) {
-	x := validatorOf(work, nil)
-	x.validate(Type{l.(*Linked), index}, mem, off)
-	if x.err != nil {
-		return false, x.err
+// Open validates the value of type t at v, as Validate does, and returns it. It is for the bytes of a value that was
+// sent or kept, whose arena OpenArena makes.
+func (t Type) Open(a *Arena, v View) (Value, error) {
+	x := validator{a: a.in(), low: ^uint32(0)}
+	x.place(t, v)
+	if err := x.pay(); err != nil {
+		return Value{}, err
 	}
-	return off == Reserved && x.zeroElsewhere(), nil
-}
-
-// free is the free space of a work arena, as the memory a validation claims in.
-type free struct{ work *arena.Arena }
-
-func (f *free) Grow(n int) ([]byte, bool) {
-	if !f.work.GrowFree(uint64(n)) {
-		return nil, false
-	}
-	return f.work.Free(), true
+	return t.At(v), nil
 }
 
 type validator struct {
-	buf    []byte
-	space  valid.Claims // where the claims are
-	free   free         // the space of a validation that claims in its work arena's free space
-	claims []byte       // the claim words: bit j%64 of byte offset j is bit j%64 of word j/64 - lo
-	lo     uint32       // the word of buf that claims start at
-	words  uint32       // the words claims span
-	// The regions claimed: their bytes, the start of the lowest and the end of the highest.
+	a   *arena.Arena // where it works: the claims from start on, and the frames on the stack
+	buf []byte
+	// from is where the bytes start that the value may use, or 0 for Reserved.
+	from uint32
+	// claims are the claim words, all of which are of a: bit j%64 of word j/64 - lo is for byte j of buf.
+	claims     []byte
+	start, end uint32 // of a, before the walk
+	lo         uint32 // the word that claims start at
+	err        error
+	// size is the bytes of the regions claimed, low the start of the lowest and high the end of the highest.
 	size      uint64
 	low, high uint32
-	measure   bool // the value validated before, so the walk only measures it, and claims nothing
-	err       error
-	// stack holds, in its first depth, the frames on the path to the part being checked, but the
-	// innermost, that have parts left. Each is of a value a level deeper than the one before.
-	stack [maxDepth]frame
-	depth int
-	// home is the schema of the innermost frame, and away the one a part of it was imported from.
-	home, away nodes
+	// links are the schemas on the path through imports to the part being checked, whose own is links[k].
+	links [maxModels]*Linked
+	k     uint8
 }
-
-// validatorOf returns the validator of work, kept in its Scratch, ready for a walk that claims in
-// claims, or in work's free space if claims is nil. A work arena's first validation allocates it.
-func validatorOf(work *arena.Arena, claims valid.Claims) *validator {
-	v, _ := work.Scratch.(*validator)
-	if v == nil {
-		v = new(validator)
-		work.Scratch = v
-	}
-	v.free.work, v.space = work, claims
-	if claims == nil {
-		v.space = &v.free
-	}
-	v.claims, v.lo, v.words, v.err, v.depth = nil, 0, 0, nil, 0
-	v.size, v.low, v.high, v.measure = 0, math.MaxUint32, 0, false
-	return v
-}
-
-// result returns the value's size and span, or the error that ended the walk.
-func (v *validator) result() (size, span uint64, err error) {
-	if v.err != nil {
-		return 0, 0, v.err
-	}
-	size, span = v.measured()
-	return size, span, nil
-}
-
-// measured returns the size and span of a valid value.
-func (v *validator) measured() (size, span uint64) { return v.size, uint64(max(v.high, v.low) - v.low) }
 
 // frame is the parts left of n values of one type, size bytes apart from off: a record, the
 // elements of a list or the entries of a map. Value i is next, and its part at at.
 type frame struct {
-	l    *Linked // the values' type, node ty of l
-	ty   uint32
+	ty   uint32 // the values' type, a node of links[k]
 	off  uint32
 	i, n uint32
 	size uint32
@@ -162,6 +85,34 @@ type frame struct {
 	first, at, end uint32
 	step           step
 	level          uint8 // of the value the parts are in: the record for stepChecks, else the list or map
+	k              uint8
+}
+
+// push keeps f on the stack, with the frames on the path to the part being checked that have parts left.
+// Each is of a value a level deeper than the one before.
+func (v *validator) push(f *frame) bool {
+	b := v.a.PushFrame()
+	if b == nil {
+		return false
+	}
+	b.Put(0, f.ty)
+	b.Put(1, f.off)
+	b.Put(2, f.i)
+	b.Put(3, f.n)
+	b.Put(4, f.size)
+	b.Put(5, f.first)
+	b.Put(6, f.at)
+	b.Put(7, f.end)
+	b.Put(8, uint32(f.step)|uint32(f.level)<<8|uint32(f.k)<<16)
+	return true
+}
+
+func (v *validator) pop(f *frame) {
+	b := v.a.PopFrame()
+	f.ty, f.off, f.i, f.n = b.Word(0), b.Word(1), b.Word(2), b.Word(3)
+	f.size, f.first, f.at, f.end = b.Word(4), b.Word(5), b.Word(6), b.Word(7)
+	w := b.Word(8)
+	f.step, f.level, f.k = step(w), uint8(w>>8), uint8(w>>16)
 }
 
 // step is what the parts of a frame's values are.
@@ -173,59 +124,93 @@ const (
 	stepEntries             // a map entry's key and value
 )
 
-// validate checks the value of type t at off of mem. It sets v.err on failure.
-func (v *validator) validate(t Type, mem []byte, off uint32) {
-	s, ty, ok := v.start(t, mem)
+// place checks the value of type t at p. It sets v.err on failure.
+func (v *validator) place(t Type, p View) {
+	l, ty, ok := v.open(t, p)
 	if !ok {
 		return
 	}
-	node := s.at(ty)
-	e := v.region(off, uint64(le32(node[offsets.NodeSize:])), uint32(node[offsets.NodeAlign]))
+	n := l.nodes.At(ty)
+	e := v.region(p.Offset, uint64(n.Size()), n.Align())
 	var f frame
-	if e == nil && node[offsets.NodePlain] == 0 {
-		f, e = v.part(s, ty, off, 0)
+	if e == nil && !n.Plain() {
+		f, e = v.part(l, ty, p.Offset, 0)
 	}
-	v.finish(f, e)
+	v.close(f, e)
 }
 
-// list checks the list or map of type t whose n elements or entries are at ptr of mem. It sets
-// v.err on failure.
-func (v *validator) list(t Type, mem []byte, ptr, n uint32) {
-	// The arena of an empty list may never have held a value.
-	if n == 0 && len(mem) == 0 {
-		return
+// arg checks x, an argument or a result of the data type t in memory, which passes as pass. It sets v.err on
+// failure.
+func (v *validator) arg(t Type, pass Pass, x Arg) {
+	n := t.node()
+	p := x.List()
+	switch k := n.Kind(); {
+	case k == offsets.KindBox:
+		v.place(t.child(n.Elem()), x.View())
+	case pass == PassPlace:
+		v.place(t, x.View())
+	case isText(k) || k == offsets.KindList && t.child(n.Elem()).node().Kind() == offsets.KindU8:
+		// One region of bytes shares with none, and may start at 0, as text that passes to wasm does.
+		b, end := p.arena.Bytes(), uint64(p.ptr)+uint64(p.n)
+		switch {
+		case p.n > arena.MaxListBytes:
+			v.err = verr("too_large", p.ptr)
+			return
+		case end > uint64(len(b)) || p.n > 0 && v.from > Reserved && p.ptr < v.from:
+			v.err = verr("out_of_bounds", p.ptr)
+			return
+		case isText(k) && !utf8.Valid(b[p.ptr:end]):
+			v.err = verr("bad_utf8", p.ptr)
+		}
+		v.size, v.low, v.high = uint64(p.n), p.ptr, uint32(end)
+	default:
+		if l, ty, ok := v.open(t, x.View()); ok {
+			v.close(v.items(l, l.nodes.At(ty), p.ptr, p.n, p.ptr, 0))
+		}
 	}
-	s, ty, ok := v.start(t, mem)
-	if !ok {
-		return
-	}
-	v.finish(v.items(s, s.at(ty), ptr, n, ptr, 0))
 }
 
-// start readies v for a walk of mem from t, and returns t's data node and its schema, or false if
-// mem can't be an arena.
-func (v *validator) start(t Type, mem []byte) (*nodes, uint32, bool) {
-	if !v.measure && (uint64(len(mem)) > math.MaxUint32 || len(mem) < Reserved) {
+// open readies v for a walk from p, and returns t's data node and its schema, or false if p's arena can't
+// hold a value.
+func (v *validator) open(t Type, p View) (*Linked, uint32, bool) {
+	v.buf = p.Arena.Bytes()
+	if len(v.buf) < Reserved {
 		v.err = verr("out_of_bounds", 0)
 		return nil, 0, false
 	}
-	v.buf = mem
-	v.home = nodesOf(t.Linked)
-	s, ty := &v.home, t.Index
-	if s.at(ty)[offsets.NodeShape] == offsets.ShapeBase {
-		s, ty = v.follow(s, ty)
+	v.start, v.end = v.a.Len(), v.a.End()
+	v.links[0] = t.Linked
+	l, ty := t.Linked, t.Index
+	if l.nodes.At(ty).IsRef() {
+		l, ty = v.follow(l, ty)
 	}
-	return s, ty, true
+	return l, ty, true
 }
 
-// finish checks the parts of f unless e is set, and sets v.err to the walk's error.
-func (v *validator) finish(f frame, e *ValidateError) {
+// close checks the parts of f unless e is set, sets v.err to the walk's error, and gives back what the walk
+// took of v.a, but not the claims' bytes, which last until something else is added.
+func (v *validator) close(f frame, e *ValidateError) {
 	if e == nil && f.n > 0 {
 		e = v.run(f)
 	}
 	if e != nil && v.err == nil {
 		v.err = e
 	}
+	v.a.SetLen(v.start)
+	v.a.SetEnd(v.end)
+}
+
+// pay pays for the regions claimed, also those of a value that is not valid, and for the claims. It returns the error
+// of the validation.
+func (v *validator) pay() error {
+	steps := (v.size + arena.StepBytes - 1) / arena.StepBytes
+	if v.size > 0 {
+		steps += (uint64(v.high-v.low) + 1023) / 1024
+	}
+	if !v.a.Pay(steps) {
+		return ErrCostLimit
+	}
+	return v.err
 }
 
 func verr(code string, off uint32) *ValidateError { return &ValidateError{code, off} }
@@ -233,37 +218,35 @@ func verr(code string, off uint32) *ValidateError { return &ValidateError{code, 
 // run checks the parts of f, and of each frame they open, depth first.
 func (v *validator) run(f frame) *ValidateError {
 	for {
-		if v.home.l != f.l {
-			v.home = nodesOf(f.l)
-		}
-		s, ty, off, level := &v.home, f.ty, f.off, uint32(f.level)
+		v.k = f.k
+		s, ty, off, level := v.links[f.k], f.ty, f.off, uint32(f.level)
 		var e *ValidateError
 		checked := false
 		switch f.step {
 		case stepChecks:
-			c := (*[offsets.SizeofCheck]byte)(s.mem[f.at:])
-			f.at += offsets.SizeofCheck
-			ty, off, level = le32(c[offsets.CheckType:]), off+le32(c[offsets.CheckOffset:]), level+uint32(c[offsets.CheckLevels])
+			c := (*[offsets.SizeofNodeCheck]byte)(s.nodes.Mem[f.at:])
+			f.at += offsets.SizeofNodeCheck
+			ty, off, level = le32(c[offsets.NodeCheckType:]), off+le32(c[offsets.NodeCheckOffset:]), level+uint32(c[offsets.NodeCheckLevels])
 			// A string, bool, char or option that is none needs nothing of its node, which may be an
 			// import stub.
-			switch c[offsets.CheckKind] {
-			case kindString:
+			switch offsets.Kind(c[offsets.NodeCheckKind]) {
+			case offsets.KindString:
 				checked, e = true, v.string(off)
-			case kindBool:
+			case offsets.KindBool:
 				checked, e = true, v.bool(off)
-			case kindChar:
+			case offsets.KindChar:
 				checked, e = true, v.char(off)
-			case kindOption:
+			case offsets.KindOption:
 				checked = v.buf[off] == 0
 			}
 		case stepElems:
 			f.at++
 		case stepEntries:
 			f.at++
-			vo, vt := s.field(ty, 1)
+			vo, vt := s.nodes.Field(ty, 1)
 			e = v.key(s, ty, off, f.i)
 			ty, off = vt, off+vo
-			checked = s.at(vt)[offsets.NodePlain] != 0
+			checked = s.nodes.At(vt).Plain()
 		}
 		if e != nil {
 			return e
@@ -280,17 +263,15 @@ func (v *validator) run(f frame) *ValidateError {
 		// A frame closes before its last part opens one, so a chain of last parts keeps no frames.
 		switch done := f.i == f.n; {
 		case open.n > 0:
-			if !done {
-				v.stack[v.depth] = f
-				v.depth++
+			if !done && !v.push(&f) {
+				return v.full()
 			}
 			f = open
 		case done:
-			if v.depth == 0 {
+			if v.a.End() == v.end {
 				return nil
 			}
-			v.depth--
-			f = v.stack[v.depth]
+			v.pop(&f)
 		}
 	}
 }
@@ -298,63 +279,63 @@ func (v *validator) run(f frame) *ValidateError {
 // part checks the value at off of node ty of s, which is not plain, in a value at level level. It
 // follows options, boxes and payloads up to a value with parts, and returns those as a frame, or one
 // of no values if there are none.
-func (v *validator) part(s *nodes, ty, off, level uint32) (frame, *ValidateError) {
+func (v *validator) part(s *Linked, ty, off, level uint32) (frame, *ValidateError) {
 	for {
-		if s.at(ty)[offsets.NodeShape] == offsets.ShapeBase {
+		if s.nodes.At(ty).IsRef() {
 			s, ty = v.follow(s, ty)
 		}
-		n := s.at(ty)
-		switch k := n[offsets.NodeKind]; k {
-		case kindBool:
+		n := s.nodes.At(ty)
+		switch k := n.Kind(); k {
+		case offsets.KindBool:
 			return frame{}, v.bool(off)
-		case kindChar:
+		case offsets.KindChar:
 			return frame{}, v.char(off)
-		case kindString, kindTrusted:
+		case offsets.KindString, offsets.KindTrusted:
 			return frame{}, v.string(off)
-		case kindRecord, kindTuple:
+		case offsets.KindRecord, offsets.KindTuple:
 			return v.frame(s, ty, off, 1, level), nil
-		case kindList, kindMap:
-			if size := le32(n[offsets.NodeLen:]); k == kindList && size > 0 {
-				return v.frame(s, le32(n[offsets.NodeElem:]), off, size, level+1), nil
+		case offsets.KindList, offsets.KindMap:
+			if size := n.Len(); k == offsets.KindList && size > 0 {
+				return v.frame(s, n.Elem(), off, size, level+1), nil
 			}
 			return v.items(s, n, v.u32(off), v.u32(off+4), off, level)
-		case kindBox:
-			ty = le32(n[offsets.NodeElem:])
-			en := s.at(ty)
+		case offsets.KindBox:
+			ty = n.Elem()
+			en := s.nodes.At(ty)
 			ptr := v.u32(off)
 			if ptr == 0 {
 				return frame{}, verr("null_box", off)
 			}
-			if e := v.region(ptr, uint64(le32(en[offsets.NodeSize:])), uint32(en[offsets.NodeAlign])); e != nil {
+			if e := v.region(ptr, uint64(en.Size()), en.Align()); e != nil {
 				return frame{}, e
 			}
 			off = ptr
-		case kindOption:
+		case offsets.KindOption:
 			switch v.buf[off] {
 			case 0:
 				return frame{}, nil
 			case 1:
-				ty, off = le32(n[offsets.NodeElem:]), off+uint32(n[offsets.NodeAlign])
+				ty, off = n.Elem(), off+n.Align()
 			default:
 				return frame{}, verr("bad_discriminant", off)
 			}
-		case kindVariant, kindResult:
-			disc := v.load(off, uint32(n[offsets.NodeDiscSize]))
-			if disc >= le32(n[offsets.NodeCases+4:]) {
+		case offsets.KindVariant, offsets.KindResult:
+			disc := v.load(off, n.DiscSize())
+			if disc >= n.CaseCount() {
 				return frame{}, verr("bad_discriminant", off)
 			}
-			c := s.mem[le32(n[offsets.NodeCases:])+disc*offsets.SizeofCase:]
-			if c[0] == 0 {
+			payload, ok := s.nodes.Case(ty, disc)
+			if !ok {
 				return frame{}, nil
 			}
-			ty, off, level = le32(c[offsets.OptionPayload:]), off+uint32(n[offsets.NodeAlign]), level+1
-		case kindEnum:
-			if v.load(off, le32(n[offsets.NodeSize:])) >= le32(n[offsets.NodeLabels:]) {
+			ty, off, level = payload, off+n.Align(), level+1
+		case offsets.KindEnum:
+			if v.load(off, n.Size()) >= n.Labels() {
 				return frame{}, verr("bad_discriminant", off)
 			}
 			return frame{}, nil
-		case kindFlags:
-			if count := le32(n[offsets.NodeLabels:]); count < 32 && v.load(off, le32(n[offsets.NodeSize:]))>>count != 0 {
+		case offsets.KindFlags:
+			if count := n.Labels(); count < 32 && v.load(off, n.Size())>>count != 0 {
 				return frame{}, verr("bad_flags", off)
 			}
 			return frame{}, nil
@@ -362,10 +343,10 @@ func (v *validator) part(s *nodes, ty, off, level uint32) (frame, *ValidateError
 			panic("laze: a value of a node of kind " + strconv.Itoa(int(k)))
 		}
 		// A box's target or a payload, a region root.
-		switch n := s.at(ty); {
-		case level+uint32(n[offsets.NodeHeight]) > maxDepth:
+		switch n := s.nodes.At(ty); {
+		case level+n.Height() > maxDepth:
 			return frame{}, verr("depth_limit", off)
-		case n[offsets.NodePlain] != 0:
+		case n.Plain():
 			return frame{}, nil
 		}
 	}
@@ -374,34 +355,34 @@ func (v *validator) part(s *nodes, ty, off, level uint32) (frame, *ValidateError
 // items claims the region at ptr of the count elements or entries of a value of node n of s, a list
 // or a map, and returns their parts. The value is in one at level level, and one too large fails
 // at off.
-func (v *validator) items(s *nodes, n *[offsets.SizeofNode]byte, ptr, count, off, level uint32) (frame, *ValidateError) {
-	ety := le32(n[offsets.NodeElem:])
-	en := s.at(ety)
-	size := uint64(count) * uint64(le32(en[offsets.NodeSize:]))
+func (v *validator) items(s *Linked, n *offsets.Node, ptr, count, off, level uint32) (frame, *ValidateError) {
+	ety := n.Elem()
+	en := s.nodes.At(ety)
+	size := uint64(count) * uint64(en.Size())
 	if size > arena.MaxListBytes {
 		return frame{}, verr("too_large", off)
 	}
-	if e := v.region(ptr, size, uint32(en[offsets.NodeAlign])); e != nil {
+	if e := v.region(ptr, size, en.Align()); e != nil {
 		return frame{}, e
 	}
-	return v.elems(s, ety, ptr, count, n[offsets.NodeKind] == kindMap, level)
+	return v.elems(s, ety, ptr, count, n.Kind() == offsets.KindMap, level)
 }
 
 // elems returns the parts of the n elements from ptr of a list of node ty of s, or with isMap the
 // entries of a map whose entry tuple it is, in a value at level level. Their region is claimed.
-func (v *validator) elems(s *nodes, ty, ptr, n uint32, isMap bool, level uint32) (frame, *ValidateError) {
+func (v *validator) elems(s *Linked, ty, ptr, n uint32, isMap bool, level uint32) (frame, *ValidateError) {
 	if n == 0 {
 		return frame{}, nil
 	}
-	en := s.at(ty)
-	height := uint32(en[offsets.NodeHeight])
+	en := s.nodes.At(ty)
+	height := en.Height()
 	if isMap {
 		// An entry tuple is no level, since its key and value are in the map.
 		if level+height > maxDepth {
-			vo, _ := s.field(ty, 1)
+			vo, _ := s.nodes.Field(ty, 1)
 			return frame{}, verr("depth_limit", ptr+vo)
 		}
-		return frame{l: s.l, ty: ty, off: ptr, n: n, size: le32(en[offsets.NodeSize:]), end: 1, step: stepEntries, level: uint8(level + 1)}, nil
+		return frame{k: v.k, ty: ty, off: ptr, n: n, size: en.Size(), end: 1, step: stepEntries, level: uint8(level + 1)}, nil
 	}
 	if level+1+height > maxDepth {
 		return frame{}, verr("depth_limit", ptr)
@@ -411,51 +392,51 @@ func (v *validator) elems(s *nodes, ty, ptr, n uint32, isMap bool, level uint32)
 
 // frame returns the parts of the n values of node ty of s from off, in a value at level level, or
 // none if the values are plain.
-func (v *validator) frame(s *nodes, ty, off, n, level uint32) frame {
-	if s.at(ty)[offsets.NodeShape] == offsets.ShapeBase {
+func (v *validator) frame(s *Linked, ty, off, n, level uint32) frame {
+	if s.nodes.At(ty).IsRef() {
 		s, ty = v.follow(s, ty)
 	}
-	e := s.at(ty)
-	if e[offsets.NodePlain] != 0 {
+	e := s.nodes.At(ty)
+	if e.Plain() {
 		return frame{}
 	}
-	f := frame{l: s.l, ty: ty, off: off, n: n, size: le32(e[offsets.NodeSize:]), end: 1, step: stepElems, level: uint8(level)}
-	if k := e[offsets.NodeKind]; k == kindRecord || k == kindTuple {
-		f.first = le32(e[offsets.NodeChecks:])
-		f.at, f.end = f.first, f.first+le32(e[offsets.NodeChecks+4:])*offsets.SizeofCheck
+	f := frame{k: v.k, ty: ty, off: off, n: n, size: e.Size(), end: 1, step: stepElems, level: uint8(level)}
+	if k := e.Kind(); k == offsets.KindRecord || k == offsets.KindTuple {
+		f.first, f.end = e.Checks()
+		f.at = f.first
 		f.step, f.level = stepChecks, f.level+1
 	}
 	return f
 }
 
 // follow returns the data node that reference node ty of s ends at, and its schema.
-func (v *validator) follow(s *nodes, ty uint32) (*nodes, uint32) {
-	t := Type{s.l, ty}.follow()
-	if t.Linked != s.l {
-		v.away = nodesOf(t.Linked)
-		s = &v.away
+func (v *validator) follow(s *Linked, ty uint32) (*Linked, uint32) {
+	t := Type{s, ty}.follow()
+	if t.Linked != s {
+		v.k++
+		v.links[v.k] = t.Linked
 	}
-	return s, t.Index
+	return t.Linked, t.Index
 }
 
 // key checks the key of map entry i, whose entry tuple is node ty of s, at off, then that it is
 // greater than the one before. A key is a primitive, whose reference nodes have its kind and size.
-func (v *validator) key(s *nodes, ty, off, i uint32) *ValidateError {
-	_, kt := s.field(ty, 0)
-	n := s.at(kt)
+func (v *validator) key(s *Linked, ty, off, i uint32) *ValidateError {
+	_, kt := s.nodes.Field(ty, 0)
+	n := s.nodes.At(kt)
 	var e *ValidateError
-	switch n[offsets.NodeKind] {
-	case kindString:
+	switch n.Kind() {
+	case offsets.KindString:
 		e = v.string(off)
-	case kindBool:
+	case offsets.KindBool:
 		e = v.bool(off)
-	case kindChar:
+	case offsets.KindChar:
 		e = v.char(off)
 	}
 	if e != nil {
 		return e
 	}
-	if i > 0 && v.keyCmp(n[offsets.NodeKind], le32(n[offsets.NodeSize:]), off-le32(s.at(ty)[offsets.NodeSize:]), off) >= 0 {
+	if i > 0 && order.Compare(order.Read(n.Kind(), v.buf, v.buf[off-s.nodes.At(ty).Size():]), order.Read(n.Kind(), v.buf, v.buf[off:])) >= 0 {
 		return verr("unsorted_map", off)
 	}
 	return nil
@@ -475,15 +456,17 @@ func (v *validator) char(off uint32) *ValidateError {
 	return nil
 }
 
-func (v *validator) string(off uint32) *ValidateError {
-	ptr, n := v.u32(off), v.u32(off+4)
+func (v *validator) string(off uint32) *ValidateError { return v.text(v.u32(off), v.u32(off+4), off) }
+
+// text checks the text of n bytes at ptr. One too large fails at off.
+func (v *validator) text(ptr, n, off uint32) *ValidateError {
 	if n > arena.MaxListBytes {
 		return verr("too_large", off)
 	}
 	if e := v.region(ptr, uint64(n), 1); e != nil {
 		return e
 	}
-	if !v.measure && !utf8.Valid(v.buf[ptr:ptr+n]) {
+	if !utf8.Valid(v.buf[ptr : ptr+n]) {
 		return verr("bad_utf8", ptr)
 	}
 	return nil
@@ -491,40 +474,47 @@ func (v *validator) string(off uint32) *ValidateError {
 
 // region checks and claims the bytes a pointer refers to.
 func (v *validator) region(off uint32, n uint64, align uint32) *ValidateError {
-	switch {
+	switch end := uint64(off) + n; {
 	case off&(align-1) != 0:
 		return verr("misaligned", off)
-	case uint64(off)+n > uint64(len(v.buf)):
+	case end > uint64(len(v.buf)):
 		return verr("out_of_bounds", off)
-	}
-	if n == 0 {
+	case n == 0:
+		return nil
+	default:
+		if e := v.claim(off, uint32(n)); e != nil {
+			return e
+		}
+		v.size += n
+		v.low, v.high = min(v.low, off), max(v.high, uint32(end))
 		return nil
 	}
-	v.size += n
-	v.low, v.high = min(v.low, off), max(v.high, off+uint32(n))
-	if v.measure {
-		return nil
-	}
-	return v.claim(off, uint32(n))
 }
 
-// errArena stops a walk whose work arena is full, after it set v.err.
-var errArena = &ValidateError{}
+// full stops the walk with ErrTooLarge.
+func (v *validator) full() *ValidateError {
+	v.err = ErrTooLarge
+	return &errFull
+}
 
-// claim marks the n > 0 bytes at off as used. It fails overlap if any byte already was or is below
-// Reserved. On overlap the error ends validation, so leaving the conflicting word unclaimed doesn't
-// matter.
+var errFull ValidateError
+
+// claim marks the n > 0 bytes at off as used. It fails overlap if any byte already was or is below Reserved, and
+// out_of_bounds if one is below from. On overlap the error ends validation, so leaving the conflicting word
+// unclaimed doesn't matter.
 func (v *validator) claim(off, n uint32) *ValidateError {
-	if off < Reserved {
+	switch {
+	case off < Reserved:
 		return verr("overlap", off)
+	case off < v.from:
+		return verr("out_of_bounds", off)
 	}
 	end := uint64(off) + uint64(n)
 	first, last := off/64, uint32((end+63)/64)
 	// Words outside the window, below it too as the subtraction wraps, grow it.
-	if first-v.lo >= v.words || last-v.lo > v.words {
+	if words := uint32(len(v.claims) / 8); first-v.lo >= words || last-v.lo > words {
 		if !v.cover(first, last) {
-			v.err = valid.ErrArena
-			return errArena
+			return v.full()
 		}
 	}
 	k, i := 8*int(first-v.lo), uint64(off)
@@ -555,15 +545,15 @@ func (v *validator) claim(off, n uint32) *ValidateError {
 	return nil
 }
 
-// cover grows the window to span words [first, last), or reports false if the work arena has no
-// room. It at least doubles the words up to the last claimed one when it grows down, and up to
-// doubles them within the room it has when it grows up. Growing down gives up the free words above
-// them, so the window needs no more than twice the words the value spans.
+// cover grows the window to span words [first, last), or reports false if v.a has no room. It at least
+// doubles the words up to the last claimed one when it grows down, and up to doubles them within a quarter of
+// the free bytes when it grows up. Growing down gives up the free words above them, so the window needs no
+// more than twice the words the value spans.
 func (v *validator) cover(first, last uint32) bool {
-	if v.words == 0 {
+	old := uint32(len(v.claims) / 8)
+	if old == 0 {
 		v.lo = first
 	}
-	old := v.words
 	for old > 0 && binary.LittleEndian.Uint64(v.claims[8*(old-1):]) == 0 {
 		old--
 	}
@@ -572,69 +562,22 @@ func (v *validator) cover(first, last uint32) bool {
 		lo = min(first, lo-min(lo, old))
 	}
 	shift, words := v.lo-lo, hi-lo
-	if 8*int(words) > len(v.claims) {
-		claims, ok := v.space.Grow(8 * int(words))
-		if !ok {
-			return false
-		}
-		v.claims = claims
+	room := v.a.End() - v.start
+	if 8*uint64(words) > uint64(room) {
+		return false
 	}
 	// So a value laid out upward grows the window a few times, not once a word.
 	if shift == 0 {
-		words = max(words, uint32(min(2*int(old), len(v.claims)/8)))
+		words = max(words, min(2*old, room/32))
 	}
-	bits := v.claims[:8*words]
+	bits := v.a.Buf()[v.start:][:8*words]
 	if shift > 0 {
 		copy(bits[8*shift:], bits[:8*old])
 		clear(bits[:8*shift])
 	}
 	clear(bits[8*(shift+old):])
-	v.lo, v.words = lo, words
-	return true
-}
-
-// zeroElsewhere reports whether every byte of the validated memory that no claim covers is 0. It
-// reads the claims a word, 64 bytes, at a time.
-func (v *validator) zeroElsewhere() bool {
-	mem := v.buf
-	lo, hi := min(64*int(v.lo), len(mem)), min(64*int(v.lo+v.words), len(mem))
-	if !allZero(mem[:lo]) || !allZero(mem[hi:]) {
-		return false
-	}
-	for k := 0; lo+64*k < hi; k++ {
-		chunk := mem[lo+64*k : min(lo+64*k+64, hi)]
-		w := binary.LittleEndian.Uint64(v.claims[8*k:])
-		switch w {
-		case ^uint64(0):
-			continue
-		case 0:
-			if !allZero(chunk) {
-				return false
-			}
-			continue
-		}
-		for i, b := range chunk {
-			if b != 0 && w>>i&1 == 0 {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-// allZero reports whether every byte of b is 0.
-func allZero(b []byte) bool {
-	for len(b) >= 8 {
-		if binary.LittleEndian.Uint64(b) != 0 {
-			return false
-		}
-		b = b[8:]
-	}
-	for _, c := range b {
-		if c != 0 {
-			return false
-		}
-	}
+	v.lo, v.claims = lo, bits
+	v.a.SetLen(v.start + 8*words)
 	return true
 }
 
@@ -649,30 +592,4 @@ func (v *validator) load(off, size uint32) uint32 {
 		return uint32(binary.LittleEndian.Uint16(v.buf[off:]))
 	}
 	return v.u32(off)
-}
-
-// keyCmp orders two valid map keys of kind k and size bytes.
-func (v *validator) keyCmp(k uint8, size, a, b uint32) int {
-	if k == kindString {
-		return bytes.Compare(v.strAt(a), v.strAt(b))
-	}
-	x, y := v.uint(a, size), v.uint(b, size)
-	if isSigned(k) {
-		shift := 64 - 8*size
-		return cmp.Compare(int64(x<<shift)>>shift, int64(y<<shift)>>shift)
-	}
-	return cmp.Compare(x, y)
-}
-
-func (v *validator) uint(off, size uint32) uint64 {
-	var x uint64
-	for i := size; i > 0; i-- {
-		x = x<<8 | uint64(v.buf[off+i-1])
-	}
-	return x
-}
-
-func (v *validator) strAt(off uint32) []byte {
-	ptr, n := v.u32(off), v.u32(off+4)
-	return v.buf[ptr : ptr+n]
 }

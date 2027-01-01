@@ -22,7 +22,7 @@ var file []byte
 // Compiled is this package, compiled and linked to its imports.
 var Compiled = laze.Link(file, nil)
 
-// The declared types, as lazejson.Codec's Unmarshal(TypeX, in, a) takes them.
+// The declared types, as laze.Value and lazeprogram's Rules take them.
 var (
 	TypeCard     = laze.Type{Linked: &Compiled, Index: 0}
 	TypeEmployee = laze.Type{Linked: &Compiled, Index: 1}
@@ -42,10 +42,13 @@ func NewCard(a *laze.Arena) (Card, error) {
 	return Card{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Card) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the Card that x holds.
+func (Card) WRAP(x laze.Arg) Card { return Card{VIEW: x.View()} }
 
 func (x Card) Line1() laze.String     { return x.VIEW.Str(0) }
 func (x Card) SetLine1(v laze.String) { x.VIEW.PutStr(0, v) }
@@ -83,10 +86,13 @@ func NewEmployee(a *laze.Arena) (Employee, error) {
 	return Employee{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Employee) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 1}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 1}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the Employee that x holds.
+func (Employee) WRAP(x laze.Arg) Employee { return Employee{VIEW: x.View()} }
 
 func (x Employee) Profile() Profile { return Profile{VIEW: x.VIEW} }
 
@@ -101,10 +107,13 @@ func NewLookup(a *laze.Arena) (Lookup, error) {
 	return Lookup{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Lookup) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the Lookup that x holds.
+func (Lookup) WRAP(x laze.Arg) Lookup { return Lookup{VIEW: x.View()} }
 
 // Ok returns the payload, if the value is the "ok" case.
 //
@@ -149,10 +158,13 @@ func NewProfile(a *laze.Arena) (Profile, error) {
 	return Profile{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Profile) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 3}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 3}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the Profile that x holds.
+func (Profile) WRAP(x laze.Arg) Profile { return Profile{VIEW: x.View()} }
 
 func (x Profile) Id() uint64     { return x.VIEW.U64(0) }
 func (x Profile) SetId(v uint64) { x.VIEW.PutU64(0, v) }
@@ -204,6 +216,14 @@ func (x Role) String() string {
 	return "Role(" + strconv.Itoa(int(x)) + ")"
 }
 
+// VALUE returns x with its type.
+func (x Role) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 4}, Arg: laze.Arg{Bits: uint64(x)}}
+}
+
+// WRAP returns the Role that x holds.
+func (Role) WRAP(x laze.Arg) Role { return Role(x.Bits) }
+
 // Status is a view of the variant "status".
 type Status struct{ VIEW laze.View }
 
@@ -213,10 +233,13 @@ func NewStatus(a *laze.Arena) (Status, error) {
 	return Status{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Status) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 5}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 5}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the Status that x holds.
+func (Status) WRAP(x laze.Arg) Status { return Status{VIEW: x.View()} }
 
 // StatusCase is a case of Status.
 type StatusCase uint32
@@ -257,10 +280,19 @@ func (x Status) SetSuspended(v laze.String) {
 // EmployeeBoxOption is a view of an option of EmployeeBox.
 type EmployeeBoxOption struct{ VIEW laze.View }
 
-// VALUE returns x as a value of its type.
-func (x EmployeeBoxOption) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 7}, View: x.VIEW}
+// NewEmployeeBoxOption allocates a zero EmployeeBoxOption.
+func NewEmployeeBoxOption(a *laze.Arena) (EmployeeBoxOption, error) {
+	v, err := a.New(8, 4)
+	return EmployeeBoxOption{VIEW: v}, err
 }
+
+// VALUE returns x with its type.
+func (x EmployeeBoxOption) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 7}, Arg: x.VIEW.Arg()}
+}
+
+// WRAP returns the EmployeeBoxOption that x holds.
+func (EmployeeBoxOption) WRAP(x laze.Arg) EmployeeBoxOption { return EmployeeBoxOption{VIEW: x.View()} }
 
 // Get returns the value, if there is one.
 func (x EmployeeBoxOption) Get() (EmployeeBox, bool) {
@@ -285,11 +317,27 @@ func NewEmployeeBox(a *laze.Arena) (EmployeeBox, error) {
 	return EmployeeBox{VIEW: v}, err
 }
 
+// VALUE returns x with its type.
+func (x EmployeeBox) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 8}, Arg: x.VIEW.Arg()}
+}
+
+// WRAP returns the EmployeeBox that x holds.
+func (EmployeeBox) WRAP(x laze.Arg) EmployeeBox { return EmployeeBox{VIEW: x.View()} }
+
 // Get returns the boxed value.
 func (x EmployeeBox) Get() Employee { return Employee{VIEW: x.VIEW} }
 
 // StringList is a list of laze.String: the handle of its elements, which a field of its type is set to.
 type StringList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x StringList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 10}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the StringList that x holds.
+func (StringList) WRAP(x laze.Arg) StringList { return StringList{L: x.List()} }
 
 // NewStringList allocates a list of n zero elements.
 func NewStringList(a *laze.Arena, n uint32) (StringList, error) {
@@ -316,8 +364,7 @@ func (x StringList) All() iter.Seq2[uint32, laze.String] {
 // BuildStringList starts a builder of a list of laze.String.
 func BuildStringList(a *laze.Arena) StringListBuilder { return StringListBuilder{a.Build(8, 4)} }
 
-// StringListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// StringListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type StringListBuilder struct{ b laze.Builder }
 
 // Append stages the element v.
@@ -334,7 +381,6 @@ func (b *StringListBuilder) Finish() (StringList, error) {
 	l, err := b.b.Finish()
 	return StringList{L: l}, err
 }
-func (b *StringListBuilder) Discard() { b.b.Discard() }
 
 // The role printed on a card.
 type Title = Role

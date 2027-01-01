@@ -43,9 +43,9 @@ func TestValuesSuite(t *testing.T) {
 	cases, models := readValues(t)
 	var errs []string
 	for i, c := range cases {
-		src := laze.Value{Type: lookup(t, models[c.Schema], c.Type), View: view(lazetest.Unhex(t, c.Arena), c.Root)}
 		got, want := "ok", "ok"
-		if _, err := laze.Validate(new(laze.Arena), src); err != nil {
+		src, err := lookup(t, models[c.Schema], c.Type).Open(lazetest.Arena(), view(lazetest.Unhex(t, c.Arena), c.Root))
+		if err != nil {
 			got = err.Error()
 		}
 		if c.Invalid != nil {
@@ -59,8 +59,15 @@ func TestValuesSuite(t *testing.T) {
 			continue
 		}
 		before := lazetest.Unhex(t, c.Copy.ArenaBefore)
-		a := laze.MakeArena(before, laze.MaxSize)
-		moved := lazetest.Must(laze.Copy(&a, src)).View.Offset
+		a := lazetest.Arena()
+		if len(before) > laze.Reserved {
+			lazetest.Must(a.NewBytes(before[laze.Reserved:]))
+		}
+		to := lazetest.Must(src.Type.New(a))
+		if err := src.Type.CopyAt(to, src.Arg); err != nil {
+			t.Fatal(err)
+		}
+		moved := to.Offset
 		if have := hex.EncodeToString(a.Bytes()); moved != c.Copy.Root || have != c.Copy.Arena {
 			errs = append(errs, fmt.Sprintf("case %d (%s): copy to %d %s, want %d %s", i, c.Type, moved, have, c.Copy.Root, c.Copy.Arena))
 		}
@@ -73,25 +80,25 @@ func BenchmarkValidate(b *testing.B) {
 	var vs []laze.Value
 	for _, c := range cases {
 		if c.Invalid == nil {
-			vs = append(vs, laze.Value{Type: lookup(b, models[c.Schema], c.Type), View: view(lazetest.Unhex(b, c.Arena), c.Root)})
+			vs = append(vs, lookup(b, models[c.Schema], c.Type).At(view(lazetest.Unhex(b, c.Arena), c.Root)))
 		}
 	}
 	b.Run("validate", func(b *testing.B) {
-		var work laze.Arena
+		work := lazetest.Arena()
 		for b.Loop() {
 			for _, v := range vs {
-				if _, err := laze.Validate(&work, v); err != nil {
+				if err := laze.Validate(work, v); err != nil {
 					b.Fatal(err)
 				}
 			}
 		}
 	})
 	b.Run("copy", func(b *testing.B) {
-		var a laze.Arena
+		a := lazetest.Arena()
 		for b.Loop() {
 			for _, v := range vs {
 				a.Reset()
-				laze.Copy(&a, v)
+				lazetest.Copy(a, v)
 			}
 		}
 	})

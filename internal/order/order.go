@@ -6,66 +6,46 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/binary"
-)
 
-// Kind is a key's kind, with the number the schema gives it. Bool orders as U8 and Char as U32.
-type Kind uint8
-
-const (
-	Bool Kind = iota
-	S8
-	U8
-	S16
-	U16
-	S32
-	U32
-	S64
-	U64
-	_ // f32
-	_ // f64
-	Char
-	String
+	"laze.build/laze/internal/offsets"
 )
 
 // Key is a map key: S's bytes for a string, else N, sign-extended for the signed kinds. The keys
 // of one map share a kind.
 type Key struct {
-	Kind Kind
+	Kind offsets.Kind
 	N    uint64
 	S    []byte
 }
 
 // Read returns the key of kind k whose bytes start b, a string's bytes in mem.
-func Read(k Kind, mem, b []byte) Key {
+func Read(k offsets.Kind, mem, b []byte) Key {
 	switch k {
-	case String:
+	case offsets.KindString:
 		p := binary.LittleEndian.Uint32(b)
 		return Key{Kind: k, S: mem[p : p+binary.LittleEndian.Uint32(b[4:])]}
-	case Bool, U8:
+	case offsets.KindBool, offsets.KindU8:
 		return Key{Kind: k, N: uint64(b[0])}
-	case U16:
+	case offsets.KindU16:
 		return Key{Kind: k, N: uint64(binary.LittleEndian.Uint16(b))}
-	case Char, U32:
+	case offsets.KindChar, offsets.KindU32:
 		return Key{Kind: k, N: uint64(binary.LittleEndian.Uint32(b))}
-	case U64, S64:
+	case offsets.KindU64, offsets.KindS64:
 		return Key{Kind: k, N: binary.LittleEndian.Uint64(b)}
-	case S8:
+	case offsets.KindS8:
 		return Key{Kind: k, N: uint64(int64(int8(b[0])))}
-	case S16:
+	case offsets.KindS16:
 		return Key{Kind: k, N: uint64(int64(int16(binary.LittleEndian.Uint16(b))))}
-	case S32:
+	case offsets.KindS32:
 		return Key{Kind: k, N: uint64(int64(int32(binary.LittleEndian.Uint32(b))))}
 	}
 	panic("laze: map key kind")
 }
 
-// Signed reports whether k is a signed integer kind.
-func (k Kind) Signed() bool { return k == S8 || k == S16 || k == S32 || k == S64 }
-
 // Compare orders a against b, keys of one kind.
 func Compare(a, b Key) int {
 	switch {
-	case a.Kind == String:
+	case a.Kind == offsets.KindString:
 		return bytes.Compare(a.S, b.S)
 	case a.Kind.Signed():
 		return cmp.Compare(int64(a.N), int64(b.N))

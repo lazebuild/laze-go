@@ -1,7 +1,9 @@
 package lazejson_test
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,6 +11,7 @@ import (
 	"laze.build/laze"
 
 	"laze.build/laze/internal/lazetest"
+	"laze.build/laze/lazejson"
 )
 
 const benchDir = "../.laze/conformance/bench/json"
@@ -105,16 +108,16 @@ func (w *workload) bytes() int64 {
 }
 
 // BenchmarkJSON runs each workload of conformance/bench/json. One op is one pass over its values,
-// unmarshalling into one arena, or marshalling into one output, reset between values. MB/s is input
+// decoding into one arena, reset between values, or marshalling to nowhere. MB/s is input
 // bytes per op in both directions.
 func BenchmarkJSON(b *testing.B) {
 	for _, w := range loadWorkloads(b) {
 		b.Run("decode/"+w.name, func(b *testing.B) {
-			a := new(laze.Arena)
+			a := lazetest.Arena()
 			pass := func() {
 				for _, v := range w.values {
 					a.Reset()
-					if _, err := v.c.Unmarshal(v.in, a); err != nil {
+					if _, err := v.c.Decode(v.in, a); err != nil {
 						b.Fatal(err)
 					}
 				}
@@ -133,17 +136,16 @@ func BenchmarkJSON(b *testing.B) {
 			vs := make([]laze.Value, len(w.values))
 			for i, v := range w.values {
 				var err error
-				if vs[i], err = v.c.Unmarshal(v.in, new(laze.Arena)); err != nil {
+				if vs[i], err = v.c.Decode(v.in, lazetest.Arena()); err != nil {
 					b.Fatal(err)
 				}
 			}
-			out := make([]byte, 0, w.bytes())
+			work := lazetest.Arena()
 			b.SetBytes(w.bytes())
 			b.ReportAllocs()
 			for b.Loop() {
-				for i, v := range w.values {
-					var err error
-					if out, err = v.c.MarshalAppend(out[:0], vs[i]); err != nil {
+				for i := range vs {
+					if err := lazejson.Marshal(io.Discard, work, vs[i]); err != nil {
 						b.Fatal(err)
 					}
 				}
@@ -163,16 +165,17 @@ func TestJSONRoundTrip(t *testing.T) {
 			var outs [2][]byte
 			in := v.in
 			for k := range outs {
-				x, err := v.c.Unmarshal(in, new(laze.Arena))
+				x, err := v.c.Decode(in, lazetest.Arena())
 				if err != nil {
 					t.Fatalf("%s %d: decode: %v", w.name, i, err)
 				}
-				if _, err := laze.Validate(new(laze.Arena), x); err != nil {
+				if err := laze.Validate(lazetest.Arena(), x); err != nil {
 					t.Fatalf("%s %d: %v", w.name, i, err)
 				}
 				if outs[k], err = v.c.Marshal(x); err != nil {
 					t.Fatalf("%s %d: encode: %v", w.name, i, err)
 				}
+				outs[k] = bytes.Clone(outs[k])
 				in = outs[k]
 			}
 			if canonical && string(outs[0]) != string(v.in) {

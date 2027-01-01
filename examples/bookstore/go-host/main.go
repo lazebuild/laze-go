@@ -5,6 +5,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -30,8 +31,8 @@ func main() {
 	}
 	shelf := bookstore.ImplementShelf(b)
 	type guest struct {
-		name   string
-		client *bookstore.BookstoreClient
+		name  string
+		store bookstore.Bookstore
 	}
 	var guests []guest
 	for _, p := range os.Args[1:] {
@@ -44,34 +45,31 @@ func main() {
 		if err != nil {
 			log.Fatalf("%s: %v", p, err)
 		}
-		client, err := bookstore.NewBookstoreClient(export)
+		store, err := bookstore.NewBookstore(export)
 		if err != nil {
 			log.Fatalf("%s: %v", p, err)
 		}
-		guests = append(guests, guest{filepath.Base(p), client})
+		guests = append(guests, guest{filepath.Base(p), store})
 	}
-	rules, err := lazeprogram.NewRules(bookstore.TypeGetBookRequest)
+	packages, err := lazeprogram.Load(&bookstore.Compiled)
 	if err != nil {
 		log.Fatal(err)
 	}
+	rules := packages.Rules(bookstore.TypeGetBookRequest)
 
-	// The work arena of checks and encodes, with a limit on what a hostile request can take.
-	work := laze.MakeArena(nil, 1<<20)
-	var out laze.Arena
-	var c lazejson.Codec
-	var text []byte
+	// A request takes at most 1 MiB and 2^20 steps, and 2^6 more for each byte, also a hostile one.
+	a := laze.NewArena(make([]byte, 1<<20), 65<<20)
 	in := bufio.NewScanner(os.Stdin)
 	for in.Scan() {
-		var a laze.Arena
-		v, err := c.Unmarshal(bookstore.TypeGetBookRequest, in.Bytes(), &a)
+		a.Reset()
+		request, err := lazejson.Unmarshal[bookstore.GetBookRequest](a, bytes.NewReader(in.Bytes()))
 		if err != nil {
 			log.Fatalf("%s: %v", in.Bytes(), err)
 		}
-		var limit laze.Limit
 		violated := false
-		for x, err := range rules.Check(&work, v) {
+		for x, err := range rules.Check(a, request) {
 			switch {
-			case errors.As(err, &limit):
+			case errors.Is(err, laze.ErrCostLimit):
 				fmt.Printf("%s -> %v\n", in.Bytes(), err)
 			case err != nil:
 				log.Fatalf("%s: %v", in.Bytes(), err)
@@ -85,14 +83,17 @@ func main() {
 			continue
 		}
 		for _, g := range guests {
-			res, err := g.client.GetBook(ctx, bookstore.GetBookRequest{VIEW: v.View}, &laze.Call{Out: &out})
+			start := a.Len()
+			res, err := g.store.GetBook(ctx, a, request)
 			if err != nil {
 				log.Fatalf("%s: %v", g.name, err)
 			}
-			if text, err = c.MarshalAppend(text[:0], &work, res.VALUE()); err != nil {
+			fmt.Printf("%s -> %s: ", in.Bytes(), g.name)
+			if err := lazejson.Marshal(os.Stdout, a, res); err != nil {
 				log.Fatal(err)
 			}
-			fmt.Printf("%s -> %s: %s\n", in.Bytes(), g.name, text)
+			fmt.Println()
+			a.Truncate(start)
 		}
 	}
 	if err := in.Err(); err != nil {
@@ -115,19 +116,23 @@ func instantiate(ctx context.Context, path string, shelf laze.Implementation) (*
 // books is the host's books, which the guests read through the shelf.
 type books struct{ all []bookstore.Book }
 
-func (b books) Find(_ context.Context, path []byte, out bookstore.BookOption) error {
+func (b books) Find(_ context.Context, a *laze.Arena, path laze.String) (bookstore.BookOption, error) {
+	found, err := bookstore.NewBookOption(a)
+	if err != nil {
+		return found, err
+	}
 	for _, book := range b.all {
-		if string(book.Path().Bytes()) == string(path) {
-			return laze.CopyAt(out.Init().VIEW, book.VALUE())
+		if book.Path().Compare(path) == 0 {
+			return found, laze.CopyAt(found.Init(), book)
 		}
 	}
-	return nil
+	return found, nil
 }
 
 // newBooks returns the host's one book. Each string and list is allocated in the book's arena,
 // then set.
 func newBooks() (books, error) {
-	a := new(laze.Arena)
+	a := laze.NewArena(make([]byte, 1<<10), 0)
 	b, err := bookstore.NewBook(a)
 	if err != nil {
 		return books{}, err

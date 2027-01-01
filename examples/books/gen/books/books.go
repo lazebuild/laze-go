@@ -21,7 +21,7 @@ var file []byte
 // Compiled is this package, compiled and linked to its imports.
 var Compiled = laze.Link(file, nil)
 
-// The declared types, as lazejson.Codec's Unmarshal(TypeX, in, a) takes them.
+// The declared types, as laze.Value and lazeprogram's Rules take them.
 var (
 	TypeAuthor = laze.Type{Linked: &Compiled, Index: 0}
 	TypeBook   = laze.Type{Linked: &Compiled, Index: 1}
@@ -36,10 +36,13 @@ func NewAuthor(a *laze.Arena) (Author, error) {
 	return Author{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Author) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the Author that x holds.
+func (Author) WRAP(x laze.Arg) Author { return Author{VIEW: x.View()} }
 
 func (x Author) GivenName() laze.String     { return x.VIEW.Str(0) }
 func (x Author) SetGivenName(v laze.String) { x.VIEW.PutStr(0, v) }
@@ -56,10 +59,13 @@ func NewBook(a *laze.Arena) (Book, error) {
 	return Book{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Book) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 1}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 1}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the Book that x holds.
+func (Book) WRAP(x laze.Arg) Book { return Book{VIEW: x.View()} }
 
 func (x Book) Title() laze.String     { return x.VIEW.Str(0) }
 func (x Book) SetTitle(v laze.String) { x.VIEW.PutStr(0, v) }
@@ -72,6 +78,14 @@ func (x Book) SetTags(v StringList) { x.VIEW.PutList(16, v.L) }
 
 // AuthorList is a list of Author: the handle of its elements, which a field of its type is set to.
 type AuthorList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x AuthorList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the AuthorList that x holds.
+func (AuthorList) WRAP(x laze.Arg) AuthorList { return AuthorList{L: x.List()} }
 
 // NewAuthorList allocates a list of n zero elements.
 func NewAuthorList(a *laze.Arena, n uint32) (AuthorList, error) {
@@ -97,8 +111,7 @@ func (x AuthorList) All() iter.Seq2[uint32, Author] {
 // BuildAuthorList starts a builder of a list of Author.
 func BuildAuthorList(a *laze.Arena) AuthorListBuilder { return AuthorListBuilder{a.Build(16, 4)} }
 
-// AuthorListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// AuthorListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type AuthorListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -111,10 +124,17 @@ func (b *AuthorListBuilder) Finish() (AuthorList, error) {
 	l, err := b.b.Finish()
 	return AuthorList{L: l}, err
 }
-func (b *AuthorListBuilder) Discard() { b.b.Discard() }
 
 // StringList is a list of laze.String: the handle of its elements, which a field of its type is set to.
 type StringList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x StringList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 3}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the StringList that x holds.
+func (StringList) WRAP(x laze.Arg) StringList { return StringList{L: x.List()} }
 
 // NewStringList allocates a list of n zero elements.
 func NewStringList(a *laze.Arena, n uint32) (StringList, error) {
@@ -141,8 +161,7 @@ func (x StringList) All() iter.Seq2[uint32, laze.String] {
 // BuildStringList starts a builder of a list of laze.String.
 func BuildStringList(a *laze.Arena) StringListBuilder { return StringListBuilder{a.Build(8, 4)} }
 
-// StringListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// StringListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type StringListBuilder struct{ b laze.Builder }
 
 // Append stages the element v.
@@ -159,4 +178,3 @@ func (b *StringListBuilder) Finish() (StringList, error) {
 	l, err := b.b.Finish()
 	return StringList{L: l}, err
 }
-func (b *StringListBuilder) Discard() { b.b.Discard() }

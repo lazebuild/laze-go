@@ -1,0 +1,6 @@
+{
+  "$schema": "laze:schema",
+  "$package": "laze:go-offsets",
+  "$use": { "gen": "laze:generator" },
+  "offsets": { "$type": "world", "imports": ["gen.input"], "exports": ["gen.generator"] }
+}

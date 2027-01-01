@@ -1,7 +1,8 @@
 #!/bin/sh
 # builtin.sh generates the views of the built-in packages into internal/<name>, those of laze:html
 # into lazehtml, and those of laze:guest into lazeguest, with templates/go, from the schemas of the
-# release in .laze. It runs that release's laze, since cmd/laze builds only once they are current. Run
+# release in .laze. It also generates the offsets of laze:schema and laze:layout into offsets, with
+# offsets/templates. It runs that release's laze, since cmd/laze builds only once they are current. Run
 # it from internal.
 set -e
 r=../.laze
@@ -20,4 +21,7 @@ for f in spec/schema spec/layout spec/program generator lib; do
 done
 gen .. $i $r/spec/html.json
 gen .. $i $r/spec/info.json
-gofmt -w schema layout program generator lib ../lazehtml ../lazeguest/lazeguest.go
+for f in schema layout; do
+	$r/bin/laze gen -t offsets/templates -o . $r/spec/$f.json
+done
+gofmt -w schema layout program generator lib offsets ../lazehtml ../lazeguest/lazeguest.go

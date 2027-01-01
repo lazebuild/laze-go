@@ -22,10 +22,10 @@ const rulesSuiteDir = "../.laze/conformance/rules"
 type rulesSuiteCase struct {
 	Name, Schema, Type, Input string
 	Imports                   map[string]string
-	Pad                       [2]uint32
+	Limits                    limits
 	Violations                []violation
 	Error                     *struct{ Code, Path string }
-	Steps, Bytes              uint64
+	Steps                     uint64
 }
 
 // run checks a case and returns how it disagrees with the suite, or "".
@@ -44,27 +44,20 @@ func (c *rulesSuiteCase) run() string {
 	if !ok {
 		return "no type " + c.Type
 	}
-	a := new(laze.Arena)
-	if _, err := a.New(c.Pad[0], 1); err != nil {
-		return err.Error()
-	}
-	v, err := new(lazejson.Codec).Unmarshal(t, []byte(c.Input), a)
+	size := 1<<20 + 64*len(c.Input)
+	v, err := lazejson.Decode(laze.NewArena(make([]byte, size), 1<<24), t, strings.NewReader(c.Input))
 	if err != nil {
 		return fmt.Sprintf("decode: %v", err)
 	}
-	if _, err := a.New(c.Pad[1], 1); err != nil {
-		return err.Error()
-	}
-	r, err := NewRules(t)
+	p, err := Load(l)
 	if err != nil {
 		return err.Error()
 	}
-	var work laze.Arena
-	got, err := runCheck(r, &work, v)
+	got, err := runCheck(p.Rules(t), make([]byte, size), c.Limits.steps(), v)
 	if err != nil {
 		return fmt.Sprintf("check: %v", err)
 	}
-	want := checked{Violations: c.Violations, Steps: c.Steps, Bytes: c.Bytes}
+	want := checked{Violations: c.Violations, Steps: c.Steps}
 	if c.Error != nil {
 		want.Limit, want.Path = c.Error.Code, c.Error.Path
 	}

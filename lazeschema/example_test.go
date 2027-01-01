@@ -2,6 +2,7 @@ package lazeschema_test
 
 import (
 	"fmt"
+	"strings"
 
 	"laze.build/laze"
 	"laze.build/laze/lazejson"
@@ -29,17 +30,16 @@ func ExampleBuild() {
 	}
 	item, _ := shop.Lookup("item")
 
-	var in, work laze.Arena
-	var codec lazejson.Codec
-	v, err := codec.Unmarshal(item, []byte(`{"name": "wheelbarrow", "count": 2}`), &in)
+	a := laze.NewArena(make([]byte, 64<<10), 5<<20)
+	v, err := lazejson.Decode(a, item, strings.NewReader(`{"name": "wheelbarrow", "count": 2}`))
 	if err != nil {
 		panic(err)
 	}
-	rules, err := lazeprogram.NewRules(item)
+	packages, err := lazeprogram.Load(shop)
 	if err != nil {
 		panic(err)
 	}
-	for violation, err := range rules.Check(&work, v) {
+	for violation, err := range packages.Rules(item).Check(a, v) {
 		if err != nil {
 			panic(err)
 		}

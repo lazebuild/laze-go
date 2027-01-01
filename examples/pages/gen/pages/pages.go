@@ -39,67 +39,46 @@ func _() {
 // InterfacePages is the interface "pages".
 var InterfacePages = laze.Interface{Linked: &Compiled, Index: 0}
 
-// Pages is host code of InterfacePages. ImplementPages makes a laze.Implementation of it.
-// Goroutines share it, so its methods must be safe for concurrent use.
+// Pages is InterfacePages as Go code. Host code implements it, and NewPages returns one that calls any
+// laze.Implementation. A func works in a, and adds its result to a's values. Host code may return a value that
+// it did not add there, such as an argument, which is then copied to a. Goroutines may share one, each with a
+// laze.Arena of its own.
 type Pages interface {
 	// Home is the func "home".
-	Home(ctx context.Context, reply hello.Reply, out_ io.Writer, reports laze.Values) error
+	Home(ctx context.Context, a *laze.Arena, reply hello.Reply, out io.Writer, reports laze.Values) error
 }
 
 // ImplementPages returns a laze.Implementation of InterfacePages that calls host.
-// It checks the arguments of each call with laze.Interface.CheckArgs, and makes a result in memory
-// at laze.Reserved of the call's Out.
-func ImplementPages(host Pages) laze.Implementation { return implementPages{host} }
+func ImplementPages(host Pages) laze.Implementation { return pagesHost{host} }
 
-type implementPages struct{ host Pages }
+type pagesHost struct{ host Pages }
 
-func (x implementPages) Interface() laze.Interface { return InterfacePages }
+func (x pagesHost) Interface() laze.Interface { return InterfacePages }
 
-func (x implementPages) Height() uint32 { return 0 }
-
-func (x implementPages) Call(ctx context.Context, member uint32, args []laze.Arg, call *laze.Call) (uint64, error) {
-	if member >= 1 {
-		return 0, &laze.CallError{Code: "call_failed", Message: "no such member"}
-	}
-	if err := InterfacePages.CheckArgs(member, args, call.Out); err != nil {
-		return 0, err
-	}
+func (x pagesHost) Run(ctx context.Context, a *laze.Arena, member uint32, args []laze.Arg) (uint64, error) {
 	switch member {
 	case 0:
-		return 0, x.host.Home(ctx, hello.Reply{VIEW: args[0].Value}, args[1].Sink, args[2].Values)
+		return 0, x.host.Home(ctx, a, hello.Reply{VIEW: args[0].View()}, args[1].Stream.(io.Writer), args[2].Stream.(laze.Values))
 	}
 	return 0, nil
 }
 
-// PagesClient is a typed client of InterfacePages, over any laze.Implementation of it.
-// Goroutines may share one, each with a laze.Call of its own. A result in memory is at
-// laze.Reserved of the call's Out, until the next call with it.
-type PagesClient struct {
+// NewPages returns InterfacePages as Go code that calls impl. It finds impl's members by name, and compares
+// their func hashes with those of the interface. It fails with a *laze.BindError if they don't match.
+func NewPages(impl laze.Implementation) (Pages, error) {
+	c := &pagesCaller{impl: impl}
+	if err := InterfacePages.Bind(impl, c.members[:]); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+type pagesCaller struct {
 	impl    laze.Implementation
 	members [1]uint32
 }
 
-// NewPagesClient returns a client of impl.
-// It finds impl's members by name, and compares their func hashes with those of the interface, with
-// laze.Bind.
-func NewPagesClient(impl laze.Implementation) (*PagesClient, error) {
-	need := laze.Need{Interface: InterfacePages, Members: []uint32{0}}
-	bound, err := laze.Bind([]laze.Need{need}, []laze.Implementation{impl})
-	if err != nil {
-		return nil, err
-	}
-	c := &PagesClient{impl: impl}
-	copy(c.members[:], bound[0].Members)
-	return c, nil
-}
-
-// Home calls the func "home".
-func (c *PagesClient) Home(ctx context.Context, reply hello.Reply, out_ io.Writer, reports laze.Values, call *laze.Call) error {
-	call.Reset()
-	args := call.Args(3)
-	args[0] = laze.Arg{Kind: laze.ArgValue, Value: reply.VIEW}
-	args[1] = laze.Arg{Kind: laze.ArgSink, Sink: out_}
-	args[2] = laze.Arg{Kind: laze.ArgValues, Values: reports}
-	_, err := c.impl.Call(ctx, c.members[0], args, call)
+func (c *pagesCaller) Home(ctx context.Context, a *laze.Arena, reply hello.Reply, out io.Writer, reports laze.Values) error {
+	_, err := laze.Call(ctx, a, c.impl, c.members[0], []laze.Arg{reply.VIEW.Arg(), {Stream: out}, {Stream: reports}})
 	return err
 }

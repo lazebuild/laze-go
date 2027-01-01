@@ -3,14 +3,15 @@ package lazejson_test
 import (
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
 	"laze.build/laze"
 	"laze.build/laze/internal/arena"
+	"laze.build/laze/internal/lazetest"
 	"laze.build/laze/lazejson"
 	"laze.build/laze/lazeschema"
 )
@@ -18,9 +19,9 @@ import (
 // minRoom returns the least room an arena needs to decode in as ty.
 func minRoom(t *testing.T, m *laze.Linked, ty uint32, in string) uint32 {
 	c := newCodec(m, ty)
-	for room := range uint32(256) {
-		a := laze.MakeArena(make([]byte, laze.Reserved, laze.Reserved+room), laze.Reserved+room)
-		if _, err := c.Unmarshal([]byte(in), &a); err == nil {
+	for room := range uint32(1024) {
+		a := laze.NewArena(make([]byte, laze.Reserved+room), 1<<24)
+		if _, err := c.Decode([]byte(in), a); err == nil {
 			return room
 		} else if code, _ := codeAt(err); code != "too_large" || !errors.Is(err, laze.ErrTooLarge) {
 			t.Fatalf("%s: %v", in, err)
@@ -34,35 +35,112 @@ func minRoom(t *testing.T, m *laze.Linked, ty uint32, in string) uint32 {
 // value and as a staged map key.
 func TestEscapedRoom(t *testing.T) {
 	m := fileModel(t, filepath.Join(suiteDir, "schema.json"), suiteDir, nil)
-	for _, c := range []struct{ ty, escaped, plain string }{
-		{"vString", `"\u0041\u0041\u0041"`, `"AAA"`},
-		{"vString", `"\u0061"`, `"a"`},
-		{"mStr", `{"\u0041\u0041\u0041":1}`, `{"AAA":1}`},
-	} {
+	escaped, plain := strings.Repeat(`\u0041`, 100), strings.Repeat("A", 100)
+	for _, c := range []struct{ ty, text string }{{"vString", `"%s"`}, {"mStr", `{"%s":1}`}} {
 		ty := lookup(t, m, c.ty)
-		if got, want := minRoom(t, m, ty, c.escaped), minRoom(t, m, ty, c.plain); got != want {
-			t.Errorf("%s %s: room %d, want %d", c.ty, c.escaped, got, want)
+		got, want := minRoom(t, m, ty, fmt.Sprintf(c.text, escaped)), minRoom(t, m, ty, fmt.Sprintf(c.text, plain))
+		if got != want {
+			t.Errorf("%s: room %d escaped, want %d", c.ty, got, want)
 		}
 	}
 }
 
-// TestLongKey checks that a map key over arena.MaxListBytes fails too_large at the member's value, with
-// the member's pointer.
-func TestLongKey(t *testing.T) {
+// TestTagRoom checks what a decode doesn't hold: the spaces around the colon of a tag, a tag's value of a wrong
+// type, and an object whose first member is not its tag.
+func TestTagRoom(t *testing.T) {
+	m := fileModel(t, filepath.Join(suiteDir, "schema.json"), suiteDir, nil)
+	c := newCodec(m, lookup(t, m, "tv"))
+	long := strings.Repeat(" ", 1<<20)
+	for _, x := range []struct {
+		in, code string
+		at       int64
+	}{
+		{`{"kind"` + long + `:` + long + `"b"}`, "", 0},
+		{`{"kind":[` + long + `]}`, "wrong_type", 8},
+		{`{"x":1,"kind":[` + long + `]}`, "missing_field", 0},
+	} {
+		_, err := c.Decode([]byte(x.in), laze.NewArena(make([]byte, 1<<10), 1<<24))
+		if code, at := codeAt(err); code != x.code || at != x.at {
+			t.Errorf("%.15s: %v, want %q at %d", x.in, err, x.code, x.at)
+		}
+	}
+}
+
+// TestLongNumber checks that a number has at most 16 KiB. The numbers are of a wrong type, which is the error of
+// one that fits.
+func TestLongNumber(t *testing.T) {
+	m := fileModel(t, filepath.Join(suiteDir, "schema.json"), suiteDir, nil)
+	c := newCodec(m, lookup(t, m, "tv"))
+	const start = `{"kind":"a","x":`
+	for n, want := range map[int]string{16 << 10: "wrong_type", 16<<10 + 1: "too_large", 40 << 10: "too_large"} {
+		_, err := c.Decode([]byte(start+"1."+strings.Repeat("0", n-2)+`}`), lazetest.Arena())
+		if code, at := codeAt(err); code != want || at != int64(len(start)) {
+			t.Errorf("a number of %d bytes: %v, want %s", n, err, want)
+		}
+	}
+}
+
+// TestLongZeros checks that a number ends after a leading zero, however many follow it.
+func TestLongZeros(t *testing.T) {
+	m := resolveModel(t, []byte(`{"$schema":"laze:schema","$package":"example:case","ns":{"$type":"list","of":"f64"}}`), lazetest.NoDocuments)
+	c := newCodec(m, lookup(t, m, "ns"))
+	for _, n := range []int{2, 16 << 10, 40 << 10} {
+		_, err := c.Decode([]byte("["+strings.Repeat("0", n)+"]"), lazetest.Arena())
+		if code, at := codeAt(err); code != "syntax" || at != 2 {
+			t.Errorf("%d zeros: %v, want syntax at 2", n, err)
+		}
+	}
+}
+
+// TestDeepWithoutRoom checks that an encode without room for a level has written the text up to its error.
+func TestDeepWithoutRoom(t *testing.T) {
+	m := fileModel(t, filepath.Join(suiteDir, "schema.json"), suiteDir, nil)
+	const depth = 60
+	text := "[" + strings.Repeat("[],", 100) + strings.Repeat("[", depth) + strings.Repeat("]", depth+1)
+	v := lazetest.Must(newCodec(m, lookup(t, m, "dList")).Decode([]byte(text), lazetest.Arena()))
+	for size := 300; size < 36*depth; size += 100 {
+		var out strings.Builder
+		err := lazejson.Marshal(&out, laze.NewArena(make([]byte, size), 1<<24), v)
+		if code, at := codeAt(err); code != "too_large" || at != int64(out.Len()) || at < 300 {
+			t.Errorf("in %d bytes: %v after %d bytes", size, err, out.Len())
+		}
+	}
+}
+
+// endless reads the same byte without end.
+type endless byte
+
+func (e endless) Read(b []byte) (int, error) {
+	for i := range b {
+		b[i] = byte(e)
+	}
+	return len(b), nil
+}
+
+// TestLongTexts checks what is too long whatever the arena has room for: a key over arena.MaxListBytes, at the
+// key, and a text of more than 2^32 - 1 bytes, at that offset. One byte less is read to its end.
+func TestLongTexts(t *testing.T) {
 	if testing.Short() {
-		t.Skip("decodes a 256 MiB key")
+		t.Skip("decodes a 256 MiB key and two texts of 4 GiB")
 	}
 	m := fileModel(t, filepath.Join(suiteDir, "schema.json"), suiteDir, nil)
-	ty := lookup(t, m, "mStr")
-	key := strings.Repeat("a", arena.MaxListBytes+1)
-	in := []byte(`{"` + key + `":1}`)
-	_, err := newCodec(m, ty).Unmarshal(in, new(laze.Arena))
-	e := err.(*lazejson.Error)
-	if e.Code != "too_large" || e.Offset != int64(len(in))-2 {
-		t.Fatalf("got %v @%d, want too_large @%d", e.Code, e.Offset, len(in)-2)
-	}
-	if p := e.Pointer; p != "/"+key {
-		t.Fatalf("pointer of %d bytes, want /<key>", len(p))
+	a := laze.NewArena(make([]byte, arena.MaxListBytes+1<<20), 1<<32)
+	c := newCodec(m, lookup(t, m, "mStr"))
+	for _, x := range []struct {
+		start string
+		fill  byte
+		size  int64
+		code  string
+		at    int64
+	}{
+		{` {"`, 'a', 1 << 30, "too_large", 2},
+		{`{`, ' ', math.MaxUint32 + 1, "too_large", math.MaxUint32},
+		{`{`, ' ', math.MaxUint32, "syntax", math.MaxUint32},
+	} {
+		_, err := lazejson.Decode(a, c.t, io.LimitReader(io.MultiReader(strings.NewReader(x.start), endless(x.fill)), x.size))
+		if code, at := codeAt(err); code != x.code || at != x.at {
+			t.Errorf("%s and %d bytes in all: %v, want %s at %d", x.start, x.size, err, x.code, x.at)
+		}
 	}
 }
 
@@ -93,47 +171,14 @@ func TestManyImports(t *testing.T) {
 	for _, c := range []struct{ ty, in string }{
 		{"r", `{}`}, {"r", `{"f79":1}`}, {"v", `"a"`}, {"v", `{"t":"a","f0":1}`},
 	} {
-		var a laze.Arena
+		a := lazetest.Arena()
 		codec := newCodec(m, lookup(t, m, c.ty))
-		v, err := codec.Unmarshal([]byte(c.in), &a)
+		v, err := codec.Decode([]byte(c.in), a)
 		if err != nil {
 			t.Fatalf("%s: %v", c.in, err)
 		}
 		if out, err := codec.Marshal(v); err != nil || string(out) != c.in {
 			t.Errorf("%s: encoded as %s, %v", c.in, out, err)
 		}
-	}
-}
-
-// TestEscapeEnd checks escapes ending an input of 2^32 - 1 bytes, where offset + width wraps.
-func TestEscapeEnd(t *testing.T) {
-	if testing.Short() || strconv.IntSize == 32 {
-		t.Skip("maps a 4 GiB input")
-	}
-	n := uint32(math.MaxUint32)
-	in := make([]byte, n)
-	for _, c := range []struct {
-		tail    string
-		r       rune
-		next    uint32
-		errAt   uint32
-		errCode string
-	}{
-		{`\ud800`, -1, n, 0, ""},
-		{`\u`, 0, 0, n, "syntax"},
-		{`\u12`, 0, 0, n - 2, "syntax"},
-		{`\`, 0, 0, n, "syntax"},
-	} {
-		at := n - uint32(len(c.tail))
-		copy(in[at:], c.tail)
-		r, next, e := lazejson.Escape(in, at)
-		if r != c.r || next != c.next || e.Code.String() != c.errCode || e.Offset != c.errAt {
-			t.Errorf("%s: %d, %d, %v @%d", c.tail, r, next, e.Code, e.Offset)
-		}
-		in[at-1] = 'a'
-		if q := lazejson.CloseQuote(in, at-1); q != n {
-			t.Errorf("%s: closeQuote %d, want %d", c.tail, q, n)
-		}
-		clear(in[at:])
 	}
 }

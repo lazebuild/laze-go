@@ -1,9 +1,6 @@
 package laze
 
-import (
-	"laze.build/laze/internal/arena"
-	"laze.build/laze/internal/offsets"
-)
+import "laze.build/laze/internal/offsets"
 
 // maxModels is the most schemas a path from a root passes through, so a link chain has at most 64
 // hops (laze spec/schema.md Links).
@@ -13,26 +10,56 @@ const maxModels = 65
 // laze:layout's layout with its JSON names and options; its compiled rules, a value of
 // laze:program's program; its hash; and the Linked of each $use entry, in alias order. The three
 // views are of one arena, the package's .laze file (laze spec/bundle.md). It comes from
-// lazeschema.Build or generated code, and Validate, Copy, lazejson and lazeprogram trust it.
+// lazeschema.Build or generated code, and Validate, CopyAt, lazejson and lazeprogram trust it.
 type Linked struct {
 	Schema  View
 	Layout  View
 	Program View
 	Hash    string // sha256:<hex> over the closure's documents (spec/schema.md Hash)
 	Imports []*Linked
+	nodes   offsets.Nodes // of Layout
 }
 
-// Type is layout type Index of Linked. Two Types are equal when both fields are.
+// Nodes are the nodes of a layout, which only the packages of this library read.
+type Nodes offsets.Nodes
+
+// Nodes returns the nodes of l's layout.
+func (l *Linked) Nodes() *Nodes { return (*Nodes)(&l.nodes) }
+
+// Type is layout type Index of Linked. Two Types are equal when both fields are. The zero Type, which Lookup
+// returns for a missing name, is no type, and every func that takes a Type panics on it.
 type Type struct {
 	Linked *Linked
 	Index  uint32
 }
 
-// Value is a value of a type: its Type and the View of its bytes. Copy, Validate, lazejson and
-// lazeprogram panic on a Value whose Type.Linked or View.Arena is nil, as the zero Value's are.
+// Value is a value of any type, as a call passes it, and its type. The zero Value is no value, and every func that
+// takes a Value panics on it.
 type Value struct {
 	Type Type
-	View View
+	Arg  Arg
+}
+
+// VALUE returns v.
+func (v Value) VALUE() Value { return v }
+
+// Typed is a value that knows its type: one of a generated type, such as shop.Order or shop.Tags, or a Value. A Value
+// serves for a string or a number, and for a type that only the running program knows.
+//
+//	func save[T laze.Typed](a *laze.Arena, v T) error
+type Typed interface {
+	// VALUE returns the value with its type.
+	VALUE() Value
+}
+
+// Generated is a Typed whose zero value has its type too, so that a func can take the type alone, as
+// lazejson.Unmarshal does:
+//
+//	func load[T laze.Generated[T]](a *laze.Arena, name string) (T, error)
+type Generated[T any] interface {
+	Typed
+	// WRAP returns x, a value of the type, as a T. It does not use the value that it is called on.
+	WRAP(x Arg) T
 }
 
 // CompiledHeader and ProgramHeader are the first 8 bytes of a .laze file of a compiled schema, and
@@ -61,7 +88,7 @@ func Link(file []byte, imports []*Linked) Linked {
 	if len(file) < Reserved+compiledSize || string(file[:Reserved]) != CompiledHeader {
 		panic("laze: bad_header: not a .laze file of a compiled schema of version 2: run laze gen again")
 	}
-	a := (*Arena)(arena.Static(file, len(file)))
+	a := OpenArena(file)
 	at := func(off uint32) View {
 		p := View{a, off}.U32(0)
 		if p == 0 {
@@ -69,12 +96,14 @@ func Link(file []byte, imports []*Linked) Linked {
 		}
 		return View{a, p}
 	}
+	layout := at(compiledLayout)
 	return Linked{
 		Schema:  at(compiledDocument),
-		Layout:  at(compiledLayout),
+		Layout:  layout,
 		Program: at(compiledProgram),
 		Hash:    View{a, compiledHash}.Str(0).String(),
 		Imports: imports,
+		nodes:   offsets.NodesOf(file, layout.Offset),
 	}
 }
 
@@ -85,7 +114,7 @@ func (l *Linked) Package() string { return l.Schema.At(offsets.SchemaPackage).St
 // Type and false for a missing name or a declaration that is not a type.
 func (l *Linked) Lookup(name string) (Type, bool) {
 	i, ok := l.lookup(name)
-	if !ok || i >= l.count() || !isType((Type{l, i}).node().kind()) {
+	if !ok || i >= l.count() || !isType((Type{l, i}).node().Kind()) {
 		return Type{}, false
 	}
 	return Type{l, i}, true
@@ -101,5 +130,5 @@ func (l *Linked) LayoutHash(name string) ([32]byte, bool) {
 	if !ok {
 		return [32]byte{}, false
 	}
-	return [32]byte(l.Layout.At(offsets.Hashes).List(0).Index(t.Index, 32).bytes(0)), true
+	return [32]byte(l.Layout.At(offsets.LayoutHashes).List(0).Index(t.Index, 32).bytes(0)), true
 }

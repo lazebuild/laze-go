@@ -7,7 +7,7 @@ import (
 	"math"
 )
 
-// View is a position in an arena. It stays valid when the arena grows.
+// View is a position in an arena.
 type View struct {
 	Arena  *Arena
 	Offset uint32
@@ -55,7 +55,8 @@ func (v View) Str(n uint32) String {
 	return String{v.Arena, binary.LittleEndian.Uint32(h), binary.LittleEndian.Uint32(h[4:])}
 }
 
-// PutStr points the string n bytes past v at s. It panics if s is of another arena.
+// PutStr points the string n bytes past v at s. It panics if s is of another arena, or of none, as the handle of an
+// allocation that failed is.
 func (v View) PutStr(n uint32, s String) { v.PutList(n, List(s)) }
 
 // List returns the list or map that the pointer and count n bytes past v give.
@@ -64,7 +65,7 @@ func (v View) List(n uint32) List { return List(v.Str(n)) }
 // Elements returns the list whose n elements start at v, or the map whose n entries do.
 func (v View) Elements(n uint32) List { return List{v.Arena, v.Offset, n} }
 
-// PutList points the list or map n bytes past v at l. It panics if l is of another arena.
+// PutList points the list or map n bytes past v at l. It panics as PutStr does.
 func (v View) PutList(n uint32, l List) {
 	same(v.Arena, l.arena)
 	h := v.bytes(n)
@@ -75,14 +76,21 @@ func (v View) PutList(n uint32, l List) {
 // Deref returns the view the pointer at v points to.
 func (v View) Deref() View { return View{v.Arena, v.U32(0)} }
 
-// PutBox points the box n bytes past v at target. It panics if target is of another arena.
+// PutBox points the box n bytes past v at target. It panics as PutStr does.
 func (v View) PutBox(n uint32, target View) {
 	same(v.Arena, target.Arena)
 	v.PutU32(n, target.Offset)
 }
 
+const noArena = "laze: a handle of no arena, as that of an allocation that failed"
+
+// same panics unless b, the arena of a handle, is a.
 func same(a, b *Arena) {
-	if a != b {
+	switch b {
+	case a:
+	case nil:
+		panic(noArena)
+	default:
 		panic("laze: a handle of another arena")
 	}
 }
@@ -116,8 +124,7 @@ type String struct {
 func (s String) Len() uint32    { return s.n }
 func (s String) Offset() uint32 { return s.ptr }
 
-// Bytes returns the string's bytes without copying. The slice aliases the arena, and stops
-// tracking it if the arena grows.
+// Bytes returns the string's bytes without copying. The slice aliases the arena.
 func (s String) Bytes() []byte { return List(s).Bytes() }
 
 // String returns a copy of the string.
@@ -161,8 +168,7 @@ func (l List) Index(i, size uint32) View {
 // View returns the view of where the elements start.
 func (l List) View() View { return View{l.arena, l.ptr} }
 
-// Bytes returns the elements of a list of u8 without copying. The slice aliases the arena, and
-// stops tracking it if the arena grows.
+// Bytes returns the elements of a list of u8 without copying. The slice aliases the arena.
 func (l List) Bytes() []byte {
 	if l.n == 0 {
 		return nil

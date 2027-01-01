@@ -1,18 +1,16 @@
 package lazejson_test
 
 import (
-	"bytes"
-	"io"
 	"strings"
 	"testing"
 
 	"laze.build/laze"
+	"laze.build/laze/internal/lazetest"
 )
 
-// TestJSONAllocs checks that the calls of a Codec allocate nothing once their buffers have
-// grown. Every suite case that succeeds, unmarshalled or given as bytes, and marshalled with one
-// arena and output, allocates only in the first pass. The second pass is one AllocsPerRun over
-// every case, since AllocsPerRun divides by its runs and would hide a fraction.
+// TestJSONAllocs checks that the calls allocate nothing, for every suite case that succeeds,
+// decoded or given as bytes, and marshalled. It is one AllocsPerRun over every case, since
+// AllocsPerRun divides by its runs and would hide a fraction.
 func TestJSONAllocs(t *testing.T) {
 	if race {
 		t.Skip("the race detector allocates in some runs")
@@ -27,7 +25,7 @@ func TestJSONAllocs(t *testing.T) {
 		}
 	}
 	type input struct {
-		given laze.View
+		given laze.Arg
 		from  codec
 		to    codec
 		as    laze.Type
@@ -43,39 +41,24 @@ func TestJSONAllocs(t *testing.T) {
 		}
 		if c.in == nil {
 			mem := unhex(t, c.Arena)
-			a := laze.MakeArena(mem, uint32(len(mem)))
-			ins[i].given = laze.View{Arena: &a, Offset: *c.Root}
+			ins[i].given = ins[i].as.At(laze.View{Arena: laze.OpenArena(mem), Offset: *c.Root}).Arg
 		}
 	}
-	a := new(laze.Arena)
-	var out []byte
-	var text bytes.Reader
+	a := lazetest.Arena()
 	one := func(i int) {
 		c := cases[i]
 		a.Reset()
 		v := ins[i].given
 		if c.in != nil {
-			text.Reset(c.in)
-			if _, err := ins[i].from.UnmarshalRead(&text, a); err != nil {
-				t.Fatalf("%s: %v", c, err)
-			}
-			a.Reset()
-			x, err := ins[i].from.Unmarshal(c.in, a)
+			x, err := ins[i].from.Decode(c.in, a)
 			if err != nil {
 				t.Fatalf("%s: %v", c, err)
 			}
-			v = x.View
+			v = x.Arg
 		}
-		if err := ins[i].to.MarshalWrite(io.Discard, laze.Value{Type: ins[i].as, View: v}); err != nil {
+		if _, err := ins[i].to.Marshal(laze.Value{Type: ins[i].as, Arg: v}); err != nil {
 			t.Fatalf("%s: %v", c, err)
 		}
-		var err error
-		if out, err = ins[i].to.MarshalAppend(out[:0], laze.Value{Type: ins[i].as, View: v}); err != nil {
-			t.Fatalf("%s: %v", c, err)
-		}
-	}
-	for i := range cases {
-		one(i)
 	}
 	n := testing.AllocsPerRun(1, func() {
 		for i := range cases {
@@ -89,6 +72,6 @@ func TestJSONAllocs(t *testing.T) {
 				allocating = append(allocating, c.String())
 			}
 		}
-		t.Fatalf("warm cases allocate %v times:\n%s", n, strings.Join(allocating, "\n"))
+		t.Fatalf("the cases allocate %v times:\n%s", n, strings.Join(allocating, "\n"))
 	}
 }

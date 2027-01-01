@@ -1,0 +1,41 @@
+{
+  "$schema": "laze:schema",
+  "$package": "example:kinds",
+  "item": { "$type": "record", "n": { "$type": "u32", "$rules": [{ "id": "n.some", "expression": "this > 0u" }] } },
+  "pair": { "$type": "tuple", "items": ["string", "item"] },
+  "choice": { "$type": "variant", "none": null, "some": "item" },
+  "outcome": { "$type": "result", "ok": "item", "error": "string" },
+  "maybe": { "$type": "option", "of": "item" },
+  "dims": { "$type": "list", "of": "item", "len": 2 },
+  "tag": { "$type": "string", "$rules": [{ "id": "tag.short", "expression": "size(this) <= 3" }] },
+  "tags": { "$type": "list", "of": "tag" },
+  "fewTags": { "$type": "tags", "$rules": [{ "id": "tags.few", "expression": "size(this) <= 1" }] },
+  "blob": { "$type": "list", "of": "u8", "$json": { "base64": "std" } },
+  "header": { "$type": "record", "name": "string", "value": "tag" },
+  "headers": { "$type": "list", "of": "header", "$json": { "entries": true } },
+  "ages": {
+    "$type": "map", "key": "string", "value": "item",
+    "$rules": [{ "id": "ages.some", "expression": "size(this) > 0" }]
+  },
+  "cover": { "$type": "box", "of": "item", "$rules": [{ "id": "cover.small", "expression": "this.n < 9u" }] },
+  "crate": { "$type": "box", "of": "tags" },
+  "status": { "$type": "enum", "cases": ["on", "off"], "$rules": [{ "id": "status.on", "expression": "this == 'on'" }] },
+  "digit": { "$type": "box", "of": "u8" },
+  "perms": {
+    "$type": "flags", "flags": ["read", "write", "share"],
+    "$rules": [
+      { "id": "perms.read", "expression": "this.read" },
+      { "id": "perms.some", "expression": "[this.read, this.write, this.share].exists(x, x)" },
+      { "id": "perms.write", "expression": "this.write" }
+    ]
+  },
+  "bag": {
+    "$type": "record",
+    "tags": "tags",
+    "ages": "ages",
+    "cover": "cover",
+    "status": "status",
+    "perms": "perms",
+    "names": { "$type": "list", "of": "string" }
+  }
+}

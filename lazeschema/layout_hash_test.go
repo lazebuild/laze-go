@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"laze.build/laze/internal/layout"
 	"laze.build/laze/internal/lazetest"
 	meta "laze.build/laze/internal/schema"
 )
@@ -48,5 +49,29 @@ func TestLayoutHashSuite(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestNodeJSONSuite runs laze/conformance/names/layouts.json, which its README.md describes.
+func TestNodeJSONSuite(t *testing.T) {
+	var suite struct {
+		Cases []struct {
+			Name, Schema string
+			JSON         []json.RawMessage
+		}
+	}
+	lazetest.ReadSuite(t, "names/layouts.json", &suite)
+	for _, c := range suite.Cases {
+		var got []string
+		for _, n := range (layout.Layout{VIEW: lazetest.Must(lazetest.Build(c.Schema, lazetest.NoDocuments)).Layout}).Types().All() {
+			s := "null"
+			if x, ok := n.Json().Get(); ok {
+				s = lazetest.Must(lazetest.JSON(layout.TypeNodeJson.At(x.VIEW)))
+			}
+			got = append(got, s)
+		}
+		if want := lazetest.Must(json.Marshal(c.JSON)); "["+strings.Join(got, ",")+"]" != string(want) {
+			t.Errorf("%s: %s, want %s", c.Name, got, want)
+		}
 	}
 }

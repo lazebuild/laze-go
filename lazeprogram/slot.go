@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"math"
 
-	"laze.build/laze"
 	"laze.build/laze/internal/program"
 )
 
@@ -39,9 +38,8 @@ const (
 // These are the spaces a string's bytes are in.
 const (
 	spaceMems    = 10 // memories 0 to 9 of a run: memory i is space i
-	spaceText    = 10 // the run's memory, where it builds strings
-	spaceInline  = 11 // the slot itself, little-endian in the low 32 bits of b
-	spaceProgram = 12 // the program arena of loaded bundle 0; bundle k's is 12 + k
+	spaceInline  = 10 // the slot itself, little-endian in the low 32 bits of b
+	spaceProgram = 11 // the program's arena of package 0; that of package k is 11 + k
 )
 
 // header is the bit of the mark of a list or map in memory that says the low half of b is the
@@ -142,48 +140,29 @@ func st(b []byte, at int, s slot) {
 	binary.LittleEndian.PutUint64(c[8:], s.b)
 }
 
-// MaxDepth is the most Limits.Depth may be.
-const MaxDepth = 256
-
 // These are why a run stopped short of a result.
 const (
 	stopNone    uint8 = iota
-	stopCost          // the steps limit
-	stopMemory        // the bytes limit
-	stopArena         // the work arena can't hold what the run needs
-	stopCall          // member m.host of a set's hosts, called at m.pos, failed with m.code and m.msg
+	stopCost          // the arena has no steps left
+	stopArena         // the arena has no room for what the run needs
+	stopCall          // the host call that m.paused has failed with m.code and m.msg
 	stopRender        // a render stopped with m.msg at the instruction running
-	stopAt            // a render stopped with m.msg at source position m.pos
 	stopRefused       // a sink failed with m.err, or a check's caller took no more violations
 )
 
-// pay pays n steps, or stops with cost_limit without paying.
-func (m *machine) pay(n uint64) bool {
-	s := m.steps + n
-	if s < m.steps || s > m.limits.Steps {
+// pay pays n steps, or stops with cost_limit.
+func (m *machine) pay(n uint64) bool { return m.paid(m.a.Pay(n)) }
+
+// payBytes pays for n bytes of strings, or stops with cost_limit.
+func (m *machine) payBytes(n uint64) bool { return m.paid(m.a.PayBytes(n)) }
+
+// paid returns ok, whether the arena had the steps, and stops with cost_limit if not.
+func (m *machine) paid(ok bool) bool {
+	if !ok {
 		m.stop = stopCost
-		return false
 	}
-	m.steps = s
-	return true
+	return ok
 }
-
-// payBytes pays a step per 64 bytes of n.
-func (m *machine) payBytes(n uint64) bool { return m.pay(n/64 + b2u(n%64 != 0)) }
-
-// alloc pays n bytes of new storage, or stops with memory_limit without paying.
-func (m *machine) alloc(n uint64) bool {
-	s := m.bytes + n
-	if s < m.bytes || s > m.limits.Bytes {
-		m.stop = stopMemory
-		return false
-	}
-	m.bytes = s
-	return true
-}
-
-// out pays for building a string of n bytes: a step per 64 bytes, and its bytes.
-func (m *machine) out(n uint64) bool { return m.payBytes(n) && m.alloc(8+n) }
 
 // some returns s in one more optional, or stops with cost_limit if it is in as many as a slot
 // counts.
@@ -193,31 +172,4 @@ func (m *machine) some(s slot) (slot, bool) {
 		return slot{}, false
 	}
 	return slot{s.lo + 1<<16, s.b}, true
-}
-
-// limit counts what is spent from here on, within l, with bytes at most laze.MaxLimitBytes.
-func (m *machine) limit(l laze.Limits) {
-	l.Bytes = min(l.Bytes, laze.MaxLimitBytes)
-	m.limits, m.steps, m.bytes, m.most = l, 0, 0, 0
-}
-
-// limited returns the limit that stopped the run, or "" if something else did.
-func (m *machine) limited() laze.Limit {
-	switch m.stop {
-	case stopCost:
-		return laze.CostLimit
-	case stopMemory:
-		return laze.MemoryLimit
-	}
-	return ""
-}
-
-// spent returns what the run spent.
-func (m *machine) spent() laze.Spent { return laze.Spent{Steps: m.steps, Bytes: max(m.bytes, m.most)} }
-
-// reset empties the built values and the bytes counter. Results of earlier runs are no longer
-// valid.
-func (m *machine) reset() {
-	m.clear()
-	m.most, m.bytes = max(m.most, m.bytes), 0
 }

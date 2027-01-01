@@ -1,9 +1,7 @@
 package lazeprogram
 
 import (
-	"encoding/binary"
 	"math"
-	"strconv"
 
 	"laze.build/laze/internal/program"
 )
@@ -89,12 +87,12 @@ var handlers = [256]handler{
 // opRet returns from a rule's func, the only one that returns. What it built goes with it.
 func opRet(m *machine, _ uint32, sp, _ int) (int, int) {
 	c := m.topCheck()
-	m.regs[regChecks].used -= len(c)
+	m.popCheck()
 	r := m.get(sp - 1)
 	sp, pc := m.leave(c)
-	m.reset()
+	m.a.Truncate(m.base)
 	if !r.is(true) {
-		if !m.pay(m.pathBytes()) {
+		if !m.payBytes(m.pathBytes()) {
 			return sp, exitStop
 		}
 		m.paused = paused{pc: pc, sp: sp, rule: c.get(checkNext), failed: r.isError()}
@@ -495,12 +493,8 @@ func opPushAcc(m *machine, w uint32, sp, pc int) (int, int) {
 	return sp, m.word(pc)
 }
 
-// opListNew does not reserve its capacity hint. A literal that ends early would otherwise leave
-// scratch that the bytes counter never paid for (spec/program.md Built values).
+// opListNew does not reserve its capacity hint, as a literal may end early.
 func opListNew(m *machine, _ uint32, sp, pc int) (int, int) {
-	if !m.alloc(8) {
-		return sp, exitStop
-	}
 	l, ok := m.block(kindListBuilt, 0, 0, 1)
 	if !ok {
 		return sp, exitStop
@@ -532,9 +526,6 @@ func opListPush(m *machine, w uint32, sp, pc int) (int, int) {
 
 func opMapNew(m *machine, w uint32, sp, pc int) (int, int) {
 	n := w >> 8
-	if !m.alloc(8 + 16*uint64(n)) {
-		return sp, exitStop
-	}
 	mp, ok := m.block(kindMapBuilt, n, n, 2)
 	if !ok {
 		return sp, exitStop
@@ -633,25 +624,25 @@ func opMatches(m *machine, w uint32, sp, pc int) (int, int) {
 		return sp, exitStop
 	}
 	var buf [4]byte
-	m.set(sp-1, boolSlot(re.match(m.text(s, &buf), m.region(regRegex))))
+	m.set(sp-1, boolSlot(re.match(m.text(s, &buf), m.regex)))
 	return sp, pc
 }
 
 func opCallHost(m *machine, w uint32, sp, pc int) (int, int) {
 	a := w >> 8
 	host := a &^ flag
-	n := m.r.p.hosts[host]
+	n := len(m.r.p.hosts[host].params)
 	sp -= n
 	if e := m.firstErrorAt(sp, n); e >= 0 {
 		m.set(sp, m.get(e))
 		return sp + 1, pc + 1
 	}
-	m.paused = paused{pc: pc + 1, sp: sp, host: host, offset: uint32(m.word(pc)), args: n, stream: a&flag != 0}
+	m.paused = paused{pc: pc + 1, sp: sp, host: host, offset: uint32(m.word(pc)), stream: a&flag != 0}
 	return sp, exitHost
 }
 
 func opCallDefine(m *machine, w uint32, sp, pc int) (int, int) {
-	a, o := w>>8, m.r.out
+	a := w >> 8
 	f, stream := a&^flag, a&flag != 0
 	n := int(m.r.p.funcs[f].params)
 	sp -= n
@@ -659,24 +650,18 @@ func opCallDefine(m *machine, w uint32, sp, pc int) (int, int) {
 		m.set(sp, m.get(e))
 		return sp + 1, pc + 1
 	}
-	if uint32(m.records(regCalls, callCells))+1 >= o.depth {
-		m.stop, m.pos = stopAt, uint32(m.word(pc))
-		m.msg = "define calls nest more than " + strconv.FormatUint(uint64(o.depth), 10) + " deep"
-		return sp, exitStop
+	for i := sp + n - 1; i >= sp; i-- {
+		m.set(i+callSlots, m.get(i))
 	}
-	mark := uint32(streamed)
+	m.set(sp, slot{uint64(m.fn) | uint64(pc+1)<<32, uint64(m.locals) | b2u(stream)<<32})
 	if !stream {
-		o.held++
-		mark = uint32(m.regs[regOut].used)
+		start, ok := m.hold()
+		if !ok {
+			return sp, exitStop
+		}
+		m.set(sp+1, slot{lo: uint64(start)})
 	}
-	c, ok := m.pushRecord(regCalls, callCells)
-	if !m.fail(ok) {
-		return sp, exitStop
-	}
-	for i, x := range [5]uint32{m.fn, uint32(pc + 1), uint32(m.locals), uint32(sp), mark} {
-		binary.LittleEndian.PutUint32(m.buf[c+4*i:], x)
-	}
-	return m.enter(f, sp)
+	return m.enter(f, sp+callSlots)
 }
 
 func opExitIfError(m *machine, w uint32, sp, pc int) (int, int) {
@@ -690,7 +675,7 @@ func opExitIfError(m *machine, w uint32, sp, pc int) (int, int) {
 }
 
 func opText(m *machine, w uint32, sp, pc int) (int, int) {
-	if !m.textOp(m.r.out, w>>8) {
+	if !m.textOp(w >> 8) {
 		return sp, exitStop
 	}
 	return sp, pc
@@ -698,7 +683,7 @@ func opText(m *machine, w uint32, sp, pc int) (int, int) {
 
 func opEmit(m *machine, w uint32, sp, pc int) (int, int) {
 	sp--
-	if !m.emit(m.r.out, program.Escaper(w>>8), m.get(sp), pc-1) {
+	if !m.emit(program.Escaper(w>>8), m.get(sp), pc-1) {
 		return sp, exitStop
 	}
 	return sp, pc
@@ -764,59 +749,53 @@ func (m *machine) failRender(v slot) int {
 	return exitStop
 }
 
-// opEnd ends a define call, or the render.
+// opEnd ends a define call, or the render, whose func is the only one with its locals from slot 0.
 func opEnd(m *machine, _ uint32, sp, _ int) (int, int) {
-	o := m.r.out
-	last := m.records(regCalls, callCells) - 1
-	if last < 0 {
-		if !m.cut(o, true) {
+	if m.locals == 0 {
+		m.a.Truncate(m.base)
+		if !m.pass() {
 			return sp, exitStop
 		}
 		return sp, exitDone
 	}
-	c := m.record(regCalls, callCells, last)
-	var x [5]uint32
-	for i := range x {
-		x[i] = binary.LittleEndian.Uint32(m.buf[c+4*i:])
-	}
-	m.setUsed(regCalls, 16*callCells*last)
-	s := strSlot(spaceText, 0, 0)
-	if mark := x[4]; mark != streamed {
-		// The bytes it wrote, paid for as written, are its result.
-		o.held--
-		if !m.alloc(8) {
+	sp = m.locals - callSlots
+	c, s := m.get(sp), strSlot(self, 0, 0)
+	if c.b>>32 == 0 {
+		// The bytes it wrote are its result.
+		ok := false
+		if s, ok = m.release(int(m.get(sp + 1).lo)); !ok {
 			return sp, exitStop
 		}
-		n := m.regs[regOut].used - int(mark)
-		if !m.fail(m.free(n)) {
-			return sp, exitStop
-		}
-		start, from := m.top, 16*m.regs[regOut].at+int(mark)
-		copy(m.buf[start:start+n], m.buf[from:from+n])
-		m.commit(n)
-		m.setUsed(regOut, int(mark))
-		s = strSlot(spaceText, uint32(start), uint32(n))
 	}
-	m.resume(x[0], x[2])
-	sp = int(x[3])
+	m.resume(uint32(c.lo), uint32(c.b))
 	m.set(sp, s)
-	return sp + 1, int(x[1])
+	return sp + 1, int(c.lo >> 32)
 }
 
 func opRule(m *machine, w uint32, sp, pc int) (int, int) {
 	top := m.topCheck()
-	if top.get(checkRead) == 0 {
-		v, ok := m.read(0, top.get(checkNode), top.get(checkOff), false)
+	if read := top.get(checkRead); read&isRead == 0 {
+		node, ok := top.get(checkNode), true
+		if read == isTarget {
+			node, ok = m.r.nodes[node].elem, m.pay(1)
+		}
+		var v slot
+		if ok {
+			v, ok = m.read(0, node, top.get(checkOff), false)
+		}
 		if !ok {
 			return sp, exitStop
 		}
 		m.set(m.locals, v)
-		top.put(checkRead, 1)
+		top.put(checkRead, read|isRead)
 	}
 	this := m.get(m.locals)
-	r := &m.r.p.rules[w>>8]
+	r, k := &m.r.p.rules[w>>8], top.get(checkK)
 	c := m.pushCheck(uint32(pc), uint32(sp))
-	c.put(checkK, top.get(checkK))
+	if c == nil {
+		return sp, exitStop
+	}
+	c.put(checkK, k)
 	c.put(checkStep, stepRule)
 	c.put(checkNext, w>>8)
 	next, start := m.enter(r.fn, sp)
@@ -834,29 +813,31 @@ func opRule(m *machine, w uint32, sp, pc int) (int, int) {
 // take the frame of their value, as tail calls.
 func opCheck(m *machine, w uint32, sp, pc int) (int, int) {
 	top := m.topCheck()
-	b := m.r.b
-	n, off := &b.nodes[top.get(checkNode)], top.get(checkOff)
+	n, off := &m.r.nodes[top.get(checkNode)], top.get(checkOff)
 	c := &m.r.p.checks[w>>8]
 	x := uint32(m.word(pc))
 	pc++
 	switch j := x >> 2; x & 3 {
 	case 0:
-		return m.enterCheck(c, off+b.fields[n.fields+j].offset, stepField|j, sp, pc)
+		return m.enterCheck(c, off+n.fields[j].offset, stepField|j, sp, pc)
 	case 1:
-		return m.enterCheck(c, off+b.fields[n.fields+j].offset, stepIndex|j, sp, pc)
+		return m.enterCheck(c, off+n.fields[j].offset, stepIndex|j, sp, pc)
 	case 2:
-		if disc(n, m.r.mems[0], off) != 1 {
+		if disc(n, m.mems[0], off) != 1 {
 			return sp, pc
 		}
 		return m.replaceCheck(top, c, off+n.align, 1)
 	}
-	return m.replaceCheck(top, c, u32At(m.r.mems[0], off), 0)
+	if top.get(checkRead)&isTarget == 0 {
+		off = u32At(m.mems[0], off)
+	}
+	return m.replaceCheck(top, c, off, 0)
 }
 
 func opCheckCase(m *machine, w uint32, sp, pc int) (int, int) {
 	top := m.topCheck()
-	n, off := &m.r.b.nodes[top.get(checkNode)], top.get(checkOff)
-	i, k := disc(n, m.r.mems[0], off), w>>8&^flag
+	n, off := &m.r.nodes[top.get(checkNode)], top.get(checkOff)
+	i, k := disc(n, m.mems[0], off), w>>8&^flag
 	to := 0
 	if i < k {
 		to = m.word(pc + int(i))
@@ -876,25 +857,31 @@ func opCheckCase(m *machine, w uint32, sp, pc int) (int, int) {
 // check returns to is that of the each.
 func opEach(m *machine, w uint32, sp, pc int) (int, int) {
 	top := m.topCheck()
-	ptr, count := span(&m.r.b.nodes[top.get(checkNode)], m.r.mems[0], top.get(checkOff))
+	var ptr, count uint32
+	if top.get(checkRead) != 0 {
+		this := m.get(m.locals)
+		ptr, count = m.start(this), this.a()
+	} else {
+		ptr, count = span(&m.r.nodes[top.get(checkNode)], m.mems[0], top.get(checkOff))
+	}
 	if count == 0 {
 		return sp, pc + 1
 	}
 	top.put(checkNext, 1)
+	top.put(checkCount, count)
 	step := [3]uint32{stepIndex, stepKey, stepSame}[m.word(pc)]
 	return m.enterCheck(&m.r.p.checks[w>>8], ptr, step, sp, pc-1)
 }
 
 func opCheckEnd(m *machine, _ uint32, _, _ int) (int, int) {
 	c := m.topCheck()
-	g := &m.regs[regChecks]
-	if g.used == len(c) {
-		g.used = 0
+	if len(m.piece) == len(c) {
+		m.popCheck()
 		return 0, exitDone
 	}
 	below := m.checkBelow()
 	if k := below.get(checkK); k != c.get(checkK) {
-		m.r.p = &m.r.b.programs[k]
+		m.r.p = &m.r.programs[k]
 	}
 	sp, pc := m.leave(c)
 	if w := uint32(m.word(pc)); program.Opcode(w&0xff) == program.OpcodeEach {
@@ -902,12 +889,12 @@ func opCheckEnd(m *machine, _ uint32, _, _ int) (int, int) {
 		if m.nextElement(below, c, x) {
 			// The next element takes the frame of the last, whose stack holds its func's slots.
 			if x.k != below.get(checkK) {
-				m.r.p = &m.r.b.programs[x.k]
+				m.r.p = &m.r.programs[x.k]
 			}
 			return m.enter(x.fn, sp)
 		}
 		pc += 2
 	}
-	g.used -= len(c)
+	m.popCheck()
 	return sp, pc
 }

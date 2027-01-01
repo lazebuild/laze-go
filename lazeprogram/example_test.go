@@ -15,16 +15,17 @@ import (
 
 // The schema gives a user's name the rules "required" and "maxLength(32)".
 func ExampleRules_Check() {
-	rules, err := lazeprogram.NewRules(hello.TypeUser) // once, shared by goroutines
+	packages, err := lazeprogram.Load(&hello.Compiled) // once, shared by goroutines
 	if err != nil {
 		panic(err)
 	}
-	var in, work laze.Arena
-	user, err := hello.NewUser(&in)
+	rules := packages.Rules(hello.TypeUser)
+	a := laze.NewArena(make([]byte, 64<<10), 5<<20)
+	user, err := hello.NewUser(a)
 	if err != nil {
 		panic(err)
 	}
-	for violation, err := range rules.Check(&work, user.VALUE()) {
+	for violation, err := range rules.Check(a, user) {
 		if err != nil {
 			panic(err)
 		}
@@ -43,36 +44,40 @@ func ExampleInstantiate() {
 	if err != nil {
 		panic(err)
 	}
-	set, err := lazeprogram.LoadSet(file, &pages.Compiled)
+	packages, err := lazeprogram.Load(&pages.Compiled)
+	if err != nil {
+		panic(err)
+	}
+	set, err := packages.LoadSet(file)
 	if err != nil {
 		panic(err)
 	}
 	ctx := context.Background()
-	instance, err := lazeprogram.Instantiate(ctx, set)
+	instance, err := lazeprogram.Instantiate(ctx, new(laze.Arena), set) // the set imports no values
 	if err != nil {
 		panic(err)
 	}
 	export, _ := instance.Export("pages")
-	client, err := pages.NewPagesClient(export)
+	site, err := pages.NewPages(export)
 	if err != nil {
 		panic(err)
 	}
 
-	var in, out laze.Arena
-	reply, err := hello.NewReply(&in)
+	a := laze.NewArena(make([]byte, 64<<10), 5<<20)
+	reply, err := hello.NewReply(a)
 	if err != nil {
 		panic(err)
 	}
-	greeting, err := in.NewString("Hello, <Ada>")
+	greeting, err := a.NewString("Hello, <Ada>")
 	if err != nil {
 		panic(err)
 	}
 	reply.SetGreeting(greeting)
-	reports := laze.ValuesFunc(func(v laze.View) error {
-		fmt.Println(lazehtml.Report{VIEW: v})
+	reports := laze.ValuesFunc(func(r lazehtml.Report) error {
+		fmt.Println(r)
 		return nil
 	})
-	if err := client.Home(ctx, reply, os.Stdout, reports, &laze.Call{Out: &out}); err != nil {
+	if err := site.Home(ctx, a, reply, os.Stdout, reports); err != nil {
 		panic(err)
 	}
 	// Output: <h1>Hello, &lt;Ada&gt;</h1>

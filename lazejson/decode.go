@@ -2,214 +2,394 @@ package lazejson
 
 import (
 	"encoding/binary"
-	"io"
 	"math"
 	"unicode/utf8"
 
 	"laze.build/laze"
 	"laze.build/laze/internal/arena"
 	"laze.build/laze/internal/jsonnum"
-	meta "laze.build/laze/internal/schema"
+	"laze.build/laze/internal/offsets"
 )
 
-// op is what an open frame decodes.
+// op is what an open frame decodes. Those from opRecord on are objects.
 type op uint8
 
 const (
 	opList  op = iota
 	opTuple    // a tuple or fixed-length list
+	opFlags
 	opRecord
 	opTagged // a tagged variant's payload record, whose tag member is not one of its fields
+	opTag    // a tagged variant's object, until its tag is read
 	opCased
 	opMap
 	opEntries
-	opFlags
 )
-
-// space is where a slot is: the arena's values, or its top, where off is a distance from the
-// buffer's end, which survives growth.
-type space uint8
-
-const (
-	spaceArena space = iota
-	spaceTop
-)
-
-// slot is where a value's inline part is written.
-type slot struct {
-	space space
-	off   uint32
-}
-
-// plus returns the slot n bytes on, which is further from the end on the top.
-func (s slot) plus(n uint32) slot {
-	if s.space == spaceTop {
-		return slot{spaceTop, s.off - n}
-	}
-	return slot{spaceArena, s.off + n}
-}
 
 // frame is an open array or object being decoded.
 type frame struct {
 	op    op
-	space space
 	floor uint8  // the models' slots in use when it opened
-	level uint16 // the container's level (spec layout.md Validation)
-	ty    uint32 // the container's node; Record, Tagged: the record's, or none for a case without payload
+	level uint8  // the container's level (spec layout.md Validation)
+	ty    uint32 // the container's node; Record, Tagged: the record's, or none for a case without payload; Tag: the variant's
 	off   uint32
-	at    uint32 // position of the `[` or `{`
-	base  uint32 // topLen() when it opened; Record, Tagged: after its seen bitset, the item at base
+	at    uint32 // offset of the `[` or `{`
+	base  uint32 // the arena's End when it opened; Record, Tagged: after its seen bitset, the item at base
 	count uint32 // items or members read
 	next  uint32 // Record: predicted field. List, Map, fixed list: element size. Cased: 1 once read
 	aux   uint32 // List, Map, fixed list: element type. Tagged: the variant. Cased: the case
-	dup   uint32 // Record, Tagged: position of the first repeated member's value, or 0
+	dup   uint32 // Record, Tagged: offset of the first repeated member's value, or 0
 }
 
-func (f *frame) slot() slot { return slot{f.space, f.off} }
-
-func (f *frame) bitsetLen(fields uint32) uint32 {
-	if f.op == opTagged {
-		fields++
+// pushFrame keeps the frame f, a parent of the open one, on the arena's stack.
+func (d *Decoder) pushFrame(f *frame) bool {
+	b := d.a.PushFrame()
+	if b == nil {
+		return false
 	}
-	return (fields + 7) / 8
+	b.Put(0, uint32(f.op)|uint32(f.floor)<<8|uint32(f.level)<<16)
+	b.Put(1, f.ty)
+	b.Put(2, f.off)
+	b.Put(3, f.at)
+	b.Put(4, f.base)
+	b.Put(5, f.count)
+	b.Put(6, f.next)
+	b.Put(7, f.aux)
+	b.Put(8, f.dup)
+	return true
 }
 
-// text is a key or short string: a range of the window, or a top item when it had escapes.
-type text struct {
-	top   bool
-	start uint32 // a position, or the top item's distance
-	n     uint32
-	pop   uint32 // topLen() before the item was pushed
+func (d *Decoder) popFrame() frame {
+	b := d.a.PopFrame()
+	w := b.Word(0)
+	return frame{op(w), uint8(w >> 8), uint8(w >> 16), b.Word(1), b.Word(2), b.Word(3), b.Word(4), b.Word(5), b.Word(6), b.Word(7), b.Word(8)}
 }
 
-// decoder is one Unmarshal call's state. It holds no staging, which is on the arena's top. Its
-// frames are fixed and reused unzeroed, as the encoder's are.
+// phase is what the text has next.
+type phase uint8
+
+const (
+	phOpen  phase = iota // after `[` or `{`: an item or a member, or the closing byte
+	phNext               // after a value: `,` or the closing byte, and after the last value the end of the text
+	phKey                // a member's key
+	phColon              // the `:` after it
+	phValue
+)
+
+// A Decoder decodes one JSON text as a value of one type. Reset starts it, Write gives it the text a piece at a
+// time, of any length, and Value ends the text. It calls no code, so the pieces can come from anywhere, such as
+// the frames of a connection. Decode is the loop that gives it what an io.Reader reads, and says what a decode
+// takes of the arena.
 //
-// A position is a byte's offset in the whole text. in is the window, the text from position base on,
-// as far as it has been read. For a text in memory that is all of it, and src is nil.
-type decoder struct {
-	t    models
-	in   []byte
-	base uint32
-	pos  uint32
-	next byte // what peek returned last
-	// look is where the object starts that a tagged variant reads again once it finds its tag, and key
-	// where a text starts that the decoder still reads in the window. Each is none if there is none.
-	look, key uint32
-	// src is what is left of a text that is read, until it ends, and work the arena whose free space
-	// holds the window. failed is the fault that reading ended with, if it did, whatever came of the
-	// text before it, and err is src's error that it is for.
-	src    io.Reader
-	work   *arena.Arena
-	failed fault
-	err    error
-	a      *arena.Arena
-	fr     frame
-	frames [maxDepth]frame // the open frame's parents
-	depth  uint32          // the open frames
-	level  uint32          // the level of the value holding the one begin decodes next
+// Between two pieces the decoder keeps what it has of the value in the arena: the value so far at the end of the
+// arena's values, and its working state at the other end of the free bytes. Code that adds values to the arena
+// meanwhile is fine. What else works in the arena meanwhile, such as an Encoder, has to end before the next
+// piece. Call Value also to give a decode up, since that gives back what the decoder took.
+type Decoder struct {
+	a         *arena.Arena
+	in        []byte // the text in the window, which is its capacity, at the end of the arena
+	base, pos uint32 // the offset in the text where in starts, and the byte of in that is read next
+	ended     bool   // whether the text ends where the window does
+	key       text   // the key of the member whose value is next, or none
+	t         models
+	buf       []byte // the arena's block
+	fr        frame
+	depth     uint32 // the open frames
+	level     uint32 // the level of the value holding the one begin decodes next
+	phase     phase
+	str       quoted
+	num       numeral
+	skip      skipping
+	ty        laze.Type
+	root      uint32 // the offset of the value's inline part
+	mark      arena.Mark
+	meter     meter
+	err       error
 }
 
-// decode decodes in as a value of t into a, returning the offset of its inline part. Staging uses
-// the arena's top above what is there on entry, as on return. On failure a's values are as they
-// were.
-func (d *decoder) decode(t laze.Type, in []byte, a *laze.Arena) (uint32, fault) {
-	ar := (*arena.Arena)(a)
-	if uint64(len(in)) > maxBytes {
-		return 0, fault{codeTooLarge, 0}
-	}
-	lo, top := ar.Len(), ar.TopLen()
-	d.in, d.base, d.pos, d.look, d.key = in, 0, 0, none, none
-	d.a, d.fr, d.depth, d.level = ar, frame{}, 0, 0
-	d.t.reset(t.Linked)
-	off, e := d.run(d.t.chase(t.Index), top)
-	if !d.failed.Ok() {
-		e = d.failed
-	}
-	d.in, d.a = nil, nil
-	ar.TruncateTop(top)
-	if !e.Ok() {
-		ar.Rewind(lo)
-	}
-	return off, e
+// text is a string that the decoder looks at before it places it. It is in the window, or at the offset at of
+// the arena's values, which is 0 for one in the window.
+type text struct {
+	b  []byte
+	at uint32
 }
 
-// decodeFrom decodes what r reads as decode does it in memory, through a window in work. It returns
-// r's error if that ended it.
-func (d *decoder) decodeFrom(t laze.Type, r io.Reader, work *arena.Arena, a *laze.Arena) (uint32, fault, error) {
-	work.GrowFree(windowSize)
-	d.src, d.work = r, work
-	off, e := d.decode(t, work.Free()[:0], a)
-	err := d.err
-	d.src, d.work, d.err, d.failed = nil, nil, nil, fault{}
-	return off, e, err
+const (
+	// maxBytes is the most bytes of a text, since offsets are uint32.
+	maxBytes = math.MaxUint32
+	// windowSize is the most bytes of the text that a decode has at a time: the longest number, of 16 KiB, and the
+	// byte after it, which ends it.
+	windowSize = 16<<10 + 1
+)
+
+// Reset starts d on a text that holds a value of t, which it adds to a's values.
+func (d *Decoder) Reset(a *laze.Arena, t laze.Type) {
+	in := (*arena.Arena)(a)
+	free, mark := in.Free(), in.Mark()
+	window := min(windowSize, len(free)/4)
+	// Each field but t, which the root resets, is set. Clearing the decoder through its pointer takes longer.
+	d.a, d.in, d.base, d.pos, d.ended, d.key = in, free[len(free)-window:][:0], 0, 0, false, text{}
+	d.buf, d.fr, d.depth, d.level, d.phase, d.str, d.num = in.Buf(), frame{}, 0, 0, phValue, quoted{}, numeral{}
+	d.skip, d.ty, d.mark, d.meter, d.err = skipping{}, t, mark, meter{}, nil
+	in.SetEnd(in.End() - uint32(window))
+	n := d.node(d.t.reset(t))
+	var ok bool
+	if d.root, ok = in.Alloc(n.Size(), n.Align()); !ok || window == 0 {
+		d.end(fault{codeTooLarge, 0})
+		return
+	}
+	if t.Pass() == laze.PassPlace && n.Kind() != offsets.KindBox {
+		d.meter.regions = uint64(n.Size())
+	}
 }
 
-func (d *decoder) run(ty, top uint32) (uint32, fault) {
-	n := d.node(ty)
-	off, ok := d.a.Alloc(n.size(), n.align())
-	if !ok {
-		return 0, fault{codeTooLarge, 0}
+// AvailableBuffer returns an empty buffer with the capacity that the decoder has room for, until the next
+// Write. Write copies nothing if it is given what was read into it.
+func (d *Decoder) AvailableBuffer() []byte { return d.in[len(d.in):] }
+
+// Write gives the decoder the next piece of the text, and decodes as much of the text as it has. It fails with an
+// *Error once the text is wrong, or with laze.ErrCostLimit once the arena has too few steps, and from then on. Then
+// the arena's values are as they were at Reset.
+func (d *Decoder) Write(p []byte) (n int, err error) {
+	if d.ended {
+		panic("laze: Write after Value")
 	}
-	d.peek()
-	if e := d.begin(ty, slot{spaceArena, off}); !e.Ok() {
-		return 0, e
-	}
-	for steps := uint32(0); d.depth > 0; steps++ {
-		if steps > d.pos {
-			panic("laze: a step read no token")
+	for len(p) > 0 && d.err == nil {
+		room := d.in[len(d.in):cap(d.in)]
+		k := int(min(uint64(len(p)), uint64(len(room)), maxBytes-uint64(d.base)-uint64(len(d.in))))
+		if k == 0 {
+			d.end(fault{codeTooLarge, maxBytes})
+			break
 		}
-		d.t.truncate(uint32(d.fr.floor))
-		if e := d.step(); !e.Ok() {
-			return 0, e
+		if &room[0] != &p[0] {
+			copy(room, p[:k])
+		}
+		d.in, p, n = d.in[:len(d.in)+k], p[k:], n+k
+		e := d.run()
+		if m := len(d.key.b); m > 0 && d.key.at == 0 {
+			// The next piece may go where the key is. The values have room for it, as quote checked.
+			free := d.a.Free()[:m]
+			copy(free, d.key.b)
+			d.key = text{free, d.a.Len()}
+			d.a.SetLen(d.a.Len() + uint32(m))
+		}
+		if d.pos > 0 && (int(d.pos) == len(d.in) || len(d.in) == cap(d.in)) {
+			d.in = d.in[:copy(d.in, d.in[d.pos:])]
+			d.base, d.pos = d.base+d.pos, 0
+		}
+		if e.Ok() && len(d.in) == cap(d.in) {
+			// What is read next, such as an escape, is longer than the window.
+			e = fault{codeTooLarge, d.base}
+		}
+		if !e.Ok() || !d.meter.pay(d.a, uint64(d.here())) {
+			d.end(e)
 		}
 	}
-	if d.peek(); len(d.from(d.pos)) > 0 {
-		return 0, d.syntax()
-	}
-	if d.a.TopLen() != top {
-		panic("laze: top not as on entry")
-	}
-	return off, fault{}
+	return n, d.err
 }
 
-func (d *decoder) step() fault {
+// Value ends the text and returns its value, or the error that it fails with. The decoder is done after it,
+// until the next Reset.
+func (d *Decoder) Value() (laze.Value, error) {
+	if !d.ended {
+		// The text is over also for a decode that failed, so that a Write after this is one mistake, not two.
+		if d.ended = true; d.err == nil {
+			d.end(d.run())
+		}
+	}
+	if d.err != nil {
+		return laze.Value{}, d.err
+	}
+	return d.ty.At(laze.View{Arena: (*laze.Arena)(d.a), Offset: d.root}), nil
+}
+
+// end ends the decode, which fails with e unless it is Ok, or for want of steps whether or not it is. It gives back
+// what the decode took of the arena. A decode that fails drops what it added.
+func (d *Decoder) end(e fault) {
+	switch {
+	case !d.meter.pay(d.a, uint64(d.here())):
+		d.err = laze.ErrCostLimit
+	case !e.Ok():
+		d.err = &Error{e.Code.String(), int64(e.Offset)}
+	}
+	d.mark.OK = d.err == nil
+	d.in = nil
+	d.a.Release(&d.mark)
+}
+
+// run decodes the text that the window has, up to where it needs more of it. Each turn reads a byte at least, but
+// for one that finds a wrong type, which the next turn reads.
+func (d *Decoder) run() fault {
+	for turns := 2*len(d.in) + 2; ; turns-- {
+		if turns < 0 {
+			panic("laze: a step read no byte")
+		}
+		if d.str.open {
+			if e := d.unquote(); !e.Ok() || d.str.open {
+				return e
+			}
+			continue
+		}
+		c := d.peek()
+		if int(d.pos) == len(d.in) && !d.ended {
+			return fault{}
+		}
+		if d.phase <= phNext {
+			object := d.fr.op >= opRecord
+			switch {
+			case d.skip.on:
+				object = d.skip.objects&1 == 1
+			case d.depth == 0:
+				if int(d.pos) < len(d.in) {
+					return d.syntax()
+				}
+				return fault{}
+			}
+			if c == ']' && !object || c == '}' && object {
+				d.pos++
+				var e fault
+				if d.skip.on {
+					d.skip.depth--
+					d.skip.objects >>= 1
+					e = d.skipped()
+				} else {
+					d.phase = phNext
+					d.t.truncate(uint32(d.fr.floor))
+					e = d.step(text{}, false)
+				}
+				if !e.Ok() {
+					return e
+				}
+				continue
+			}
+			if d.phase == phNext {
+				if c != ',' {
+					return d.syntax()
+				}
+				d.pos++
+			}
+			if !d.skip.on {
+				d.fr.count++
+			}
+			d.phase = phValue
+			if object {
+				d.phase = phKey
+			}
+			if c = d.peek(); int(d.pos) == len(d.in) && !d.ended {
+				return fault{}
+			}
+		}
+		if d.phase == phKey {
+			if c != '"' {
+				return d.syntax()
+			}
+			if e := d.quote(node{}, 0); !e.Ok() || d.str.open {
+				return e
+			}
+			if c = d.peek(); int(d.pos) == len(d.in) && !d.ended {
+				return fault{}
+			}
+		}
+		if d.phase == phColon {
+			if c != ':' {
+				return d.syntax()
+			}
+			d.pos++
+			d.phase = phValue
+			if c = d.peek(); int(d.pos) == len(d.in) && !d.ended {
+				return fault{}
+			}
+		}
+		// A value is next. A number or a literal is read once the window has all of it.
+		switch {
+		case startsNumber(c):
+			if d.num = d.scan(d.num); !d.num.done {
+				return fault{}
+			}
+		case len(d.in)-int(d.pos) < len("false") && !d.ended && literals[c] != "":
+			return fault{}
+		}
+		d.phase = phNext
+		var e fault
+		switch {
+		case !d.skip.on && d.depth == 0:
+			e = d.begin(d.t.reset(d.ty), d.root)
+		case !d.skip.on:
+			k := d.key
+			d.key = text{}
+			d.t.truncate(uint32(d.fr.floor))
+			e = d.step(k, true)
+		case c == '{' || c == '[':
+			if d.skip.open+d.skip.depth >= maxDepth {
+				return fault{codeDepthLimit, d.here()}
+			}
+			d.pos++
+			d.skip.depth++
+			d.skip.objects = d.skip.objects<<1 | uint64(c>>5&1)
+			d.phase = phOpen
+		case c == '"':
+			e = d.quote(node{}, 0)
+		default:
+			if word := literals[c]; word != "" {
+				e = d.lit(word)
+			} else {
+				_, _, e = d.number()
+			}
+			if e.Ok() {
+				e = d.skipped()
+			}
+		}
+		if !e.Ok() {
+			return e
+		}
+	}
+}
+
+// step decodes the member with key k or the item that is next in the frame, or with more false closes the frame.
+func (d *Decoder) step(k text, more bool) fault {
 	switch d.fr.op {
 	case opList:
-		return d.listStep()
+		return d.listStep(more)
 	case opTuple:
-		return d.tupleStep()
+		return d.tupleStep(more)
+	case opFlags:
+		return d.flagsStep(more)
 	case opRecord, opTagged:
-		return d.recordStep()
-	case opMap, opEntries:
-		return d.mapStep()
+		if !more {
+			return d.closeRecord()
+		}
+		return d.recordMember(k)
+	case opTag:
+		return d.tagStep(k, more)
 	case opCased:
-		return d.casedStep()
+		return d.casedStep(k, more)
 	}
-	return d.flagsStep()
+	return d.mapStep(k, more)
 }
 
-func (d *decoder) node(t uint32) node { return d.t.at(t) }
+func (d *Decoder) node(t uint32) node { return d.t.at(t) }
 
-// push pushes n zero bytes on the top, returning their distance.
-func (d *decoder) push(n, at uint32) (uint32, fault) {
-	w, ok := d.a.PushTop(n)
+// here returns the offset of the byte that is read next.
+func (d *Decoder) here() uint32 { return d.base + d.pos }
+
+// drop gives back the bytes that t has in the values, if they are the last of them.
+func (d *Decoder) drop(t text) {
+	if t.at != 0 && d.a.Len() == t.at+uint32(len(t.b)) {
+		d.a.SetLen(t.at)
+	}
+}
+
+// push pushes n zero bytes on the arena's stack, returning their offset.
+func (d *Decoder) push(n, at uint32) (uint32, fault) {
+	w, ok := d.a.Push(n, 1)
 	if !ok {
 		return 0, fault{codeTooLarge, d.at(at)}
 	}
 	return w, fault{}
 }
 
-// mem returns the bytes from s to the end of its region.
-func (d *decoder) mem(s slot) []byte {
-	if s.space == spaceTop {
-		return d.a.TopAt(s.off)
-	}
-	return d.a.Buf()[s.off:d.a.Len()]
-}
-
-func (d *decoder) put(s slot, x uint64, n uint32) {
-	b := d.mem(s)
+func (d *Decoder) put(s uint32, x uint64, n uint32) {
+	b := d.buf[s:]
 	switch n {
 	case 1:
 		b[0] = byte(x)
@@ -225,71 +405,57 @@ func (d *decoder) put(s slot, x uint64, n uint32) {
 }
 
 // testAndSet sets bit i of the bytes at s, returning whether it was set.
-func (d *decoder) testAndSet(s slot, i uint32) bool {
-	b := &d.mem(s)[i/8]
+func (d *Decoder) testAndSet(s uint32, i uint32) bool {
+	b := &d.buf[s+i/8]
 	m := byte(1) << (i % 8)
 	was := *b&m != 0
 	*b |= m
 	return was
 }
 
-func (d *decoder) seen(i uint32) bool { return d.testAndSet(slot{spaceTop, d.fr.base}, i) }
+func (d *Decoder) seen(i uint32) bool { return d.testAndSet(d.fr.base, i) }
 
-// at returns at, or pos for none. pos is the value being decoded, which every caller has peeked.
-func (d *decoder) at(at uint32) uint32 {
+// at returns at, or here for none, which is the value being decoded, as every caller has peeked it.
+func (d *Decoder) at(at uint32) uint32 {
 	if at == none {
-		return d.pos
+		return d.here()
 	}
 	return at
 }
 
 // unbox follows the boxes from t at s, allocating each payload cell, zeroed.
-func (d *decoder) unbox(t uint32, s slot, at uint32) (uint32, slot, fault) {
+func (d *Decoder) unbox(t, s, at uint32) (uint32, uint32, fault) {
 	for range maxChain {
 		n := d.node(t)
-		if n.kind() != meta.KindBox {
+		if n.Kind() != offsets.KindBox {
 			return t, s, fault{}
 		}
 		t = d.t.elem(n)
 		e := d.node(t)
-		cell, ok := d.a.Alloc(e.size(), e.align())
+		cell, ok := d.a.Alloc(e.Size(), e.Align())
 		if !ok {
 			return 0, s, fault{codeTooLarge, d.at(at)}
 		}
+		d.meter.regions += uint64(e.Size())
 		d.put(s, uint64(cell), 4)
-		s = slot{spaceArena, cell}
+		s = cell
 	}
 	panic("laze: a cycle of boxes")
 }
 
-func (d *decoder) bytes(t text) []byte {
-	if t.top {
-		return d.a.TopAt(t.start)[:t.n]
+// place makes t, which text returned last, a string of the value. It returns its inline bits: pointer, then
+// length.
+func (d *Decoder) place(t text) uint64 {
+	n := uint32(len(t.b))
+	if n == 0 {
+		return 1
 	}
-	return d.from(t.start)[:t.n]
-}
-
-func (d *decoder) drop(t text) {
-	d.key = none
-	if t.top {
-		d.a.TruncateTop(t.pop)
+	if t.at == 0 {
+		t.at = d.a.Len()
+		d.a.SetLen(t.at + uint32(copy(d.a.Free(), t.b)))
 	}
-}
-
-// arenaStr writes t to the arena, returning a string's inline bits: pointer, then length.
-func (d *decoder) arenaStr(t text, at uint32) (uint64, fault) {
-	if t.n > arena.MaxListBytes {
-		return 0, fault{codeTooLarge, d.at(at)}
-	}
-	if t.n == 0 {
-		return 1, fault{}
-	}
-	p, ok := d.a.Alloc(t.n, 1)
-	if !ok {
-		return 0, fault{codeTooLarge, d.at(at)}
-	}
-	copy(d.a.Buf()[p:p+t.n], d.bytes(t))
-	return uint64(p) | uint64(t.n)<<32, fault{}
+	d.meter.regions += uint64(n)
+	return uint64(t.at) | uint64(n)<<32
 }
 
 // begin decodes the value at pos, which the caller has peeked, as type t into s, whose bytes are
@@ -298,8 +464,8 @@ func (d *decoder) arenaStr(t text, at uint32) (uint64, fault) {
 // maxDepth. Options, boxes and untagged variants read no token, so following them is bounded by
 // node counts instead. Imports form no cycle, so a chain longer than its schema's node count has
 // met a node again and reads nothing.
-func (d *decoder) begin(t uint32, s slot) fault {
-	c := d.next
+func (d *Decoder) begin(t uint32, s uint32) fault {
+	c := d.peek()
 	m, left := t>>slotShift, d.t.count(t)
 	for range maxChain {
 		if t>>slotShift != m {
@@ -310,20 +476,20 @@ func (d *decoder) begin(t uint32, s slot) fault {
 		}
 		left--
 		n := d.node(t)
-		if d.level+n.height() > maxDepth {
-			return fault{codeDepthLimit, d.pos}
+		if d.level+n.Height() > maxDepth {
+			return fault{codeDepthLimit, d.here()}
 		}
 		var e fault
-		switch n.kind() {
-		case meta.KindBox:
+		switch n.Kind() {
+		case offsets.KindBox:
 			t, s, e = d.unbox(t, s, none)
-		case meta.KindOption:
+		case offsets.KindOption:
 			if c == 'n' {
 				return d.lit("null")
 			}
 			d.put(s, 1, 1)
-			s, t = s.plus(n.payloadOffset()), d.t.elem(n)
-		case meta.KindVariant:
+			s, t = s+n.Payload(), d.t.elem(n)
+		case offsets.KindVariant:
 			if !n.untagged() {
 				return d.value(t, s, c)
 			}
@@ -334,13 +500,13 @@ func (d *decoder) begin(t uint32, s slot) fault {
 			if i == none {
 				return d.mismatch(d.level)
 			}
-			d.put(s, uint64(i), n.discSize())
+			d.put(s, uint64(i), n.DiscSize())
 			d.level++
 			p := d.t.caseTy(n, i)
 			if p == none {
 				return d.lit("null")
 			}
-			t, s = p, s.plus(n.payloadOffset())
+			t, s = p, s+n.Payload()
 		default:
 			return d.value(t, s, c)
 		}
@@ -369,110 +535,24 @@ func untaggedCase(n node, c byte) (uint32, bool) {
 	return n.class(2), startsNumber(c)
 }
 
-func (d *decoder) value(t uint32, s slot, c byte) fault {
+func (d *Decoder) value(t uint32, s uint32, c byte) fault {
 	n := d.node(t)
-	switch k := n.kind(); {
-	case k == meta.KindBool && c == 't':
+	switch k := n.Kind(); {
+	case c == '"':
+		if k >= offsets.KindS64 && k <= offsets.KindString || k == offsets.KindEnum ||
+			k == offsets.KindVariant && n.shorthand() || k == offsets.KindList && n.hasBase64() {
+			return d.quote(n, s)
+		}
+	case k == offsets.KindBool && c == 't':
 		e := d.lit("true")
 		if e.Ok() {
 			d.put(s, 1, 1)
 		}
 		return e
-	case k == meta.KindBool && c == 'f':
+	case k == offsets.KindBool && c == 'f':
 		return d.lit("false")
-	case k == meta.KindF32 || k == meta.KindF64:
-		return d.float(n, s, c)
-	case isInt(k):
-		return d.int(n, s, c)
-	case c == '"' && k == meta.KindChar:
-		return d.char(s)
-	case c == '"' && k == meta.KindString:
-		return d.string(s)
-	case c == '"' && k == meta.KindEnum:
-		return d.enum(n, s)
-	case c == '"' && k == meta.KindVariant && n.shorthand():
-		return d.shorthand(n, s)
-	case c == '{' && k == meta.KindVariant && n.tag() != nil:
-		return d.tagged(t, s)
-	case c == '{' && (k == meta.KindVariant || k == meta.KindResult):
-		return d.open(opCased, t, s, 0, 0)
-	case c == '{' && k == meta.KindRecord:
-		return d.openRecord(n, t, s)
-	case c == '"' && k == meta.KindList && n.hasBase64():
-		return d.base64(n, s)
-	case c == '{' && k == meta.KindMap, c == '{' && k == meta.KindList && n.entries():
-		o := opMap
-		if k == meta.KindList {
-			o = opEntries
-		}
-		return d.open(o, t, s, d.t.elem(n), d.node(d.t.elem(n)).size())
-	case c == '[' && k == meta.KindList && !(n.entries() || n.hasBase64()):
-		o := opList
-		if n.len() != 0 {
-			o = opTuple
-		}
-		return d.open(o, t, s, d.t.elem(n), d.node(d.t.elem(n)).size())
-	case c == '[' && k == meta.KindTuple:
-		return d.open(opTuple, t, s, 0, 0)
-	case c == '[' && k == meta.KindFlags:
-		return d.open(opFlags, t, s, 0, 0)
-	}
-	return d.mismatch(d.level)
-}
-
-func (d *decoder) openRecord(n node, t uint32, s slot) fault {
-	if e := d.open(opRecord, t, s, 0, 0); !e.Ok() {
-		return e
-	}
-	w, e := d.push((n.fieldCount()+7)/8, d.fr.at)
-	d.fr.base = w
-	return e
-}
-
-// open reads the `[` or `{` at pos and makes it the frame.
-func (d *decoder) open(o op, ty uint32, s slot, aux, next uint32) fault {
-	d.openAt(o, ty, s, aux, next, d.pos)
-	d.pos++
-	return fault{}
-}
-
-// openAt makes the container at at the frame, a level deeper, keeping its parent's.
-func (d *decoder) openAt(o op, ty uint32, s slot, aux, next, at uint32) {
-	if d.depth > 0 {
-		d.frames[d.depth-1] = d.fr
-	}
-	d.fr = frame{op: o, space: s.space, floor: uint8(d.t.n), level: uint16(d.level + 1), ty: ty, off: s.off, at: at, base: d.a.TopLen(), next: next, aux: aux}
-	d.depth++
-}
-
-// close closes the frame, popping the top to base, its length when the frame opened, and
-// reloading the parent's frame.
-func (d *decoder) close(base uint32) {
-	d.a.TruncateTop(base)
-	d.depth--
-	if d.depth > 0 {
-		d.fr = d.frames[d.depth-1]
-	}
-}
-
-func (d *decoder) int(n node, s slot, c byte) fault {
-	k := n.kind()
-	at := d.pos
-	var neg bool
-	var mag uint64
-	var code code
-	switch {
-	case c == '"' && (k == meta.KindS64 || k == meta.KindU64):
-		t, e := d.text()
-		if !e.Ok() {
-			return e
-		}
-		neg, mag, code = decimal(d.bytes(t))
-		d.drop(t)
-		if code == codeSyntax {
-			code = codeWrongType
-		}
-	case startsNumber(c):
+	case isInt(k) && startsNumber(c):
+		at := d.here()
 		x, integer, e := d.number()
 		if !e.Ok() {
 			return e
@@ -480,21 +560,154 @@ func (d *decoder) int(n node, s slot, c byte) fault {
 		if !integer {
 			return fault{codeWrongType, at}
 		}
-		if neg = x[0] == '-'; neg {
+		neg := x[0] == '-'
+		if neg {
 			x = x[1:]
 		}
-		mag, code = magnitude(x)
-	default:
-		return d.mismatch(d.level)
+		mag, code := magnitude(x)
+		return d.int(n, s, neg, mag, code, at)
+	case (k == offsets.KindF32 || k == offsets.KindF64) && startsNumber(c):
+		at := d.here()
+		text, _, e := d.number()
+		if !e.Ok() {
+			return e
+		}
+		x := jsonnum.ParseFloat(text, int(8*n.Size()))
+		if math.IsInf(x, 0) {
+			return fault{codeOutOfRange, at}
+		}
+		d.float(n, s, x)
+		return fault{}
+	case c == '{' && k == offsets.KindVariant && n.tag() != nil:
+		return d.open(opTag, t, s, 0, 0)
+	case c == '{' && (k == offsets.KindVariant || k == offsets.KindResult):
+		return d.open(opCased, t, s, 0, 0)
+	case c == '{' && k == offsets.KindRecord:
+		return d.openRecord(n, t, s)
+	case c == '{' && k == offsets.KindMap, c == '{' && k == offsets.KindList && n.entries():
+		o := opMap
+		if k == offsets.KindList {
+			o = opEntries
+		}
+		return d.open(o, t, s, d.t.elem(n), d.node(d.t.elem(n)).Size())
+	case c == '[' && k == offsets.KindList && !(n.entries() || n.hasBase64()):
+		o := opList
+		if n.Len() != 0 {
+			o = opTuple
+		}
+		return d.open(o, t, s, d.t.elem(n), d.node(d.t.elem(n)).Size())
+	case c == '[' && k == offsets.KindTuple:
+		return d.open(opTuple, t, s, 0, 0)
+	case c == '[' && k == offsets.KindFlags:
+		return d.open(opFlags, t, s, 0, 0)
 	}
+	return d.mismatch(d.level)
+}
+
+// strung takes the string k that started at the offset at: a key, a part of skipped JSON, a tagged variant's tag,
+// or the value of node n at s.
+func (d *Decoder) strung(k text, at uint32, n node, s uint32) fault {
+	switch {
+	case d.phase == phKey:
+		d.key, d.phase = k, phColon
+		return fault{}
+	case d.skip.on:
+		return d.skipped()
+	case d.fr.op == opTag:
+		return d.tagged(k, at)
+	}
+	switch kind := n.Kind(); kind {
+	case offsets.KindString:
+		d.put(s, d.place(k), 8)
+	case offsets.KindChar:
+		r, size := utf8.DecodeRune(k.b)
+		if size == 0 || size != len(k.b) {
+			return fault{codeWrongLength, at}
+		}
+		d.drop(k)
+		d.put(s, uint64(r), 4)
+	case offsets.KindEnum, offsets.KindFlags:
+		i, ok := n.find(k.b)
+		if !ok {
+			return fault{codeUnknownCase, at}
+		}
+		d.drop(k)
+		if kind == offsets.KindEnum {
+			d.put(s, uint64(i), n.Size())
+		} else if d.testAndSet(s, i) {
+			return fault{codeDuplicateFlag, at}
+		}
+	case offsets.KindS64, offsets.KindU64:
+		neg, mag, code := decimal(k.b)
+		d.drop(k)
+		if code == codeSyntax {
+			code = codeWrongType
+		}
+		return d.int(n, s, neg, mag, code, at)
+	case offsets.KindF32, offsets.KindF64:
+		var x float64
+		switch string(k.b) {
+		case "NaN":
+			x = math.Float64frombits(canonicalNaN)
+		case "Infinity":
+			x = math.Inf(1)
+		case "-Infinity":
+			x = math.Inf(-1)
+		default:
+			return fault{codeWrongType, at}
+		}
+		d.drop(k)
+		d.float(n, s, x)
+	case offsets.KindVariant:
+		return d.shorthand(n, s, k, at)
+	default:
+		return d.base64(n, s, k, at)
+	}
+	return fault{}
+}
+
+func (d *Decoder) openRecord(n node, t uint32, s uint32) fault {
+	if e := d.open(opRecord, t, s, 0, 0); !e.Ok() {
+		return e
+	}
+	w, e := d.push((n.FieldCount()+7)/8, d.fr.at)
+	d.fr.base = w
+	return e
+}
+
+// open reads the `[` or `{` at pos and makes it the frame, a level deeper, keeping its parent's.
+func (d *Decoder) open(o op, ty uint32, s uint32, aux, next uint32) fault {
+	at := d.here()
+	if d.depth > 0 && !d.pushFrame(&d.fr) {
+		return fault{codeTooLarge, at}
+	}
+	d.fr = frame{op: o, floor: uint8(d.t.n), level: uint8(d.level + 1), ty: ty, off: s, at: at, base: d.a.End(), next: next, aux: aux}
+	d.pos++
+	d.depth++
+	d.phase = phOpen
+	return fault{}
+}
+
+// close closes the frame, popping the stack to base, its End when the frame opened, and then the parent's
+// frame.
+func (d *Decoder) close(base uint32) {
+	d.a.SetEnd(base)
+	d.depth--
+	if d.depth > 0 {
+		d.fr = d.popFrame()
+	}
+}
+
+// int writes the integer of sign neg and magnitude mag, which was at the offset at, to s. code is why it has none.
+func (d *Decoder) int(n node, s uint32, neg bool, mag uint64, code code, at uint32) fault {
 	if code != 0 {
 		return fault{code, at}
 	}
-	x, ok := intBits(k, neg, mag)
+	x, ok := intBits(n.Kind(), neg, mag)
 	if !ok {
 		return fault{codeOutOfRange, at}
 	}
-	d.put(s, x, n.size())
+	d.put(s, x, n.Size())
 	return fault{}
 }
 
@@ -505,188 +718,40 @@ const (
 	canonicalNaN32 = 0x7fc00000
 )
 
-func (d *decoder) float(n node, s slot, c byte) fault {
-	bits := 64
-	if n.kind() == meta.KindF32 {
-		bits = 32
-	}
-	var x float64
-	at := d.pos
+// float writes x to s, a float of n's width.
+func (d *Decoder) float(n node, s uint32, x float64) {
 	switch {
-	case c == '"':
-		t, e := d.text()
-		if !e.Ok() {
-			return e
-		}
-		switch b := d.bytes(t); string(b) {
-		case "NaN":
-			x = math.Float64frombits(canonicalNaN)
-		case "Infinity":
-			x = math.Inf(1)
-		case "-Infinity":
-			x = math.Inf(-1)
-		default:
-			d.drop(t)
-			return fault{codeWrongType, at}
-		}
-		d.drop(t)
-	case startsNumber(c):
-		text, _, e := d.number()
-		if !e.Ok() {
-			return e
-		}
-		x = jsonnum.ParseFloat(text, bits)
-		if math.IsInf(x, 0) {
-			return fault{codeOutOfRange, at}
-		}
-	default:
-		return d.mismatch(d.level)
-	}
-	switch {
-	case bits == 32 && math.IsNaN(x):
+	case n.Size() == 4 && math.IsNaN(x):
 		d.put(s, canonicalNaN32, 4)
-	case bits == 32:
+	case n.Size() == 4:
 		d.put(s, uint64(math.Float32bits(float32(x))), 4)
 	default:
 		d.put(s, math.Float64bits(x), 8)
 	}
-	return fault{}
 }
 
-func (d *decoder) char(s slot) fault {
-	at := d.pos
-	t, e := d.text()
-	if !e.Ok() {
-		return e
-	}
-	b := d.bytes(t)
-	r, size := utf8.DecodeRune(b)
-	d.drop(t)
-	if len(b) == 0 || size != len(b) {
-		return fault{codeWrongLength, at}
-	}
-	d.put(s, uint64(r), 4)
-	return fault{}
-}
-
-func (d *decoder) string(s slot) fault {
-	p, n, e := d.arenaString()
-	if !e.Ok() {
-		return e
-	}
-	if n == 0 {
-		p = 1
-	}
-	d.put(s, uint64(p)|uint64(n)<<32, 8)
-	return fault{}
-}
-
-// base64 decodes a base64 list's string. The string is unescaped onto the arena's values as a
-// string is, then decoded in place there. A fixed-length list's bytes then move to its slot.
-func (d *decoder) base64(n node, s slot) fault {
-	at := d.pos
-	p, size, e := d.arenaString()
-	if !e.Ok() {
-		return e
-	}
-	buf := d.a.Buf()
+// base64 decodes the string k of a base64 list, in place in the arena's values, where quote put it. A
+// fixed-length list's bytes then move to its slot.
+func (d *Decoder) base64(n node, s uint32, k text, at uint32) fault {
+	p := k.at
 	alphabet, _ := n.base64()
-	m, ok := decodeBase64(buf[p:p+size], alphabet)
+	m, ok := decodeBase64(k.b, alphabet)
 	if !ok {
 		return fault{codeBadBase64, at}
 	}
-	if n.len() == 0 {
+	if n.Len() == 0 {
 		d.a.SetLen(p + m)
+		d.meter.regions += uint64(m)
 		if m == 0 {
 			p = 1
 		}
 		d.put(s, uint64(p)|uint64(m)<<32, 8)
 		return fault{}
 	}
-	if m != n.len() {
+	if m != n.Len() {
 		return fault{codeWrongLength, at}
 	}
-	if s.space == spaceArena && s.off+m > p {
-		panic("laze: a slot after its text")
-	}
-	copy(d.mem(s)[:m], buf[p:p+m])
+	copy(d.buf[s:s+m], d.buf[p:p+m])
 	d.a.SetLen(p)
-	return fault{}
-}
-
-// arenaString unescapes a string straight onto the arena's values, returning its offset and
-// length. Nothing else allocates while it's open. Without escapes its body is copied. With escapes
-// its raw length is reserved, which unescaping never exceeds, so the closing quote is found first.
-func (d *decoder) arenaString() (uint32, uint32, fault) {
-	at := d.pos
-	body := d.from(at + 1)
-	plain, ascii := plainRun(body)
-	run := uint32(plain)
-	var p, n uint32
-	if run < uint32(len(body)) && body[run] == '"' && (ascii || utf8.Valid(body[:run])) {
-		if run > arena.MaxListBytes {
-			return 0, 0, fault{codeTooLarge, at}
-		}
-		var ok bool
-		if p, ok = d.a.Reserve(run, 1); !ok {
-			return 0, 0, fault{codeTooLarge, at}
-		}
-		copy(d.a.Buf()[p:p+run], body[:run])
-		d.a.SetLen(p + run)
-		d.pos, n = at+run+2, run
-	} else {
-		end, ok := d.stringEnd(at, at+1+run)
-		if !ok {
-			_, _, e := d.unquote(at, nil, arena.MaxListBytes)
-			if e.Ok() {
-				panic("laze: an unterminated string read")
-			}
-			return 0, 0, e
-		}
-		var e fault
-		if p, n, e = d.escaped(at, end); !e.Ok() {
-			return 0, 0, e
-		}
-	}
-	return p, n, fault{}
-}
-
-// escaped unescapes the string at at, whose closing quote is at end, onto the arena's values. When
-// the arena can't reserve its raw length, the unescaped length is measured and reserved, so
-// escapes never need more room than the value. A syntax error in it is still reported first.
-func (d *decoder) escaped(at, end uint32) (uint32, uint32, fault) {
-	room := end - at - 1
-	start, ok := d.a.Reserve(room, 1)
-	if !ok {
-		_, n, e := d.unquote(at, nil, arena.MaxListBytes)
-		if e.Code == codeSyntax {
-			return 0, 0, e
-		}
-		if start, ok = d.a.Reserve(n, 1); !ok {
-			return 0, 0, fault{codeTooLarge, at}
-		}
-		room = n
-	}
-	next, n, e := d.unquote(at, d.a.Buf()[start:start+room], arena.MaxListBytes)
-	if !e.Ok() {
-		return 0, 0, e
-	}
-	d.a.SetLen(start + n)
-	d.pos = next
-	return start, n, fault{}
-}
-
-func (d *decoder) enum(n node, s slot) fault {
-	at := d.pos
-	t, e := d.text()
-	if !e.Ok() {
-		return e
-	}
-	i, ok := n.find(d.bytes(t))
-	d.drop(t)
-	if !ok {
-		return fault{codeUnknownCase, at}
-	}
-	d.put(s, uint64(i), n.size())
 	return fault{}
 }

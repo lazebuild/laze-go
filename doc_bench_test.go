@@ -1,11 +1,13 @@
 package laze_test
 
 import (
+	"bytes"
 	"os"
 	"strings"
 	"testing"
 
 	"laze.build/laze"
+	"laze.build/laze/internal/lazetest"
 	meta "laze.build/laze/internal/schema"
 	"laze.build/laze/lazejson"
 )
@@ -22,7 +24,7 @@ func BenchmarkDocument(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	doc, err := new(lazejson.Codec).Unmarshal(meta.TypeSchema, data, new(laze.Arena))
+	doc, err := lazejson.Decode(lazetest.Arena(), meta.TypeSchema, bytes.NewReader(data))
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -37,7 +39,7 @@ func BenchmarkDocument(b *testing.B) {
 		sb.WriteString(`{"n":1,"s":"x"}`)
 	}
 	sb.WriteString("]")
-	refined, err := new(lazejson.Codec).Unmarshal(top, []byte(sb.String()), new(laze.Arena))
+	refined, err := lazejson.Decode(lazetest.Arena(), top, strings.NewReader(sb.String()))
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -46,18 +48,18 @@ func BenchmarkDocument(b *testing.B) {
 		v    laze.Value
 	}{{"schema", doc}, {"refined", refined}} {
 		b.Run("validate/"+c.name, func(b *testing.B) {
-			var work laze.Arena
+			work := lazetest.Arena()
 			for b.Loop() {
-				if _, err := laze.Validate(&work, c.v); err != nil {
+				if err := laze.Validate(work, c.v); err != nil {
 					b.Fatal(err)
 				}
 			}
 		})
 		b.Run("copy/"+c.name, func(b *testing.B) {
-			var a laze.Arena
+			a := lazetest.Arena()
 			for b.Loop() {
 				a.Reset()
-				laze.Copy(&a, c.v)
+				lazetest.Copy(a, c.v)
 			}
 		})
 	}

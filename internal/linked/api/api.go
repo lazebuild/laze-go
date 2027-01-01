@@ -22,7 +22,7 @@ var file []byte
 // Compiled is this package, compiled and linked to its imports.
 var Compiled = laze.Link(file, nil)
 
-// The declared types, as lazejson.Codec's Unmarshal(TypeX, in, a) takes them.
+// The declared types, as laze.Value and lazeprogram's Rules take them.
 var (
 	TypeBook   = laze.Type{Linked: &Compiled, Index: 0}
 	TypeBoxed  = laze.Type{Linked: &Compiled, Index: 1}
@@ -42,10 +42,13 @@ func NewBook(a *laze.Arena) (Book, error) {
 	return Book{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Book) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the Book that x holds.
+func (Book) WRAP(x laze.Arg) Book { return Book{VIEW: x.View()} }
 
 func (x Book) Title() laze.String     { return x.VIEW.Str(0) }
 func (x Book) SetTitle(v laze.String) { x.VIEW.PutStr(0, v) }
@@ -65,6 +68,14 @@ func NewBoxed(a *laze.Arena) (Boxed, error) {
 	return Boxed{VIEW: v}, err
 }
 
+// VALUE returns x with its type.
+func (x Boxed) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 1}, Arg: x.VIEW.Arg()}
+}
+
+// WRAP returns the Boxed that x holds.
+func (Boxed) WRAP(x laze.Arg) Boxed { return Boxed{VIEW: x.View()} }
+
 // Get returns the boxed value.
 func (x Boxed) Get() Book { return Book{VIEW: x.VIEW} }
 
@@ -77,10 +88,13 @@ func NewDims(a *laze.Arena) (Dims, error) {
 	return Dims{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Dims) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the Dims that x holds.
+func (Dims) WRAP(x laze.Arg) Dims { return Dims{VIEW: x.View()} }
 
 // Len returns the number of elements. At returns element i, and panics if i is out of range.
 func (x Dims) Len() uint32           { return 3 }
@@ -118,6 +132,14 @@ func (x Format) String() string {
 	return "Format(" + strconv.Itoa(int(x)) + ")"
 }
 
+// VALUE returns x with its type.
+func (x Format) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 3}, Arg: laze.Arg{Bits: uint64(x)}}
+}
+
+// WRAP returns the Format that x holds.
+func (Format) WRAP(x laze.Arg) Format { return Format(x.Bits) }
+
 // Labels is a view of a list "labels" of laze.String.
 type Labels struct{ VIEW laze.View }
 
@@ -127,10 +149,13 @@ func NewLabels(a *laze.Arena) (Labels, error) {
 	return Labels{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Labels) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 5}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 5}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the Labels that x holds.
+func (Labels) WRAP(x laze.Arg) Labels { return Labels{VIEW: x.View()} }
 
 // Len returns the number of elements. At returns element i, and panics if i is out of range.
 func (x Labels) Len() uint32                 { return 1 }
@@ -150,6 +175,14 @@ func (x Labels) All() iter.Seq2[uint32, laze.String] {
 
 // StringList is a list of laze.String: the handle of its elements, which a field of its type is set to.
 type StringList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x StringList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 7}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the StringList that x holds.
+func (StringList) WRAP(x laze.Arg) StringList { return StringList{L: x.List()} }
 
 // NewStringList allocates a list of n zero elements.
 func NewStringList(a *laze.Arena, n uint32) (StringList, error) {
@@ -176,8 +209,7 @@ func (x StringList) All() iter.Seq2[uint32, laze.String] {
 // BuildStringList starts a builder of a list of laze.String.
 func BuildStringList(a *laze.Arena) StringListBuilder { return StringListBuilder{a.Build(8, 4)} }
 
-// StringListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// StringListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type StringListBuilder struct{ b laze.Builder }
 
 // Append stages the element v.
@@ -194,7 +226,6 @@ func (b *StringListBuilder) Finish() (StringList, error) {
 	l, err := b.b.Finish()
 	return StringList{L: l}, err
 }
-func (b *StringListBuilder) Discard() { b.b.Discard() }
 
 type Isbn = uint64
 

@@ -3,6 +3,7 @@ package maps
 import (
 	"math"
 	"math/rand/v2"
+	"strings"
 	"testing"
 
 	"laze.build/laze"
@@ -45,7 +46,7 @@ func TestMapKeys(t *testing.T) {
 	strs := []string{"", "a", "ab", "abc", "abd", "b", "\u007f", "\u0080", "é", "日本", "日本語", "\U0010ffff"}
 	r := rand.New(rand.NewPCG(1, 2))
 	for range 20 {
-		a := new(laze.Arena)
+		a := lazetest.Arena()
 		x := lazetest.Must(NewKeys(a))
 		fill(t, r, BuildBoolUint8Map(a), x.SetB, []bool{false, true})
 		fill(t, r, BuildInt8Uint8Map(a), x.SetS8, []int8{math.MinInt8, -2, -1, 0, 1, math.MaxInt8})
@@ -72,22 +73,22 @@ func TestMapKeys(t *testing.T) {
 				t.Errorf("r: get %q", k)
 			}
 		}
-		if _, err := laze.Validate(new(laze.Arena), x.VALUE()); err != nil {
+		if err := laze.Validate(lazetest.Arena(), x); err != nil {
 			t.Fatal(err)
 		}
-		c := lazetest.Must(laze.Copy(new(laze.Arena), x.VALUE()))
-		if _, err := laze.Validate(new(laze.Arena), c); err != nil {
+		c := lazetest.Must(lazetest.Copy(lazetest.Arena(), x.VALUE()))
+		if err := laze.Validate(lazetest.Arena(), c); err != nil {
 			t.Fatal(err)
 		}
-		out, err := new(lazejson.Codec).MarshalAppend(nil, new(laze.Arena), x.VALUE())
+		out, err := lazetest.JSON(x.VALUE())
 		if err != nil {
 			t.Fatal(err)
 		}
-		v, err := new(lazejson.Codec).Unmarshal(TypeKeys, out, new(laze.Arena))
+		v, err := lazejson.Decode(lazetest.Arena(), TypeKeys, strings.NewReader(out))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if again, _ := new(lazejson.Codec).MarshalAppend(nil, new(laze.Arena), v); string(again) != string(out) {
+		if again, _ := lazetest.JSON(v); again != out {
 			t.Fatalf("%s decodes and encodes as %s", out, again)
 		}
 	}

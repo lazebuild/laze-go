@@ -22,7 +22,7 @@ var file []byte
 // Compiled is this package, compiled and linked to its imports.
 var Compiled = laze.Link(file, nil)
 
-// The declared types, as lazejson.Codec's Unmarshal(TypeX, in, a) takes them.
+// The declared types, as laze.Value and lazeprogram's Rules take them.
 var (
 	TypeBuiltin    = laze.Type{Linked: &Compiled, Index: 0}
 	TypeCheckRule  = laze.Type{Linked: &Compiled, Index: 1}
@@ -123,6 +123,14 @@ func (x Builtin) String() string {
 	return "Builtin(" + strconv.Itoa(int(x)) + ")"
 }
 
+// VALUE returns x with its type.
+func (x Builtin) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 0}, Arg: laze.Arg{Bits: uint64(x)}}
+}
+
+// WRAP returns the Builtin that x holds.
+func (Builtin) WRAP(x laze.Arg) Builtin { return Builtin(x.Bits) }
+
 // CheckRule is a view of the record "checkRule".
 //
 // A rule that a check runs.
@@ -134,10 +142,13 @@ func NewCheckRule(a *laze.Arena) (CheckRule, error) {
 	return CheckRule{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x CheckRule) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 1}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 1}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the CheckRule that x holds.
+func (CheckRule) WRAP(x laze.Arg) CheckRule { return CheckRule{VIEW: x.View()} }
 
 // The rule's `id`.
 func (x CheckRule) Id() laze.String { return x.VIEW.Str(0) }
@@ -174,10 +185,13 @@ func NewConstant(a *laze.Arena) (Constant, error) {
 	return Constant{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Constant) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 2}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the Constant that x holds.
+func (Constant) WRAP(x laze.Arg) Constant { return Constant{VIEW: x.View()} }
 
 // ConstantCase is a case of Constant.
 type ConstantCase uint32
@@ -295,6 +309,14 @@ func (x Error) String() string {
 	return "Error(" + strconv.Itoa(int(x)) + ")"
 }
 
+// VALUE returns x with its type.
+func (x Error) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 3}, Arg: laze.Arg{Bits: uint64(x)}}
+}
+
+// WRAP returns the Error that x holds.
+func (Error) WRAP(x laze.Arg) Error { return Error(x.Bits) }
+
 // Escaper is the enum "escaper".
 //
 // How a template writes a value, by where in the page it is (`template.md` Escapers).
@@ -327,6 +349,14 @@ func (x Escaper) String() string {
 	return "Escaper(" + strconv.Itoa(int(x)) + ")"
 }
 
+// VALUE returns x with its type.
+func (x Escaper) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 4}, Arg: laze.Arg{Bits: uint64(x)}}
+}
+
+// WRAP returns the Escaper that x holds.
+func (Escaper) WRAP(x laze.Arg) Escaper { return Escaper(x.Bits) }
+
 // Export is a view of the record "export".
 //
 // A func of an interface that a template set exports, which the define of its name runs.
@@ -338,10 +368,13 @@ func NewExport(a *laze.Arena) (Export, error) {
 	return Export{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Export) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 5}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 5}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the Export that x holds.
+func (Export) WRAP(x laze.Arg) Export { return Export{VIEW: x.View()} }
 
 // The set's package, as `link` of `typeRef` names one.
 func (x Export) Link() uint32 { return x.VIEW.U32(0) }
@@ -378,10 +411,13 @@ func NewFunction(a *laze.Arena) (Function, error) {
 	return Function{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Function) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 6}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 6}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the Function that x holds.
+func (Function) WRAP(x laze.Arg) Function { return Function{VIEW: x.View()} }
 
 // The instructions (`program.md` Instructions).
 func (x Function) Code() Uint32List { return Uint32List{L: x.VIEW.List(0)} }
@@ -424,10 +460,13 @@ func NewHost(a *laze.Arena) (Host, error) {
 	return Host{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Host) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 7}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 7}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the Host that x holds.
+func (Host) WRAP(x laze.Arg) Host { return Host{VIEW: x.View()} }
 
 // The index of its interface in `imports`.
 func (x Host) Import() uint32 { return x.VIEW.U32(0) }
@@ -452,10 +491,13 @@ func NewImport(a *laze.Arena) (Import, error) {
 	return Import{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Import) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 8}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 8}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the Import that x holds.
+func (Import) WRAP(x laze.Arg) Import { return Import{VIEW: x.View()} }
 
 // The package that declares it, as `link` of `typeRef` names one: 1 plus an index into `links`.
 func (x Import) Link() uint32 { return x.VIEW.U32(0) }
@@ -523,6 +565,14 @@ func (x Load) String() string {
 	return "Load(" + strconv.Itoa(int(x)) + ")"
 }
 
+// VALUE returns x with its type.
+func (x Load) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 9}, Arg: laze.Arg{Bits: uint64(x)}}
+}
+
+// WRAP returns the Load that x holds.
+func (Load) WRAP(x laze.Arg) Load { return Load(x.Bits) }
+
 // Node is a view of the record "node".
 //
 // One type of the schema.
@@ -534,10 +584,13 @@ func NewNode(a *laze.Arena) (Node, error) {
 	return Node{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Node) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 10}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 10}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the Node that x holds.
+func (Node) WRAP(x laze.Arg) Node { return Node{VIEW: x.View()} }
 
 // The index in `consts` of the first of the names of the type's fields, cases or flags. They follow one another in order.
 func (x Node) Names() uint32 { return x.VIEW.U32(0) }
@@ -700,6 +753,14 @@ func (x Opcode) String() string {
 	return "Opcode(" + strconv.Itoa(int(x)) + ")"
 }
 
+// VALUE returns x with its type.
+func (x Opcode) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 11}, Arg: laze.Arg{Bits: uint64(x)}}
+}
+
+// WRAP returns the Opcode that x holds.
+func (Opcode) WRAP(x laze.Arg) Opcode { return Opcode(x.Bits) }
+
 // Program is a view of the record "program".
 //
 // The code that a schema's `$rules`, a template set or an expression compiles to (`program.md`). A compiler makes it valid, and a runtime runs it without checking it, so load one only from a source you trust.
@@ -713,10 +774,13 @@ func NewProgram(a *laze.Arena) (Program, error) {
 	return Program{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Program) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 12}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 12}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the Program that x holds.
+func (Program) WRAP(x laze.Arg) Program { return Program{VIEW: x.View()} }
 
 // The version of the instructions, their operands and costs, and of how expressions compile to them, which `program.md` gives. A runtime refuses a program of any other version.
 func (x Program) Version() uint32 { return x.VIEW.U32(0) }
@@ -822,10 +886,13 @@ func NewRegex(a *laze.Arena) (Regex, error) {
 	return Regex{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Regex) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 13}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 13}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the Regex that x holds.
+func (Regex) WRAP(x laze.Arg) Regex { return Regex{VIEW: x.View()} }
 
 // The index of the first instruction.
 func (x Regex) Start() uint32 { return x.VIEW.U32(0) }
@@ -856,10 +923,13 @@ func NewSelect(a *laze.Arena) (Select, error) {
 	return Select{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Select) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 14}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 14}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the Select that x holds.
+func (Select) WRAP(x laze.Arg) Select { return Select{VIEW: x.View()} }
 
 // The index of the field, case or flag in the object's type.
 func (x Select) Field() uint32 { return x.VIEW.U32(0) }
@@ -896,10 +966,13 @@ func NewSizes(a *laze.Arena) (Sizes, error) {
 	return Sizes{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Sizes) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 15}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 15}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the Sizes that x holds.
+func (Sizes) WRAP(x laze.Arg) Sizes { return Sizes{VIEW: x.View()} }
 
 // The most operands that a function holds at once.
 func (x Sizes) Stack() uint32 { return x.VIEW.U32(0) }
@@ -930,10 +1003,13 @@ func NewSourceFile(a *laze.Arena) (SourceFile, error) {
 	return SourceFile{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x SourceFile) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 16}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 16}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the SourceFile that x holds.
+func (SourceFile) WRAP(x laze.Arg) SourceFile { return SourceFile{VIEW: x.View()} }
 
 // The file's label, such as its path in the set.
 func (x SourceFile) Label() laze.String { return x.VIEW.Str(0) }
@@ -964,10 +1040,13 @@ func NewTypeRef(a *laze.Arena) (TypeRef, error) {
 	return TypeRef{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x TypeRef) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 17}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 17}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the TypeRef that x holds.
+func (TypeRef) WRAP(x laze.Arg) TypeRef { return TypeRef{VIEW: x.View()} }
 
 // The schema: 0 for the one the program is of, or 1 plus an index into `links`.
 func (x TypeRef) Link() uint32 { return x.VIEW.U32(0) }
@@ -992,10 +1071,13 @@ func NewValue(a *laze.Arena) (Value, error) {
 	return Value{VIEW: v}, err
 }
 
-// VALUE returns x as a value of its type.
+// VALUE returns x with its type.
 func (x Value) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 18}, View: x.VIEW}
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 18}, Arg: x.VIEW.Arg()}
 }
+
+// WRAP returns the Value that x holds.
+func (Value) WRAP(x laze.Arg) Value { return Value{VIEW: x.View()} }
 
 // The index of its interface in `imports`.
 func (x Value) Import() uint32 { return x.VIEW.U32(0) }
@@ -1017,6 +1099,14 @@ func (x Value) SetType(v uint32) { x.VIEW.PutU32(8, v) }
 
 // Uint32List is a list of uint32: the handle of its elements, which a field of its type is set to.
 type Uint32List struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x Uint32List) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 19}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the Uint32List that x holds.
+func (Uint32List) WRAP(x laze.Arg) Uint32List { return Uint32List{L: x.List()} }
 
 // NewUint32List allocates a list of n zero elements.
 func NewUint32List(a *laze.Arena, n uint32) (Uint32List, error) {
@@ -1043,8 +1133,7 @@ func (x Uint32List) All() iter.Seq2[uint32, uint32] {
 // BuildUint32List starts a builder of a list of uint32.
 func BuildUint32List(a *laze.Arena) Uint32ListBuilder { return Uint32ListBuilder{a.Build(4, 4)} }
 
-// Uint32ListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// Uint32ListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type Uint32ListBuilder struct{ b laze.Builder }
 
 // Append stages the element v.
@@ -1061,15 +1150,23 @@ func (b *Uint32ListBuilder) Finish() (Uint32List, error) {
 	l, err := b.b.Finish()
 	return Uint32List{L: l}, err
 }
-func (b *Uint32ListBuilder) Discard() { b.b.Discard() }
 
 // Uint32Option is a view of an option of uint32.
 type Uint32Option struct{ VIEW laze.View }
 
-// VALUE returns x as a value of its type.
-func (x Uint32Option) VALUE() laze.Value {
-	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 22}, View: x.VIEW}
+// NewUint32Option allocates a zero Uint32Option.
+func NewUint32Option(a *laze.Arena) (Uint32Option, error) {
+	v, err := a.New(8, 4)
+	return Uint32Option{VIEW: v}, err
 }
+
+// VALUE returns x with its type.
+func (x Uint32Option) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 22}, Arg: x.VIEW.Arg()}
+}
+
+// WRAP returns the Uint32Option that x holds.
+func (Uint32Option) WRAP(x laze.Arg) Uint32Option { return Uint32Option{VIEW: x.View()} }
 
 // Get returns the value, if there is one.
 func (x Uint32Option) Get() (uint32, bool) {
@@ -1087,6 +1184,14 @@ func (x Uint32Option) Clear() { x.VIEW.Clear(0, 8) }
 
 // StringList is a list of laze.String: the handle of its elements, which a field of its type is set to.
 type StringList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x StringList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 23}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the StringList that x holds.
+func (StringList) WRAP(x laze.Arg) StringList { return StringList{L: x.List()} }
 
 // NewStringList allocates a list of n zero elements.
 func NewStringList(a *laze.Arena, n uint32) (StringList, error) {
@@ -1113,8 +1218,7 @@ func (x StringList) All() iter.Seq2[uint32, laze.String] {
 // BuildStringList starts a builder of a list of laze.String.
 func BuildStringList(a *laze.Arena) StringListBuilder { return StringListBuilder{a.Build(8, 4)} }
 
-// StringListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// StringListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type StringListBuilder struct{ b laze.Builder }
 
 // Append stages the element v.
@@ -1131,10 +1235,17 @@ func (b *StringListBuilder) Finish() (StringList, error) {
 	l, err := b.b.Finish()
 	return StringList{L: l}, err
 }
-func (b *StringListBuilder) Discard() { b.b.Discard() }
 
 // TypeRefList is a list of TypeRef: the handle of its elements, which a field of its type is set to.
 type TypeRefList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x TypeRefList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 24}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the TypeRefList that x holds.
+func (TypeRefList) WRAP(x laze.Arg) TypeRefList { return TypeRefList{L: x.List()} }
 
 // NewTypeRefList allocates a list of n zero elements.
 func NewTypeRefList(a *laze.Arena, n uint32) (TypeRefList, error) {
@@ -1160,8 +1271,7 @@ func (x TypeRefList) All() iter.Seq2[uint32, TypeRef] {
 // BuildTypeRefList starts a builder of a list of TypeRef.
 func BuildTypeRefList(a *laze.Arena) TypeRefListBuilder { return TypeRefListBuilder{a.Build(8, 4)} }
 
-// TypeRefListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// TypeRefListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type TypeRefListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -1174,10 +1284,17 @@ func (b *TypeRefListBuilder) Finish() (TypeRefList, error) {
 	l, err := b.b.Finish()
 	return TypeRefList{L: l}, err
 }
-func (b *TypeRefListBuilder) Discard() { b.b.Discard() }
 
 // NodeList is a list of Node: the handle of its elements, which a field of its type is set to.
 type NodeList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x NodeList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 25}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the NodeList that x holds.
+func (NodeList) WRAP(x laze.Arg) NodeList { return NodeList{L: x.List()} }
 
 // NewNodeList allocates a list of n zero elements.
 func NewNodeList(a *laze.Arena, n uint32) (NodeList, error) {
@@ -1203,8 +1320,7 @@ func (x NodeList) All() iter.Seq2[uint32, Node] {
 // BuildNodeList starts a builder of a list of Node.
 func BuildNodeList(a *laze.Arena) NodeListBuilder { return NodeListBuilder{a.Build(12, 4)} }
 
-// NodeListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// NodeListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type NodeListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -1217,10 +1333,17 @@ func (b *NodeListBuilder) Finish() (NodeList, error) {
 	l, err := b.b.Finish()
 	return NodeList{L: l}, err
 }
-func (b *NodeListBuilder) Discard() { b.b.Discard() }
 
 // CheckRuleList is a list of CheckRule: the handle of its elements, which a field of its type is set to.
 type CheckRuleList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x CheckRuleList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 27}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the CheckRuleList that x holds.
+func (CheckRuleList) WRAP(x laze.Arg) CheckRuleList { return CheckRuleList{L: x.List()} }
 
 // NewCheckRuleList allocates a list of n zero elements.
 func NewCheckRuleList(a *laze.Arena, n uint32) (CheckRuleList, error) {
@@ -1248,8 +1371,7 @@ func BuildCheckRuleList(a *laze.Arena) CheckRuleListBuilder {
 	return CheckRuleListBuilder{a.Build(28, 4)}
 }
 
-// CheckRuleListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// CheckRuleListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type CheckRuleListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -1262,10 +1384,17 @@ func (b *CheckRuleListBuilder) Finish() (CheckRuleList, error) {
 	l, err := b.b.Finish()
 	return CheckRuleList{L: l}, err
 }
-func (b *CheckRuleListBuilder) Discard() { b.b.Discard() }
 
 // FunctionList is a list of Function: the handle of its elements, which a field of its type is set to.
 type FunctionList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x FunctionList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 28}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the FunctionList that x holds.
+func (FunctionList) WRAP(x laze.Arg) FunctionList { return FunctionList{L: x.List()} }
 
 // NewFunctionList allocates a list of n zero elements.
 func NewFunctionList(a *laze.Arena, n uint32) (FunctionList, error) {
@@ -1291,8 +1420,7 @@ func (x FunctionList) All() iter.Seq2[uint32, Function] {
 // BuildFunctionList starts a builder of a list of Function.
 func BuildFunctionList(a *laze.Arena) FunctionListBuilder { return FunctionListBuilder{a.Build(28, 4)} }
 
-// FunctionListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// FunctionListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type FunctionListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -1305,10 +1433,17 @@ func (b *FunctionListBuilder) Finish() (FunctionList, error) {
 	l, err := b.b.Finish()
 	return FunctionList{L: l}, err
 }
-func (b *FunctionListBuilder) Discard() { b.b.Discard() }
 
 // ConstantList is a list of Constant: the handle of its elements, which a field of its type is set to.
 type ConstantList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x ConstantList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 29}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the ConstantList that x holds.
+func (ConstantList) WRAP(x laze.Arg) ConstantList { return ConstantList{L: x.List()} }
 
 // NewConstantList allocates a list of n zero elements.
 func NewConstantList(a *laze.Arena, n uint32) (ConstantList, error) {
@@ -1334,8 +1469,7 @@ func (x ConstantList) All() iter.Seq2[uint32, Constant] {
 // BuildConstantList starts a builder of a list of Constant.
 func BuildConstantList(a *laze.Arena) ConstantListBuilder { return ConstantListBuilder{a.Build(16, 8)} }
 
-// ConstantListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// ConstantListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type ConstantListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -1348,10 +1482,17 @@ func (b *ConstantListBuilder) Finish() (ConstantList, error) {
 	l, err := b.b.Finish()
 	return ConstantList{L: l}, err
 }
-func (b *ConstantListBuilder) Discard() { b.b.Discard() }
 
 // SelectList is a list of Select: the handle of its elements, which a field of its type is set to.
 type SelectList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x SelectList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 30}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the SelectList that x holds.
+func (SelectList) WRAP(x laze.Arg) SelectList { return SelectList{L: x.List()} }
 
 // NewSelectList allocates a list of n zero elements.
 func NewSelectList(a *laze.Arena, n uint32) (SelectList, error) {
@@ -1377,8 +1518,7 @@ func (x SelectList) All() iter.Seq2[uint32, Select] {
 // BuildSelectList starts a builder of a list of Select.
 func BuildSelectList(a *laze.Arena) SelectListBuilder { return SelectListBuilder{a.Build(16, 4)} }
 
-// SelectListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// SelectListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type SelectListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -1391,10 +1531,17 @@ func (b *SelectListBuilder) Finish() (SelectList, error) {
 	l, err := b.b.Finish()
 	return SelectList{L: l}, err
 }
-func (b *SelectListBuilder) Discard() { b.b.Discard() }
 
 // RegexList is a list of Regex: the handle of its elements, which a field of its type is set to.
 type RegexList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x RegexList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 31}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the RegexList that x holds.
+func (RegexList) WRAP(x laze.Arg) RegexList { return RegexList{L: x.List()} }
 
 // NewRegexList allocates a list of n zero elements.
 func NewRegexList(a *laze.Arena, n uint32) (RegexList, error) {
@@ -1420,8 +1567,7 @@ func (x RegexList) All() iter.Seq2[uint32, Regex] {
 // BuildRegexList starts a builder of a list of Regex.
 func BuildRegexList(a *laze.Arena) RegexListBuilder { return RegexListBuilder{a.Build(20, 4)} }
 
-// RegexListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// RegexListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type RegexListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -1434,10 +1580,17 @@ func (b *RegexListBuilder) Finish() (RegexList, error) {
 	l, err := b.b.Finish()
 	return RegexList{L: l}, err
 }
-func (b *RegexListBuilder) Discard() { b.b.Discard() }
 
 // ImportList is a list of Import: the handle of its elements, which a field of its type is set to.
 type ImportList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x ImportList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 32}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the ImportList that x holds.
+func (ImportList) WRAP(x laze.Arg) ImportList { return ImportList{L: x.List()} }
 
 // NewImportList allocates a list of n zero elements.
 func NewImportList(a *laze.Arena, n uint32) (ImportList, error) {
@@ -1463,8 +1616,7 @@ func (x ImportList) All() iter.Seq2[uint32, Import] {
 // BuildImportList starts a builder of a list of Import.
 func BuildImportList(a *laze.Arena) ImportListBuilder { return ImportListBuilder{a.Build(8, 4)} }
 
-// ImportListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// ImportListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type ImportListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -1477,10 +1629,17 @@ func (b *ImportListBuilder) Finish() (ImportList, error) {
 	l, err := b.b.Finish()
 	return ImportList{L: l}, err
 }
-func (b *ImportListBuilder) Discard() { b.b.Discard() }
 
 // ValueList is a list of Value: the handle of its elements, which a field of its type is set to.
 type ValueList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x ValueList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 33}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the ValueList that x holds.
+func (ValueList) WRAP(x laze.Arg) ValueList { return ValueList{L: x.List()} }
 
 // NewValueList allocates a list of n zero elements.
 func NewValueList(a *laze.Arena, n uint32) (ValueList, error) {
@@ -1506,8 +1665,7 @@ func (x ValueList) All() iter.Seq2[uint32, Value] {
 // BuildValueList starts a builder of a list of Value.
 func BuildValueList(a *laze.Arena) ValueListBuilder { return ValueListBuilder{a.Build(12, 4)} }
 
-// ValueListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// ValueListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type ValueListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -1520,10 +1678,17 @@ func (b *ValueListBuilder) Finish() (ValueList, error) {
 	l, err := b.b.Finish()
 	return ValueList{L: l}, err
 }
-func (b *ValueListBuilder) Discard() { b.b.Discard() }
 
 // HostList is a list of Host: the handle of its elements, which a field of its type is set to.
 type HostList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x HostList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 34}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the HostList that x holds.
+func (HostList) WRAP(x laze.Arg) HostList { return HostList{L: x.List()} }
 
 // NewHostList allocates a list of n zero elements.
 func NewHostList(a *laze.Arena, n uint32) (HostList, error) {
@@ -1549,8 +1714,7 @@ func (x HostList) All() iter.Seq2[uint32, Host] {
 // BuildHostList starts a builder of a list of Host.
 func BuildHostList(a *laze.Arena) HostListBuilder { return HostListBuilder{a.Build(8, 4)} }
 
-// HostListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// HostListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type HostListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -1563,10 +1727,17 @@ func (b *HostListBuilder) Finish() (HostList, error) {
 	l, err := b.b.Finish()
 	return HostList{L: l}, err
 }
-func (b *HostListBuilder) Discard() { b.b.Discard() }
 
 // ExportList is a list of Export: the handle of its elements, which a field of its type is set to.
 type ExportList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x ExportList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 35}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the ExportList that x holds.
+func (ExportList) WRAP(x laze.Arg) ExportList { return ExportList{L: x.List()} }
 
 // NewExportList allocates a list of n zero elements.
 func NewExportList(a *laze.Arena, n uint32) (ExportList, error) {
@@ -1592,8 +1763,7 @@ func (x ExportList) All() iter.Seq2[uint32, Export] {
 // BuildExportList starts a builder of a list of Export.
 func BuildExportList(a *laze.Arena) ExportListBuilder { return ExportListBuilder{a.Build(16, 4)} }
 
-// ExportListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// ExportListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type ExportListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -1606,10 +1776,17 @@ func (b *ExportListBuilder) Finish() (ExportList, error) {
 	l, err := b.b.Finish()
 	return ExportList{L: l}, err
 }
-func (b *ExportListBuilder) Discard() { b.b.Discard() }
 
 // SourceFileList is a list of SourceFile: the handle of its elements, which a field of its type is set to.
 type SourceFileList struct{ L laze.List }
+
+// VALUE returns x with its type.
+func (x SourceFileList) VALUE() laze.Value {
+	return laze.Value{Type: laze.Type{Linked: &Compiled, Index: 36}, Arg: x.L.Arg()}
+}
+
+// WRAP returns the SourceFileList that x holds.
+func (SourceFileList) WRAP(x laze.Arg) SourceFileList { return SourceFileList{L: x.List()} }
 
 // NewSourceFileList allocates a list of n zero elements.
 func NewSourceFileList(a *laze.Arena, n uint32) (SourceFileList, error) {
@@ -1637,8 +1814,7 @@ func BuildSourceFileList(a *laze.Arena) SourceFileListBuilder {
 	return SourceFileListBuilder{a.Build(20, 4)}
 }
 
-// SourceFileListBuilder builds a list as laze.Builder does: builders nest last in, first out,
-// Finish ends one with its list, and Discard ends one without, or does nothing after Finish.
+// SourceFileListBuilder builds a list as laze.Builder does. Builders nest last in, first out.
 type SourceFileListBuilder struct{ b laze.Builder }
 
 // Append stages a zero element and returns it.
@@ -1651,4 +1827,3 @@ func (b *SourceFileListBuilder) Finish() (SourceFileList, error) {
 	l, err := b.b.Finish()
 	return SourceFileList{L: l}, err
 }
-func (b *SourceFileListBuilder) Discard() { b.b.Discard() }

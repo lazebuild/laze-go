@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"unicode/utf8"
 
+	"laze.build/laze/internal/offsets"
 	"laze.build/laze/internal/order"
-	meta "laze.build/laze/internal/schema"
 )
 
 // plainRun returns the length of the run at the start of s of bytes a string holds as they are,
@@ -60,53 +60,70 @@ func stops(w uint64) uint64 {
 	return (((q - ones) &^ q) | ((b - ones) &^ b) | ((w - ones*0x20) &^ w)) & highs
 }
 
-// escape returns the character of the escape at in[i], a `\`, and the offset after it. The
-// character is -1 for a lone surrogate. A surrogate pair is one character. A bad escape is syntax
-// at the byte after the `\`, or at the first of its four hex digits.
-func escape(in []byte, i uint32) (rune, uint32, fault) {
-	if i+1 >= uint32(len(in)) {
-		return 0, 0, fault{codeSyntax, i + 1}
-	}
-	switch c := in[i+1]; c {
-	case '"', '\\', '/':
-		return rune(c), i + 2, fault{}
-	case 'b':
-		return '\b', i + 2, fault{}
-	case 'f':
-		return '\f', i + 2, fault{}
-	case 'n':
-		return '\n', i + 2, fault{}
-	case 'r':
-		return '\r', i + 2, fault{}
-	case 't':
-		return '\t', i + 2, fault{}
-	case 'u':
-	default:
-		return 0, 0, fault{codeSyntax, i + 1}
-	}
-	u, ok := hex4(in, i+2)
-	if !ok {
-		return 0, 0, fault{codeSyntax, i + 2}
-	}
-	if u < 0xd800 || u > 0xdfff {
-		return u, i + 6, fault{}
-	}
-	if u <= 0xdbff && uint32(len(in))-i >= 8 && in[i+6] == '\\' && in[i+7] == 'u' {
-		if l, ok := hex4(in, i+8); ok && l >= 0xdc00 && l <= 0xdfff {
-			return 0x10000 + (u-0xd800)<<10 + (l - 0xdc00), i + 12, fault{}
+// cutRune returns how many bytes at the end of s start a character that s doesn't have all of.
+func cutRune(s []byte) int {
+	for i := 1; i < utf8.UTFMax && i <= len(s); i++ {
+		if tail := s[len(s)-i:]; utf8.RuneStart(tail[0]) {
+			if utf8.FullRune(tail) {
+				return 0
+			}
+			return i
 		}
 	}
-	return -1, i + 6, fault{}
+	return 0
 }
 
-// hex4 returns the four hex digits at in[i], if they are. i <= len(in). Lengths are compared, not
-// offsets, which wrap near 2^32.
-func hex4(in []byte, i uint32) (rune, bool) {
-	if uint32(len(in))-i < 4 {
-		return 0, false
+// These are what escape returns for an escape that stands for no character.
+const (
+	loneSurrogate rune = -1 - iota
+	badEscape
+)
+
+// escape returns the character of the escape that s starts with, whose first byte is a `\`, and the length of
+// the escape. A surrogate pair is one character. For a badEscape, the length is that of what is good. cut
+// reports whether s ends inside the escape, or before what may be the second half of a pair.
+func escape(s []byte) (r rune, size uint32, cut bool) {
+	if len(s) == 1 {
+		return badEscape, 1, true
 	}
-	var u rune
-	for _, c := range in[i : i+4] {
+	switch c := s[1]; c {
+	case '"', '\\', '/':
+		return rune(c), 2, false
+	case 'b':
+		return '\b', 2, false
+	case 'f':
+		return '\f', 2, false
+	case 'n':
+		return '\n', 2, false
+	case 'r':
+		return '\r', 2, false
+	case 't':
+		return '\t', 2, false
+	case 'u':
+	default:
+		return badEscape, 1, false
+	}
+	u, n := hex4(s[2:])
+	switch {
+	case n < 4:
+		return badEscape, 2, 2+n == len(s)
+	case u < 0xd800 || u > 0xdfff:
+		return u, 6, false
+	case u > 0xdbff || len(s) > 6 && s[6] != '\\' || len(s) > 7 && s[7] != 'u':
+		return loneSurrogate, 6, false
+	case len(s) < 8:
+		return loneSurrogate, 6, true
+	}
+	l, n := hex4(s[8:])
+	if n == 4 && l >= 0xdc00 && l <= 0xdfff {
+		return 0x10000 + (u-0xd800)<<10 + (l - 0xdc00), 12, false
+	}
+	return loneSurrogate, 6, n < 4 && 8+n == len(s)
+}
+
+// hex4 returns the value of the hex digits that s starts with, up to four, and how many there are.
+func hex4(s []byte) (u rune, n int) {
+	for _, c := range s[:min(4, len(s))] {
 		switch {
 		case c >= '0' && c <= '9':
 			u = u*16 + rune(c-'0')
@@ -115,10 +132,11 @@ func hex4(in []byte, i uint32) (rune, bool) {
 		case c >= 'A' && c <= 'F':
 			u = u*16 + rune(c-'A'+10)
 		default:
-			return 0, false
+			return u, n
 		}
+		n++
 	}
-	return u, true
+	return u, n
 }
 
 // decimal parses `-?(0|[1-9][0-9]*)` as a sign and magnitude, but `-0`. It
@@ -167,19 +185,19 @@ func magnitude(d []byte) (mag uint64, c code) {
 }
 
 // intBits returns the little-endian bits of an integer of kind k, if it's in range.
-func intBits(k meta.Kind, neg bool, mag uint64) (uint64, bool) {
+func intBits(k offsets.Kind, neg bool, mag uint64) (uint64, bool) {
 	var width uint
 	switch k {
-	case meta.KindS8, meta.KindU8:
+	case offsets.KindS8, offsets.KindU8:
 		width = 8
-	case meta.KindS16, meta.KindU16:
+	case offsets.KindS16, offsets.KindU16:
 		width = 16
-	case meta.KindS32, meta.KindU32:
+	case offsets.KindS32, offsets.KindU32:
 		width = 32
 	default:
 		width = 64
 	}
-	if isSigned(k) {
+	if k.Signed() {
 		lim := uint64(1) << (width - 1)
 		if neg {
 			return -mag, mag <= lim
@@ -189,36 +207,21 @@ func intBits(k meta.Kind, neg bool, mag uint64) (uint64, bool) {
 	return mag, (mag == 0 || !neg) && (width == 64 || mag>>width == 0)
 }
 
-func isInt(k meta.Kind) bool { return k >= meta.KindS8 && k <= meta.KindU64 }
+func isInt(k offsets.Kind) bool { return k >= offsets.KindS8 && k <= offsets.KindU64 }
 
 // key is a map key, ordered as spec/schema.md orders a map's entries.
 type key = order.Key
 
-func isSigned(k meta.Kind) bool {
-	return k == meta.KindS8 || k == meta.KindS16 || k == meta.KindS32 || k == meta.KindS64
-}
-
-// This compiles only if order gives each key kind the schema's number.
-var _ = map[bool]int{false: 0, order.Bool == order.Kind(meta.KindBool) &&
-	order.S8 == order.Kind(meta.KindS8) && order.U8 == order.Kind(meta.KindU8) &&
-	order.S16 == order.Kind(meta.KindS16) && order.U16 == order.Kind(meta.KindU16) &&
-	order.S32 == order.Kind(meta.KindS32) && order.U32 == order.Kind(meta.KindU32) &&
-	order.S64 == order.Kind(meta.KindS64) && order.U64 == order.Kind(meta.KindU64) &&
-	order.Char == order.Kind(meta.KindChar) && order.String == order.Kind(meta.KindString): 1}
-
-// scalarKey returns the key of kind k whose bytes start b, a string's into mem.
-func scalarKey(k meta.Kind, mem, b []byte) key { return order.Read(order.Kind(k), mem, b) }
-
 // keyText returns k's JSON member text, unescaped, using buf for any but a string.
 func keyText(k key, buf *[21]byte) []byte {
 	switch {
-	case k.Kind == order.String:
+	case k.Kind == offsets.KindString:
 		return k.S
-	case k.Kind == order.Bool && k.N != 0:
+	case k.Kind == offsets.KindBool && k.N != 0:
 		return append(buf[:0], "true"...)
-	case k.Kind == order.Bool:
+	case k.Kind == offsets.KindBool:
 		return append(buf[:0], "false"...)
-	case k.Kind == order.Char:
+	case k.Kind == offsets.KindChar:
 		return utf8.AppendRune(buf[:0], rune(k.N))
 	case k.Kind.Signed():
 		return strconv.AppendInt(buf[:0], int64(k.N), 10)
@@ -228,13 +231,13 @@ func keyText(k key, buf *[21]byte) []byte {
 
 func le32(b []byte) uint32 { return binary.LittleEndian.Uint32(b) }
 
-// firstRepeat returns the least word of the sorted words w whose key equals its predecessor's.
-// That word is the entry, in input order, that first repeats an earlier key.
-func firstRepeat(w []byte, keyOf func(uint32) key) (uint32, bool) {
+// firstRepeat returns the entry that first repeats the key of an earlier one, of the entries whose offsets are
+// the words w, sorted by key and then by input order. before is the input order of two.
+func firstRepeat(w []byte, keyOf func(uint32) key, before func(a, b uint32) bool) (uint32, bool) {
 	n := uint32(len(w) / 4)
 	best, found := uint32(0), false
 	for i := uint32(1); i < n; i++ {
-		if order.Compare(keyOf(order.Word(w, i-1)), keyOf(order.Word(w, i))) == 0 && (!found || order.Word(w, i) < best) {
+		if order.Compare(keyOf(order.Word(w, i-1)), keyOf(order.Word(w, i))) == 0 && (!found || before(order.Word(w, i), best)) {
 			best, found = order.Word(w, i), true
 		}
 	}

@@ -2,6 +2,7 @@ package lazeschema
 
 import (
 	"context"
+	"math"
 	"strconv"
 	"strings"
 
@@ -71,22 +72,29 @@ func (e *SetError) Error() string {
 // its .laze file, the one lazeprogram.LoadSet takes (laze spec/template.md), with the warnings of
 // the compile. Errors in the set are a *SetError.
 func CompileSet(mode Mode, pkg *laze.Linked, sources []Source) ([]byte, []Diagnostic, error) {
-	var in, out laze.Arena
 	packages := wasmlib.Closure(pkg)
-	schemas, err := wasmlib.Schemas(&in, packages)
+	n := 0
+	for _, l := range packages {
+		n += int(l.Schema.Arena.Len())
+	}
+	for _, s := range sources {
+		n += len(s.Label) + len(s.Text)
+	}
+	a := wasmlib.NewArena(n)
+	schemas, err := wasmlib.Schemas(a, packages)
 	if err != nil {
 		return nil, nil, err
 	}
-	list, err := lib.NewSourceFileList(&in, uint32(len(sources)))
+	list, err := lib.NewSourceFileList(a, uint32(len(sources)))
 	if err != nil {
 		return nil, nil, err
 	}
 	for i, s := range sources {
-		label, err := in.NewString(s.Label)
+		label, err := a.NewString(s.Label)
 		if err != nil {
 			return nil, nil, err
 		}
-		text, err := in.NewString(s.Text)
+		text, err := a.NewString(s.Text)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -94,12 +102,11 @@ func CompileSet(mode Mode, pkg *laze.Linked, sources []Source) ([]byte, []Diagno
 		list.At(uint32(i)).SetText(text)
 	}
 	var found []Diagnostic
-	report := laze.ValuesFunc(func(v laze.View) error {
-		d := lib.Diagnostic{VIEW: v}
+	report := laze.ValuesFunc(func(d lib.Diagnostic) error {
 		found = append(found, Diagnostic{d.Severity() == lib.SeverityWarning, d.Label().String(), d.Line(), d.Col(), d.Message().String()})
 		return nil
 	})
-	res, err := wasmlib.New().Templates.Compile(context.Background(), schemas, uint32(len(packages)-1), lib.Mode(mode), list, report, &laze.Call{Out: &out})
+	res, err := wasmlib.New().Templates.Compile(context.Background(), a, schemas, uint32(len(packages)-1), lib.Mode(mode), list, report)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -107,8 +114,8 @@ func CompileSet(mode Mode, pkg *laze.Linked, sources []Source) ([]byte, []Diagno
 	if !ok {
 		return nil, nil, &SetError{found}
 	}
-	var file laze.Arena
-	if _, err := laze.Copy(&file, program.VALUE()); err != nil {
+	v, file := program.VALUE(), laze.NewArena(make([]byte, a.Len()), math.MaxUint64)
+	if _, err := v.Type.Copy(file, v.Arg); err != nil {
 		return nil, nil, err
 	}
 	copy(file.Bytes(), laze.ProgramHeader)

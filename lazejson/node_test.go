@@ -3,22 +3,20 @@ package lazejson_test
 import (
 	"bytes"
 	"encoding/json"
-	"io"
 	"os"
-	"reflect"
 	"sync"
 	"testing"
 
 	"laze.build/laze"
 	"laze.build/laze/internal/layout"
+	"laze.build/laze/internal/lazetest"
 	meta "laze.build/laze/internal/schema"
 	"laze.build/laze/lazejson"
 )
 
-// TestNodes checks the codec's fixed offsets. Each node of every suite and bench schema, and of
-// schema.json and layout.json, reads as lazelayout's views read it. Each indexed name finds its
-// index, and a key that isn't a name misses.
-func TestNodes(t *testing.T) {
+// TestNames checks the codec's lookup of names. In each node of every suite and bench schema, and of
+// schema.json and layout.json, each indexed name finds its index, and a key that isn't a name misses.
+func TestNames(t *testing.T) {
 	models := []*laze.Linked{&meta.Compiled, &layout.Compiled}
 	seen := map[*laze.Linked]bool{}
 	for _, c := range loadSuite(t) {
@@ -38,18 +36,21 @@ func TestNodes(t *testing.T) {
 	n := 0
 	for _, m := range models {
 		for i, v := range (layout.Layout{VIEW: m.Layout}).Types().All() {
-			got, want := lazejson.ReadNode(m, i), viewNode(v)
-			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("type %d: reads as\n%+v\nnot\n%+v", i, got, want)
+			b, ok := v.Json().Get()
+			if !ok {
+				continue
 			}
-			for j, k := range got.Names {
-				if uint32(j) == got.Rest || uint32(j) == got.Fallback {
+			rest, hasRest := b.Get().Rest().Get()
+			fallback, hasFallback := b.Get().Fallback().Get()
+			for j, s := range b.Get().Names().All() {
+				if hasRest && j == rest || hasFallback && j == fallback {
 					continue // the rest field and the fallback case are not indexed
 				}
-				if x, ok := lazejson.FindName(m, i, []byte(k)); !ok || x != uint32(j) {
+				k := []byte(s.String())
+				if x, ok := lazejson.FindName(m, i, k); !ok || x != j {
 					t.Fatalf("type %d: %q gives %d, %v; want %d", i, k, x, ok, j)
 				}
-				if _, ok := lazejson.FindName(m, i, append([]byte(k), 0)); ok {
+				if _, ok := lazejson.FindName(m, i, append(k, 0)); ok {
 					t.Fatalf("type %d: %q+NUL found", i, k)
 				}
 				n++
@@ -57,50 +58,6 @@ func TestNodes(t *testing.T) {
 		}
 	}
 	t.Logf("%d names in %d models", n, len(models))
-}
-
-// viewNode reads v as lazejson.ReadNode does, through lazelayout's views.
-func viewNode(v layout.Node) lazejson.Node {
-	opt := func(o layout.Uint32Option) uint32 {
-		if x, ok := o.Get(); ok {
-			return x
-		}
-		return ^uint32(0)
-	}
-	x := lazejson.Node{
-		Kind: uint8(v.Kind()), Height: uint32(v.Height()), Size: v.Size(), Align: uint32(v.Align()),
-		Rest: ^uint32(0), Fallback: ^uint32(0),
-	}
-	if e, ok := v.Shape().Elem(); ok {
-		x.Len = e.Len()
-	}
-	if c, ok := v.Shape().Variant(); ok {
-		x.DiscSize = uint32(c.DiscSize())
-	}
-	if r, ok := v.Shape().Record(); ok {
-		x.Fields = r.Fields().Len()
-	}
-	b, ok := v.Json().Get()
-	if !ok {
-		return x
-	}
-	j := b.Get()
-	for _, s := range j.Names().All() {
-		x.Names = append(x.Names, s.String())
-	}
-	x.Rest, x.Fallback = opt(j.Rest()), opt(j.Fallback())
-	if s, ok := j.Tag().Get(); ok {
-		x.Tag = s.String()
-	}
-	x.Shorthand, x.Untagged, x.Entries = j.Shorthand(), j.Untagged(), j.Entries()
-	if x.Untagged {
-		for c := range x.Classes {
-			x.Classes[c] = opt(j.Classes().At(uint32(c)))
-		}
-	}
-	a, ok := j.Base64().Get()
-	x.Base64, x.HasBase64 = uint8(a), ok
-	return x
 }
 
 // TestNameHash checks the name hash against conformance/names/hash.json.
@@ -128,37 +85,36 @@ func TestNameHash(t *testing.T) {
 // typ returns type i of m.
 func typ(m *laze.Linked, i uint32) laze.Type { return laze.Type{Linked: m, Index: i} }
 
-// codec is the JSON codec of one type, as the tests call it, with working memory of its own.
+// codec is the JSON codec of one type, as the tests call it on a text in memory.
 type codec struct {
 	t    laze.Type
-	c    *lazejson.Codec
-	work *laze.Arena
+	in   *bytes.Reader
+	out  *bytes.Buffer
+	work *laze.Arena // of an encode
 }
 
-func newCodec(m *laze.Linked, ty uint32) codec {
-	return codec{typ(m, ty), new(lazejson.Codec), new(laze.Arena)}
+func codecOf(t laze.Type) codec {
+	return codec{t, new(bytes.Reader), new(bytes.Buffer), lazetest.Arena()}
 }
 
-func (c codec) Unmarshal(in []byte, a *laze.Arena) (laze.Value, error) {
-	return c.c.Unmarshal(c.t, in, a)
+func newCodec(m *laze.Linked, ty uint32) codec { return codecOf(typ(m, ty)) }
+
+func (c codec) Decode(in []byte, a *laze.Arena) (laze.Value, error) {
+	c.in.Reset(in)
+	return lazejson.Decode(a, c.t, c.in)
 }
 
-func (c codec) UnmarshalRead(r io.Reader, a *laze.Arena) (laze.Value, error) {
-	return c.c.UnmarshalRead(c.t, r, c.work, a)
+// Marshal returns the text of v, which the next call overwrites.
+func (c codec) Marshal(v laze.Value) ([]byte, error) {
+	c.out.Reset()
+	err := lazejson.Marshal(c.out, c.work, v)
+	return c.out.Bytes(), err
 }
 
-func (c codec) MarshalWrite(w io.Writer, v laze.Value) error { return c.c.MarshalWrite(w, c.work, v) }
-
-func (c codec) Marshal(v laze.Value) ([]byte, error) { return c.c.MarshalAppend(nil, c.work, v) }
-
-func (c codec) MarshalAppend(dst []byte, v laze.Value) ([]byte, error) {
-	return c.c.MarshalAppend(dst, c.work, v)
-}
-
-// TestCodecConcurrent runs one schema on several goroutines, each with a Codec of its own.
-func TestCodecConcurrent(t *testing.T) {
-	c := codec{meta.TypeSchema, new(lazejson.Codec), new(laze.Arena)}
-	v, err := c.Unmarshal(schemaJSON(t), new(laze.Arena))
+// TestConcurrent runs one schema on several goroutines, each with an arena of its own.
+func TestConcurrent(t *testing.T) {
+	c := codecOf(meta.TypeSchema)
+	v, err := c.Decode(schemaJSON(t), lazetest.Arena())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,17 +125,16 @@ func TestCodecConcurrent(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			c := codec{meta.TypeSchema, new(lazejson.Codec), new(laze.Arena)}
-			a := new(laze.Arena)
-			var out []byte
+			c := codecOf(meta.TypeSchema)
+			a := lazetest.Arena()
 			for range 20 {
 				a.Reset()
-				v, err := c.Unmarshal(schemaJSON(t), a)
+				v, err := c.Decode(schemaJSON(t), a)
 				if err != nil {
 					t.Error(err)
 					return
 				}
-				if out, err = c.MarshalAppend(out[:0], v); err != nil || !bytes.Equal(out, want) {
+				if out, err := c.Marshal(v); err != nil || !bytes.Equal(out, want) {
 					t.Errorf("encode: %v", err)
 					return
 				}

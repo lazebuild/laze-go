@@ -1,177 +1,132 @@
 package lazeprogram
 
 import (
-	"cmp"
+	"errors"
 	"io"
 	"math"
-	"slices"
 	"strconv"
 
 	"laze.build/laze"
+	"laze.build/laze/internal/arena"
 	htmlescape "laze.build/laze/internal/escape"
 	"laze.build/laze/internal/jsonnum"
 	"laze.build/laze/internal/program"
-	"laze.build/laze/internal/valid"
+	"laze.build/laze/lazehtml"
+	"laze.build/laze/lazejson"
 )
 
 // Chunk is the most bytes of one write of a render to its sink of output.
-const Chunk = 16 << 10
+const Chunk = arena.Chunk
 
-// render is where a render writes, and what it has written.
+// slack is the least room for output that a write needs, for what is written whole.
+const slack = 32
+
+// render is where a render writes.
 type render struct {
-	sink    io.Writer
-	reports laze.Values // nil for a set of text
-	holes   []hole
-	// output is the most bytes of output, and depth how deeply define calls may nest.
-	output  uint64
-	depth   uint32
-	written uint64 // the bytes of output so far
-	held    uint32 // the define calls open whose output is held, as a value
+	out     io.Writer   // its sink of output
+	reports laze.Values // its sink of reports, or nil if it has none
 }
 
-// streamed is the mark of a define call that writes into the output, whose output is not held.
-const streamed = math.MaxUint32
-
-// hole is a hole that reports a value its filter replaces: its func and the pc of its emit, and its
-// report, a value of lazehtml.TypeReport.
-type hole struct {
-	at     uint64
-	report laze.View
-}
-
-// cut writes the pending bytes of the output once there are Chunk of them, or with all in any case.
-func (m *machine) cut(o *render, all bool) bool {
-	if !all && m.regs[regOut].used < Chunk {
-		return true
-	}
-	return m.flush(o, all)
-}
-
-// flush writes the pending bytes of the output in writes of Chunk bytes, and with all the rest too,
-// unless a call that is a value is writing. It stops with stopRefused if the sink fails.
-func (m *machine) flush(o *render, all bool) bool {
-	if o.held > 0 {
-		return true
-	}
-	used := m.regs[regOut].used
-	out := m.region(regOut)
-	at := 0
-	for used-at >= Chunk || all && at < used {
-		end := min(at+Chunk, used)
-		if _, err := o.sink.Write(out[at:end:end]); err != nil {
-			m.stop, m.err = stopRefused, err
-			return false
+// hold starts to hold the output as the value of a call, and returns where it starts in the piece. The first call
+// passes on the output so far, and takes half of the free bytes, for its output and that of the calls in it. So the
+// piece is empty when it takes its room, and moves nothing to grow, whatever a template does. It reports false if the
+// sink refuses.
+func (m *machine) hold() (int, bool) {
+	if m.held == 0 {
+		if !m.pass() {
+			return 0, false
 		}
-		at = end
+		m.widen(len(m.a.Free()) / 2)
 	}
-	if at > 0 {
-		copy(out, out[at:used])
-		m.setUsed(regOut, used-at)
+	m.held++
+	return len(m.piece), true
+}
+
+// release ends what hold returned start for, and returns the output as a string. The last call gives back the room
+// that the first took, so the output that follows is passed on in pieces again.
+func (m *machine) release(start int) (slot, bool) {
+	m.held--
+	at, n := m.a.Len(), len(m.piece)-start
+	if !m.fail(n <= arena.MaxListBytes && m.free(n)) {
+		return slot{}, false
+	}
+	m.a.SetLen(at + uint32(copy(m.buf[at:], m.piece[start:])))
+	m.piece = m.piece[:start]
+	m.pack()
+	return strSlot(self, at, uint32(n)), true
+}
+
+// room returns the room that the piece has as a text, for code that writes while the piece can't move.
+func (m *machine) room() *arena.Text {
+	t := &m.a.Call().Text
+	t.B = m.piece[len(m.piece):]
+	return t
+}
+
+// wrote returns true if err, the error of a write to a sink of the render, is nil, and else stops the run.
+func (m *machine) wrote(err error) bool {
+	if err == nil {
+		return true
+	}
+	m.stop, m.err = stopRefused, err
+	switch {
+	case errors.Is(err, laze.ErrTooLarge):
+		m.stop = stopArena
+	case errors.Is(err, laze.ErrCostLimit):
+		m.stop = stopCost
+	}
+	return false
+}
+
+// pass passes on the output so far, and gives back the room of the piece.
+func (m *machine) pass() bool {
+	var err error
+	if len(m.piece) > 0 {
+		m.lend()
+		_, err = m.render.out.Write(m.piece)
+		m.piece = m.piece[:0]
+	}
+	m.pack()
+	return m.wrote(err)
+}
+
+// put writes s through escaper esc to the output, as much at a time as surely fits. A piece of output that is full is
+// passed on. The next one takes a small part of what is free then, so the values and the code that the run calls
+// have the rest, and the piece need not move for each call.
+func (m *machine) put(esc int, s []byte) bool {
+	for len(s) > 0 {
+		if cap(m.piece)-len(m.piece) < slack {
+			if m.held > 0 {
+				return m.fail(false)
+			}
+			if !m.pass() || !m.fail(m.widen(min(Chunk, max(slack, len(m.a.Free())/32)))) {
+				return false
+			}
+		}
+		m.piece, s = htmlescape.Append(m.piece, esc, s)
 	}
 	return true
 }
 
-// These are what put writes beside the escapers: JSON text through the script escapes, and a
-// string as JSON through them.
-const (
-	writeScript     = htmlescape.JSON + 1
-	writeJSONString = htmlescape.JSON + 2
-)
-
-// put writes s through w to the output stack, paying for its bytes before they are written. It pays
-// against the output limit, or against the bytes counter in a call that is a value, whose output is
-// counted where it is written. Its length is measured first unless the most it may write
-// fits both what is left and the output stack. It reports whether a filter replaced s.
-func (m *machine) put(o *render, w int, s []byte) (filtered, ok bool) {
-	left := m.left(o)
-	g := m.regs[regOut]
-	most := htmlescape.Most(w, len(s))
-	if most > left || most > uint64(16*g.cap-g.used) {
-		var n uint64
-		switch w {
-		case writeScript:
-			n = htmlescape.ScriptLen(s)
-		case writeJSONString:
-			n = htmlescape.JSONStringLen(s)
-		default:
-			n = htmlescape.Len(w, s)
-		}
-		if most > left && !m.payOut(o, n) {
-			return false, false
-		}
-		// The output is at most the output limit or laze.MaxLimitBytes, so n fits an int.
-		if !m.fail(m.room(regOut, int(n), 0)) {
-			return false, false
-		}
-	}
-	r := m.region(regOut)
-	used := m.regs[regOut].used
-	// The room made holds what the escapes write, so they never grow out past it.
-	out := r[used:used:len(r)]
-	switch w {
-	case writeScript:
-		out = htmlescape.AppendScript(out, s)
-	case writeJSONString:
-		out = htmlescape.AppendJSONString(out, s)
-	default:
-		out, filtered = htmlescape.Append(out, w, s)
-	}
-	m.setUsed(regOut, used+len(out))
-	if most <= left {
-		m.payOut(o, uint64(len(out)))
-	}
-	return filtered, true
-}
-
-// left returns the most bytes the output may take: what is left of the output limit, or of the
-// bytes in a call that is a value.
-func (m *machine) left(o *render) uint64 {
-	if o.held > 0 {
-		return m.limits.Bytes - m.bytes
-	}
-	return o.output - o.written
-}
-
-// payOut pays for n bytes about to be written, as put does.
-func (m *machine) payOut(o *render, n uint64) bool {
-	if o.held > 0 {
-		return m.alloc(n)
-	}
-	if o.written+n > o.output {
-		m.stop, m.msg = stopRender, o.larger()
-		return false
-	}
-	o.written += n
-	return true
-}
-
-// larger returns the error of output past its limit.
-func (o *render) larger() string {
-	return "the output is larger than " + strconv.FormatUint(o.output, 10) + " bytes"
-}
-
-// textOp runs text a. It writes string constant a, paying a step per 64 of its bytes.
-func (m *machine) textOp(o *render, a uint32) bool {
+// textOp runs text a. It pays for string constant a, and writes it.
+func (m *machine) textOp(a uint32) bool {
 	s := m.r.p.consts[a]
 	if !m.payBytes(uint64(s.a())) {
 		return false
 	}
 	var buf [4]byte
-	if _, ok := m.put(o, htmlescape.Verbatim, m.text(s, &buf)); !ok {
-		return false
-	}
-	return m.cut(o, false)
+	return m.put(htmlescape.Verbatim, m.text(s, &buf))
 }
 
 // emit runs the emit esc at pc of the func running, where a report is. It writes v through escaper esc
 // (laze spec/program.md Templates).
-func (m *machine) emit(o *render, esc program.Escaper, v slot, pc int) bool {
+func (m *machine) emit(esc program.Escaper, v slot, pc int) bool {
 	if v.isError() {
 		m.stop, m.msg = stopRender, m.errorText(v)
 		return false
 	}
 	if esc == program.EscaperJson {
-		return m.json(o, v)
+		return m.json(v)
 	}
 	var digits [20]byte
 	var buf [4]byte
@@ -189,48 +144,56 @@ func (m *machine) emit(o *render, esc program.Escaper, v slot, pc int) bool {
 	default:
 		panic("lazeprogram: a hole of a value without text")
 	}
-	filtered, ok := m.put(o, int(esc), s)
-	if !ok {
-		return false
-	}
-	if filtered && o.reports != nil {
-		k, _ := slices.BinarySearchFunc(o.holes, uint64(m.fn)<<32|uint64(pc), func(h hole, at uint64) int { return cmp.Compare(h.at, at) })
-		if err := o.reports.Put(o.holes[k].report); err != nil {
-			m.stop, m.err = stopRefused, err
+	if r := htmlescape.Replacement(int(esc), s); r != "" {
+		filter := lazehtml.FilterUrl
+		if esc == program.EscaperResourceComponent {
+			filter = lazehtml.FilterResourceComponent
+		}
+		if m.render.reports != nil && !m.report(filter, m.spanAt(m.fn, uint32(pc))) {
 			return false
 		}
+		esc, s = program.EscaperVerbatim, append(digits[:0], r...)
 	}
-	return m.cut(o, false)
+	return m.put(int(esc), s)
 }
 
-// putJSON writes b, JSON text, through the script escapes, and writes the full pieces.
-func (m *machine) putJSON(o *render, b []byte) bool {
-	if _, ok := m.put(o, writeScript, b); !ok {
+// report puts a report of filter at source position at to the sink of reports.
+func (m *machine) report(filter lazehtml.Filter, at uint32) bool {
+	m.lend()
+	a, top := m.arenas[self], m.a.Len()
+	label, line, col := sourceAt(m.r.p.view, at)
+	r, err := lazehtml.NewReport(a)
+	if !m.fail(err == nil) {
 		return false
 	}
-	return m.cut(o, false)
+	l, err := a.NewBytes(label.Bytes())
+	if !m.fail(err == nil) {
+		return false
+	}
+	r.SetLabel(laze.String(l))
+	r.SetLine(line)
+	r.SetCol(col)
+	r.SetFilter(filter)
+	err = m.render.reports.Put(r.VIEW.Arg())
+	m.a.Truncate(top)
+	return m.wrote(err)
 }
 
-// putJSONString writes the string s as JSON through the script escapes, paying a step per 64 of
-// its bytes, and writes the full pieces.
-func (m *machine) putJSONString(o *render, s slot) bool {
+// putString pays for the string s, and writes it as JSON through the script escapes.
+func (m *machine) putString(s slot) bool {
 	if !m.payBytes(uint64(s.a())) {
 		return false
 	}
 	var buf [4]byte
-	if _, ok := m.put(o, writeJSONString, m.text(s, &buf)); !ok {
-		return false
-	}
-	return m.cut(o, false)
+	return m.put(htmlescape.Verbatim, []byte(`"`)) && m.put(htmlescape.JSON, m.text(s, &buf)) && m.put(htmlescape.Verbatim, []byte(`"`))
 }
 
 // json writes a JSON hole: v, not an error, as compact JSON (laze spec/json.md) through the script
 // escapes, a value of the walk at a time. Each value pays a step, then stops with its own error,
-// then a string or object pays its bytes, then it pays for what it writes and writes it, and the
-// full pieces leave, so the output stack holds at most a piece and one write. The walk is inside at
-// most maxCompareDepth lists and maps, on regFrames.
-func (m *machine) json(o *render, v slot) bool {
-	m.truncFrames(0)
+// then a string or object pays its bytes and is written. The walk is inside at most maxCompareDepth lists
+// and maps.
+func (m *machine) json(v slot) bool {
+	m.startWalk()
 	if !m.pay(1) {
 		return false
 	}
@@ -238,11 +201,11 @@ func (m *machine) json(o *render, v slot) bool {
 	for {
 		if has {
 			has = false
-			if !m.jsonValue(o, next) {
+			if !m.jsonValue(next) {
 				return false
 			}
 		}
-		last := m.frames() - 1
+		last := m.frames - 1
 		if last < 0 {
 			return true
 		}
@@ -250,18 +213,18 @@ func (m *machine) json(o *render, v slot) bool {
 		s, i := f.x, uint32(f.i)
 		isMap := isMapKind(s.kind())
 		if i == s.a() {
-			m.truncFrames(last)
+			m.frames = last
 			end := "]"
 			if isMap {
 				end = "}"
 			}
-			if !m.putJSON(o, []byte(end)) {
+			if !m.put(htmlescape.Verbatim, []byte(end)) {
 				return false
 			}
 			continue
 		}
 		m.setI(last, f.i+1)
-		if i > 0 && !m.putJSON(o, []byte(",")) {
+		if i > 0 && !m.put(htmlescape.Verbatim, []byte(",")) {
 			return false
 		}
 		var ok bool
@@ -277,7 +240,7 @@ func (m *machine) json(o *render, v slot) bool {
 		}
 		k := m.key(s, i)
 		if k.kind() == kindStr {
-			ok = m.putJSONString(o, k)
+			ok = m.putString(k)
 		} else {
 			var d [24]byte
 			q := append(d[:0], '"')
@@ -289,9 +252,9 @@ func (m *machine) json(o *render, v slot) bool {
 			default:
 				q = strconv.AppendUint(q, k.b, 10)
 			}
-			ok = m.putJSON(o, append(q, '"'))
+			ok = m.put(htmlescape.Verbatim, append(q, '"'))
 		}
-		if !ok || !m.putJSON(o, []byte(":")) || !m.pay(1) {
+		if !ok || !m.put(htmlescape.Verbatim, []byte(":")) || !m.pay(1) {
 			return false
 		}
 		if next, ok = m.value(s, i); !ok {
@@ -302,7 +265,7 @@ func (m *machine) json(o *render, v slot) bool {
 }
 
 // jsonValue writes one value of a JSON hole's walk: a scalar or object, or a list or map opened.
-func (m *machine) jsonValue(o *render, s slot) bool {
+func (m *machine) jsonValue(s slot) bool {
 	// An optional is its value, or null for none.
 	if !s.isError() {
 		s = s.withSomes(0)
@@ -331,7 +294,7 @@ func (m *machine) jsonValue(o *render, s slot) bool {
 		}
 		b = jsonnum.AppendFloat(b, x, 64)
 	case kindStr:
-		return m.putJSONString(o, s)
+		return m.putString(s)
 	case kindListMem, kindListBuilt, kindMapMem, kindMapBuilt:
 		isMap := isMapKind(s.kind())
 		// The checker gives a JSON hole's value at most maxCompareDepth - 14 levels.
@@ -344,52 +307,70 @@ func (m *machine) jsonValue(o *render, s slot) bool {
 			b = append(b, '[')
 		}
 	case kindObject:
-		return m.jsonObject(o, s)
+		return m.jsonObject(s)
 	default:
 		m.stop, m.msg = stopRender, m.errorText(s)
 		return false
 	}
-	return m.putJSON(o, b)
+	return m.put(htmlescape.Verbatim, b)
 }
 
-// jsonObject writes an object of a JSON hole. The codec runs twice. The first run measures its
-// text, storing nothing, and stops with the object's own error. The second, once the object has
-// paid its bytes and its text's, writes the text straight to the output stack. Both sort an
-// entries list's keys in the free space.
-func (m *machine) jsonObject(o *render, s slot) bool {
-	ty := m.r.b.typeOf(s.a())
-	k := s.mem()
-	v := laze.View{Arena: m.r.arenas[k], Offset: uint32(s.b)}
-	// Map keys sort in the free space, and a map that does not fit stops the render.
-	n, code := m.r.enc.Len(m.buf[m.top:m.floor()], ty, v)
-	switch code {
-	case "":
-	case "too_large":
-		m.stop = stopArena
-		return false
-	default:
-		m.stop, m.msg = stopRender, "can't write JSON: "+code
+// jsonObject writes an object of a JSON hole, and nothing of one with an error. So it writes to the room of the piece
+// first, which is half of the free bytes, as for a call whose output is held. If the text is too large for that and the
+// output streams, the codec runs again to find an error, and then to write. The object pays for one run, once it has
+// no error.
+func (m *machine) jsonObject(s slot) bool {
+	v := m.r.typeOf(s.a()).At(laze.View{Arena: m.arenas[s.mem()], Offset: uint32(s.b)})
+	if m.held == 0 {
+		// The output so far stays, so that an object with an error is not after part of a page. It is less than a
+		// write and 16 KiB, which is all that moves here.
+		m.pack()
+		m.widen(len(m.a.Free()) / 2)
+	}
+	start, text := len(m.piece), m.room()
+	m.held++
+	steps, err := m.marshal(text, v)
+	n := start + len(text.B)
+	m.held--
+	twice := m.held == 0 && errors.Is(err, laze.ErrTooLarge)
+	if twice {
+		m.pack()
+		steps, err = m.marshal(io.Discard, v)
+	}
+	if je, ok := errors.AsType[*lazejson.Error](err); ok && je.Code != "too_large" {
+		m.stop, m.msg = stopRender, "can't write JSON: "+je.Code
 		return false
 	}
-	size, _ := valid.Measure(ty.Linked, ty.Index, m.r.mems[k], v.Offset, m.work)
-	if !m.payBytes(size) || !m.payOut(o, n) || !m.fail(m.room(regOut, int(n), 0)) {
+	if !m.wrote(err) || !m.pay(steps) {
 		return false
 	}
-	r := m.region(regOut)
-	used := m.regs[regOut].used
-	out, _ := m.r.enc.Append(r[used:used:len(r)], m.buf[m.top:m.floor()], ty, v)
-	m.setUsed(regOut, used+len(out))
-	return m.cut(o, false)
+	if twice {
+		if !m.pass() {
+			return false
+		}
+		_, err = m.marshal(m.render.out, v)
+		return m.wrote(err)
+	}
+	m.piece = m.piece[:n]
+	if n < Chunk {
+		m.pack()
+		return true
+	}
+	return m.held > 0 || m.pass()
 }
 
-// stoppedAt returns the position in set p's sources of the instruction a render stopped at, by
-// binary search of its func's spans.
-func (m *machine) stoppedAt(p program.Program) uint32 {
-	return spanAt(p.Funcs().At(m.at[0]).Spans(), m.at[1])
+// marshal writes the JSON of v to w, and returns the steps that this takes, which it does not pay.
+func (m *machine) marshal(w io.Writer, v laze.Value) (steps uint64, err error) {
+	defer m.a.SetSteps(m.a.Steps())
+	m.a.SetSteps(math.MaxUint64)
+	err = lazejson.MarshalHTML(w, m.arenas[self], v)
+	return math.MaxUint64 - m.a.Steps(), err
 }
 
-// spanAt returns the source position of the instruction at pc of a func whose spans are spans.
-func spanAt(spans program.Uint32List, pc uint32) uint32 {
+// spanAt returns the position in the set's sources of the instruction at pc of func fn, by binary search of the
+// func's spans.
+func (m *machine) spanAt(fn, pc uint32) uint32 {
+	spans := m.r.p.view.Funcs().At(fn).Spans()
 	k := last(spans.Len()/2, func(k uint32) bool { return spans.At(2*k) <= pc })
 	return spans.At(2*k + 1)
 }
@@ -436,7 +417,7 @@ func (m *machine) errorText(e slot) string {
 		case kindDouble:
 			return strconv.FormatFloat(s.double(), 'g', -1, 64)
 		case kindStr:
-			return string(m.text(s, &buf))
+			return string(excerpt(m.text(s, &buf)))
 		}
 		return "value"
 	}
@@ -456,7 +437,7 @@ func (m *machine) errorText(e slot) string {
 	case program.ErrorCaseUnset:
 		t := uint32(e.b >> 32)
 		var buf [4]byte
-		name := func(i uint32) string { return htmlescape.Quote(m.text(m.r.b.name(t, i), &buf)) }
+		name := func(i uint32) string { return htmlescape.Quote(m.text(m.r.nodes[t].names[i], &buf)) }
 		return "case " + name(e.a()) + " isn't set, the value is " + name(uint32(e.b))
 	case program.ErrorNoneDereference:
 		return "optional.none() dereference"
